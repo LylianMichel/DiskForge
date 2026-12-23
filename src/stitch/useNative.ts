@@ -121,6 +121,7 @@ export function useNative(api: NativeApi | null) {
   const cancelDuplicates=async()=>{if(!api||jobId===undefined)return;try{await api.cancelDuplicates(jobId);if(alive.current)setDuplicateRetry(v=>v+1);}catch(e){if(alive.current)setDuplicateError(errorText(e));}};
   const duplicateGroups=useCallback((id:number,page:number)=>api?api.duplicateGroups(id,page):Promise.reject("Moteur natif indisponible."),[api]);
   const duplicatePaths=useCallback((id:number,index:number,page:number)=>api?api.duplicatePaths(id,index,page):Promise.reject("Moteur natif indisponible."),[api]);
-  return {duplicate,duplicateBusy,duplicateError,startDuplicates,cancelDuplicates,duplicateGroups,duplicatePaths,retryDuplicates:()=>setDuplicateRetry(v=>v+1),cacheBusy,cacheMessage,cacheError,cacheAction,files,volumes,volumeLoading,volumeError,refresh,scan,report,scanError,choosing,cancelling,active,choose,cancel,pollError,retryScan};
+  const reviewGroup=useCallback((id:number,index:number,keepIndex:number|null,confirmed:boolean)=>api?api.reviewGroup(id,index,keepIndex,confirmed):Promise.reject("Moteur natif indisponible."),[api]);
+  return {reviewGroup,duplicate,duplicateBusy,duplicateError,startDuplicates,cancelDuplicates,duplicateGroups,duplicatePaths,retryDuplicates:()=>setDuplicateRetry(v=>v+1),cacheBusy,cacheMessage,cacheError,cacheAction,files,volumes,volumeLoading,volumeError,refresh,scan,report,scanError,choosing,cancelling,active,choose,cancel,pollError,retryScan};
 }
 export type NativeState = ReturnType<typeof useNative>;

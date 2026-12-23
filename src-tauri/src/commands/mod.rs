@@ -177,3 +177,14 @@ pub async fn duplicate_paths(
         .await
         .map_err(|_| "Lecture interrompue.".to_owned())?
 }
+
+#[tauri::command]
+pub async fn review_duplicate_group(
+    job_id: u64,
+    group_index: usize,
+    keep_index: Option<usize>,
+    confirmed: bool,
+    state: State<'_, NativeScanState>,
+) -> Result<diskforge_native::GroupDecision, String> {
+    state.review_duplicate_group(job_id, group_index, keep_index, confirmed)
+}

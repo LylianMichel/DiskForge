@@ -32,10 +32,12 @@ export interface ScanSnapshot extends ScanStart {
   cached?: boolean;
 }
 export interface DuplicateSummary { job_id:number; scan_id:number; status:"running"|"completed"|"failed"; complete:boolean; candidate_count:number; hashed_count:number; group_count:number; issue_count:number; issues:string[] }
-export interface DuplicateGroup { group_index:number; size:number|null; sha256:string; path_count:number }
+export interface GroupDecision { group_index:number; keep_index:number|null }
+export interface DuplicateGroup { group_index:number; size:number|null; sha256:string; path_count:number; decision:GroupDecision|null }
 export interface DuplicatePage { job_id:number; total:number; page:number; page_size:number; groups:DuplicateGroup[] }
 export interface DuplicatePaths { job_id:number; group_index:number; total:number; page:number; page_size:number; paths:string[] }
 export interface NativeApi {
+  reviewGroup(jobId:number,groupIndex:number,keepIndex:number|null,confirmed:boolean):Promise<GroupDecision>;
   startDuplicates(scanId:number):Promise<DuplicateSummary>;
   duplicateSummary(jobId:number):Promise<DuplicateSummary>;
   cancelDuplicates(jobId:number):Promise<void>;
@@ -51,6 +53,7 @@ export interface NativeApi {
   files(scanId: number, sort: FileSort, page: number, largeOnly: boolean, filters?: FileFilters): Promise<FilePage>;
 }
 export const nativeApi: NativeApi = {
+  reviewGroup:(jobId,groupIndex,keepIndex,confirmed)=>invoke("review_duplicate_group",{jobId,groupIndex,keepIndex,confirmed}),
   startDuplicates:scanId=>invoke("start_duplicates",{scanId}),
   duplicateSummary:jobId=>invoke("duplicate_summary",{jobId}),
   cancelDuplicates:jobId=>invoke("cancel_duplicates",{jobId}),

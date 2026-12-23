@@ -292,9 +292,9 @@ test("doublons natifs : aucun résultat fictif, chemins et erreurs", async()=>{
   for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
   globalThis.IS_REACT_ACT_ENVIRONMENT=true;
   const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
-  let root,job=0,mode="groups",pathCalls=0;
+  let root,job=0,mode="groups",pathCalls=0,reviewCalls=0;
   const summary=()=>({job_id:job,scan_id:9,status:"completed",complete:mode!=="partial",candidate_count:3,hashed_count:mode==="partial"?1:3,group_count:mode==="groups"?1:0,issue_count:mode==="partial"?1:0,issues:mode==="partial"?["Changed : test"]:[]});
-  const api={listVolumes:async()=>[],chooseAndStart:async()=>({scan_id:9,root:"X:\\Test"}),snapshot:async()=>({scan_id:9,root:"X:\\Test",status:"completed",complete:true,entry_count:3,file_count:3,logical_bytes:9,allocated_bytes:null,issue_count:0,entries:[],issues:[]}),startDuplicates:async id=>{assert.equal(id,9);job++;if(mode==="error")throw "Lecture refusée";return {...summary(),status:"running"};},duplicateSummary:async id=>{assert.equal(id,job);return summary();},duplicateGroups:async(id,page)=>({job_id:id,total:mode==="groups"?1:0,page,page_size:20,groups:mode==="groups"?[{group_index:0,size:3,sha256:"abc123",path_count:2}]:[]}),duplicatePaths:async(id,group,page)=>{pathCalls++;return {job_id:id,group_index:group,total:2,page,page_size:50,paths:["X:\\Test\\a.txt","X:\\Test\\b.txt"]};}};
+  const api={listVolumes:async()=>[],chooseAndStart:async()=>({scan_id:9,root:"X:\\Test"}),snapshot:async()=>({scan_id:9,root:"X:\\Test",status:"completed",complete:true,entry_count:3,file_count:3,logical_bytes:9,allocated_bytes:null,issue_count:0,entries:[],issues:[]}),startDuplicates:async id=>{assert.equal(id,9);job++;if(mode==="error")throw "Lecture refusée";return {...summary(),status:"running"};},duplicateSummary:async id=>{assert.equal(id,job);return summary();},duplicateGroups:async(id,page)=>({job_id:id,total:mode==="groups"?1:0,page,page_size:20,groups:mode==="groups"?[{group_index:0,size:3,sha256:"abc123",path_count:2}]:[]}),reviewGroup:async(id,group,index,confirmed)=>{assert.equal(id,job);assert.equal(group,0);assert.equal(index,1);assert.equal(confirmed,true);reviewCalls++;return {group_index:group,keep_index:index};},duplicatePaths:async(id,group,page)=>{pathCalls++;return {job_id:id,group_index:group,total:2,page,page_size:50,paths:["X:\\Test\\a.txt","X:\\Test\\b.txt"]};}};
   const button=text=>[...document.querySelectorAll("button")].find(el=>el.textContent.includes(text));
   const click=async text=>{const el=button(text);assert.ok(el,text);await act(async()=>el.click());};
   const text=()=>document.body.textContent;
@@ -304,6 +304,11 @@ test("doublons natifs : aucun résultat fictif, chemins et erreurs", async()=>{
     await click("Analyser un dossier");await click("Vérifier les doublons");
     assert.ok(text().includes("Groupe 1 • 2 fichiers"));assert.ok(!text().includes("Purger (118"));assert.equal(pathCalls,0);
     await click("Groupe 1");assert.ok(text().includes("a.txt"));assert.ok(text().includes("b.txt"));assert.equal(pathCalls,1);
+    assert.equal(button("Valider le groupe").disabled,true);
+    await act(async()=>document.querySelectorAll('input[type="radio"]')[1].click());
+    assert.equal(button("Valider le groupe").disabled,true);
+    await act(async()=>document.querySelector('input[type="checkbox"]').click());
+    await click("Valider le groupe");assert.equal(reviewCalls,1);assert.ok(text().includes("Groupe validé"));
     mode="partial";await click("Vérifier les doublons");assert.ok(text().includes("Vérification partielle"));assert.ok(text().includes("Aucun groupe confirmé"));
     mode="empty";await click("Vérifier les doublons");assert.ok(text().includes("Aucun doublon détecté"));
     mode="error";await click("Vérifier les doublons");assert.ok(text().includes("Lecture refusée"));
