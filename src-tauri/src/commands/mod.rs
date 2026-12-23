@@ -188,3 +188,91 @@ pub async fn review_duplicate_group(
 ) -> Result<diskforge_native::GroupDecision, String> {
     state.review_duplicate_group(job_id, group_index, keep_index, confirmed)
 }
+
+fn transfer_journal_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map(|dir| dir.join("transfer-journal.sqlite3"))
+        .map_err(|_| "Dossier du journal indisponible.".into())
+}
+
+#[tauri::command]
+pub async fn choose_and_start_transfer(
+    app: AppHandle,
+    state: State<'_, diskforge_native::transfer::NativeTransferState>,
+) -> Result<Option<diskforge_native::transfer::TransferSnapshot>, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state);
+        return Err("Copie native V0.4 réservée à Windows NTFS local.".into());
+    }
+    #[cfg(windows)]
+    {
+        use tauri_plugin_dialog::MessageDialogButtons;
+        let permit = state.begin_selection()?;
+        let journal = transfer_journal_path(&app)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let source = match app
+                .dialog()
+                .file()
+                .set_title("DiskForge — choisissez un fichier source")
+                .blocking_pick_file()
+            {
+                None => return Ok(None),
+                Some(FilePath::Path(p)) => p,
+                Some(_) => return Err("Chemin local requis.".into()),
+            };
+            let dest = match app
+                .dialog()
+                .file()
+                .set_title("DiskForge — choisissez le dossier cible")
+                .set_can_create_directories(false)
+                .blocking_pick_folder()
+            {
+                None => return Ok(None),
+                Some(FilePath::Path(p)) => p,
+                Some(_) => return Err("Chemin local requis.".into()),
+            };
+            let plan = diskforge_native::transfer::prepare_transfer(source, dest)?;
+            if !app
+                .dialog()
+                .message(plan.preview())
+                .title("DiskForge — confirmer la copie")
+                .buttons(MessageDialogButtons::OkCancel)
+                .blocking_show()
+            {
+                return Ok(None);
+            }
+            permit.start(plan, &journal).map(Some)
+        })
+        .await
+        .map_err(|_| "Sélection du transfert interrompue.".to_owned())?
+    }
+}
+
+#[tauri::command]
+pub fn transfer_status(
+    state: State<'_, diskforge_native::transfer::NativeTransferState>,
+) -> Result<Option<diskforge_native::transfer::TransferSnapshot>, String> {
+    state.snapshot()
+}
+
+#[tauri::command]
+pub fn cancel_transfer(
+    id: u64,
+    state: State<'_, diskforge_native::transfer::NativeTransferState>,
+) -> Result<(), String> {
+    state.cancel(id)
+}
+
+#[tauri::command]
+pub async fn transfer_history(
+    app: AppHandle,
+) -> Result<Vec<diskforge_native::transfer::TransferRecord>, String> {
+    let path = transfer_journal_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        diskforge_native::transfer::recent_transfers(&path)
+    })
+    .await
+    .map_err(|_| "Lecture du journal interrompue.".to_owned())?
+}

@@ -314,3 +314,20 @@ test("doublons natifs : aucun résultat fictif, chemins et erreurs", async()=>{
     mode="error";await click("Vérifier les doublons");assert.ok(text().includes("Lecture refusée"));
   }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
 });
+
+test("transfert natif: confirmation déléguée au dialogue système et journal réel", async()=>{
+  const dom=new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>",{url:"http://localhost/#/transfert"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  let root,chosen=0,cancels=0,job=null;
+  const fixture={id:1,source:"C:\\Test\\test.txt",destination:"D:\\Test\\test.txt",copied_bytes:3,total_bytes:3,status:"published",partial_name:null,sha256:"abc",error:null,updated_at:1};
+  const api={listVolumes:async()=>[],transferStatus:async()=>job,chooseTransfer:async()=>{chosen++;if(chosen===1)return null;job={...fixture,status:"copying",copied_bytes:0,sha256:null};return job;},cancelTransfer:async id=>{assert.equal(id,1);cancels++;job={...fixture,status:"interrupted",copied_bytes:0,sha256:null};},transferHistory:async()=>[fixture]};
+  const click=async text=>{const el=[...document.querySelectorAll("button")].find(e=>e.textContent.includes(text));assert.ok(el,text);await act(async()=>el.click());};
+  try{const {default:App}=await server.ssrLoadModule("/src/App.tsx");root=createRoot(document.getElementById("root"));await act(async()=>root.render(React.createElement(App,{adapter:api})));assert.ok(document.body.textContent.includes("Copie sécurisée V0.4"));assert.equal(chosen,0);
+    await click("Choisir un fichier");assert.equal(chosen,1);assert.ok(!document.body.textContent.includes("test.txt"));
+    await click("Choisir un fichier");assert.equal(chosen,2);assert.ok(document.body.textContent.includes("Copie en cours"));
+    await click("Annuler la copie");assert.equal(cancels,1);assert.ok(document.body.textContent.includes("Interrompu"));
+    await act(async()=>{location.hash="/historique";window.dispatchEvent(new Event("hashchange"));});assert.ok(document.body.textContent.includes("Journal local"));assert.ok(document.body.textContent.includes("Copie vérifiée et publiée"));assert.ok(document.body.textContent.includes("n’a pas été supprimé"));
+  }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
+});
