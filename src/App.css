@@ -1,10 +1,18 @@
-* { box-sizing: border-box; }
-body {
-  margin: 0;
-  background: #101725;
-  color: #e8f0fb;
-  font: 1rem/1.5 system-ui, sans-serif;
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body { @apply bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased; }
+  button, a, input, select { @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent; }
 }
-main { max-width: 48rem; margin: 4rem auto; padding: 2rem; }
-h1 { font-size: 3rem; margin: 1rem 0; }
-.badge { color: #91d4ff; font-weight: 600; letter-spacing: .1em; }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}
+@media (max-width: 1000px) {
+  #root > div > div > header { height:auto; min-height:56px; padding-block:8px; flex-wrap:wrap; }
+}
+nav a[aria-current="page"] svg { color: #F97316; }
+#app-sidebar.w-16 > div > div:first-child { padding-inline: 8px; }
+#app-sidebar.w-16 nav a { justify-content:center; padding-inline:8px; }

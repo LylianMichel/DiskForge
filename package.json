@@ -9,19 +9,29 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "check:rust": "cargo fmt --manifest-path exercises/size-demo/Cargo.toml -- --check && cargo fmt --manifest-path crates/diskforge-domain/Cargo.toml -- --check && cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check && cargo test --locked --manifest-path exercises/size-demo/Cargo.toml && cargo test --locked --manifest-path crates/diskforge-domain/Cargo.toml",
-    "check": "npm run build && npm run check:rust"
+    "check": "npm run build && npm run check:rust",
+    "test:frontend": "node --test tests/frontend/stitch.test.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@tauri-apps/api": "^2",
+    "lucide-react": "^1.96.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "@tauri-apps/api": "^2"
+    "react-dom": "^19.1.0"
   },
   "devDependencies": {
+    "@tailwindcss/container-queries": "^0.1.1",
+    "@tailwindcss/forms": "^0.5.11",
+    "@tauri-apps/cli": "^2",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^6.0.2",
+    "autoprefixer": "^10.7.1",
+    "jsdom": "^31.3.0",
+    "postcss": "^8.5.35",
+    "tailwindcss": "^3.4.17",
     "typescript": "~6.0.3",
-    "vite": "^8.0.16",
-    "@tauri-apps/cli": "^2"
+    "vite": "^8.0.16"
   }
 }

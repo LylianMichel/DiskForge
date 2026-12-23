@@ -1,11 +1,19 @@
 mod adapters;
 mod commands;
 pub mod domain;
-mod services;
+pub mod services;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(diskforge_native::NativeScanState::default())
+        .invoke_handler(tauri::generate_handler![
+            commands::list_native_volumes,
+            commands::choose_and_start_scan,
+            commands::scan_snapshot,
+            commands::cancel_native_scan,
+        ])
         .run(tauri::generate_context!())
         .expect("Impossible de lancer DiskForge");
 }

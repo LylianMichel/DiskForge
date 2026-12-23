@@ -1,0 +1,50 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+
+export interface NativeVolume {
+  id: string;
+  root: string;
+  name: string;
+  filesystem: string | null;
+  kind: string | null;
+  total_bytes: number | null;
+  free_bytes: number | null;
+  removable: boolean | null;
+}
+export interface ScanStart { scan_id: number; root: string }
+export interface ScanSnapshot extends ScanStart {
+  status: "running" | "completed" | "cancelled" | "failed";
+  complete: boolean;
+  entry_count: number;
+  file_count: number;
+  logical_bytes: number | null;
+  allocated_bytes: number | null;
+  issue_count: number;
+  entries: Array<{ path: string; kind: string; size: number | null }>;
+  issues: Array<{ path: string; kind: string }>;
+}
+export interface NativeApi {
+  listVolumes(): Promise<NativeVolume[]>;
+  chooseAndStart(): Promise<ScanStart | null>;
+  snapshot(scanId: number): Promise<ScanSnapshot>;
+  cancel(scanId: number): Promise<void>;
+}
+export const nativeApi: NativeApi = {
+  listVolumes: () => invoke("list_native_volumes"),
+  chooseAndStart: () => invoke("choose_and_start_scan"),
+  snapshot: scanId => invoke("scan_snapshot", { scanId }),
+  cancel: scanId => invoke("cancel_native_scan", { scanId }),
+};
+export function detectNative(): boolean { return isTauri(); }
+export function bytes(value: number | null): string {
+  if (value === null || !Number.isFinite(value) || value < 0) return "Indisponible";
+  const units = ["o", "Ko", "Mo", "Go", "To"];
+  let unit=0;
+  while (value >= 1000 && unit < units.length-1) { value /= 1000; unit++; }
+  return value.toLocaleString("fr-FR", {maximumFractionDigits:2})+" "+units[unit];
+}
+export function errorText(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (error instanceof Error) return error.message;
+  if (typeof error === "object" && error && "message" in error && typeof error.message === "string") return error.message;
+  return "Erreur de communication avec le moteur natif.";
+}
