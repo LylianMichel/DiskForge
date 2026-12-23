@@ -26,6 +26,8 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
       - name: Installer les dépendances frontend verrouillées
         run: npm ci
       - name: Compiler React / TypeScript
@@ -34,6 +36,23 @@ jobs:
         run: npm run test:frontend --if-present
       - name: Installer Rust stable et rustfmt
         run: rustup toolchain install stable --profile minimal --component rustfmt
+      - name: Restaurer le cache des dépendances Rust
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        with:
+          prefix-key: diskforge-rust-v1
+          key: ${{ runner.os }}-${{ runner.arch }}
+          env-vars: ImageOS ImageVersion
+          cache-bin: 'false'
+          cache-workspace-crates: 'false'
+          cache-on-failure: 'false'
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') }}
+          workspaces: |
+            exercises/size-demo -> target
+            crates/diskforge-domain -> target
+            crates/diskforge-scanner -> target
+            crates/diskforge-native -> target
       - name: Vérifier le formatage Rust
         run: |
           cargo +stable fmt --manifest-path exercises/size-demo/Cargo.toml -- --check
@@ -62,12 +81,28 @@ jobs:
         with:
           node-version: '22'
           architecture: arm64
+          cache: npm
+          cache-dependency-path: package-lock.json
       - name: Installer Rust stable ARM64 MSVC
         run: |
           rustup toolchain install stable-aarch64-pc-windows-msvc --profile minimal
           rustup default stable-aarch64-pc-windows-msvc
           rustc -Vv
           cargo --version
+      - name: Restaurer le cache des dépendances Rust
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: diskforge-rust-v1
+          key: ${{ runner.os }}-${{ runner.arch }}
+          env-vars: ImageOS ImageVersion
+          cache-bin: 'false'
+          cache-workspace-crates: 'false'
+          cache-on-failure: 'false'
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') }}
+          workspaces: |
+            crates/diskforge-scanner -> target
+            crates/diskforge-native -> target
+            src-tauri -> target
       - name: Installer les dépendances frontend
         run: npm ci
       - name: Tests scanner Windows ARM64
