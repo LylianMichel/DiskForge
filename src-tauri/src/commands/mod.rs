@@ -1,6 +1,8 @@
 //! Native IPC: no renderer-supplied path, no filesystem plugin permissions.
-use diskforge_native::{NativeScanState, NativeVolume, ScanSnapshot, ScanStart};
-use tauri::{AppHandle, State};
+use diskforge_native::{
+    FileFilters, FilePage, NativeScanState, NativeVolume, ScanSnapshot, ScanStart,
+};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 #[tauri::command]
@@ -56,4 +58,71 @@ pub async fn cancel_native_scan(
     tauri::async_runtime::spawn_blocking(move || native_state.cancel(scan_id))
         .await
         .map_err(|_| "Impossible d'annuler le scan.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn scan_files(
+    scan_id: u64,
+    sort: String,
+    page: usize,
+    large_only: bool,
+    filters: Option<FileFilters>,
+    state: State<'_, NativeScanState>,
+) -> Result<FilePage, String> {
+    let native_state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        native_state.files(
+            scan_id,
+            &sort,
+            page,
+            large_only,
+            &filters.unwrap_or_default(),
+        )
+    })
+    .await
+    .map_err(|_| "Impossible de lire les fichiers du scan.".to_owned())?
+}
+
+fn cache_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map(|dir| dir.join("scan-cache.sqlite3"))
+        .map_err(|_| "Dossier de données local indisponible.".into())
+}
+
+#[tauri::command]
+pub async fn save_scan_cache(
+    app: AppHandle,
+    scan_id: u64,
+    state: State<'_, NativeScanState>,
+) -> Result<(), String> {
+    let path = cache_path(&app)?;
+    let native_state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || native_state.save_cache(scan_id, &path))
+        .await
+        .map_err(|_| "Enregistrement du cache interrompu.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn load_scan_cache(
+    app: AppHandle,
+    state: State<'_, NativeScanState>,
+) -> Result<Option<ScanSnapshot>, String> {
+    let path = cache_path(&app)?;
+    let native_state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || native_state.load_cache(&path))
+        .await
+        .map_err(|_| "Lecture du cache interrompue.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn clear_scan_cache(
+    app: AppHandle,
+    state: State<'_, NativeScanState>,
+) -> Result<(), String> {
+    let path = cache_path(&app)?;
+    let native_state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || native_state.clear_cache(&path))
+        .await
+        .map_err(|_| "Effacement du cache interrompu.".to_owned())?
 }
