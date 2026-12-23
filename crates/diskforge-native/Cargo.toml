@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 cap-std = "4.0.3"
+sha2 = "0.11.3"
 diskforge-domain = { path = "../diskforge-domain" }
 diskforge-scanner = { path = "../diskforge-scanner" }
 serde = { version = "1", features = ["derive"] }
