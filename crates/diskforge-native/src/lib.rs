@@ -1,4 +1,5 @@
 //! Native scan sessions. The renderer never supplies a filesystem path.
+mod visualization;
 mod volume;
 use diskforge_domain::{EntryKind, ScanStatus};
 use diskforge_scanner::{
@@ -10,6 +11,8 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
     thread::JoinHandle,
 };
+use visualization::IndexedFile;
+pub use visualization::{FilePage, Visualization};
 pub use volume::{list_native_volumes, NativeVolume};
 
 const SAMPLE_LIMIT: usize = 100;
@@ -51,6 +54,7 @@ pub struct ScanSnapshot {
     pub issue_count: usize,
     pub entries: Vec<SnapshotEntry>,
     pub issues: Vec<SnapshotIssue>,
+    pub visualization: Option<Visualization>,
 }
 
 impl ScanSnapshot {
@@ -67,6 +71,7 @@ impl ScanSnapshot {
             issue_count: 0,
             entries: Vec::new(),
             issues: Vec::new(),
+            visualization: None,
         }
     }
 
@@ -83,6 +88,11 @@ impl ScanSnapshot {
 
     fn from_report(id: u64, root: String, report: ScanReport) -> Self {
         let sizes = report.sizes();
+        let visualization = if report.status == ScanStatus::Failed {
+            None
+        } else {
+            visualization::build(&report)
+        };
         let mut snapshot = Self::running(id, root);
         snapshot.status = match report.status {
             ScanStatus::Completed => "completed",
@@ -91,6 +101,7 @@ impl ScanSnapshot {
             // Unexpected non-terminal report is not represented as a live worker.
             ScanStatus::Pending | ScanStatus::Running => "failed",
         };
+        snapshot.visualization = visualization;
         snapshot.complete = report.complete && snapshot.status == "completed";
         snapshot.entry_count = report.entries.len();
         snapshot.file_count = report
@@ -158,6 +169,7 @@ struct Inner {
     last_id: u64,
     active: Option<ActiveScan>,
     latest: Option<ScanSnapshot>,
+    latest_files: Vec<IndexedFile>,
 }
 
 impl Inner {
@@ -169,8 +181,21 @@ impl Inner {
         {
             if let Some(active) = self.active.take() {
                 self.latest = Some(match active.worker.join() {
-                    Ok(report) => ScanSnapshot::from_report(active.id, active.root, report),
+                    Ok(report) => {
+                        self.latest_files = if report.status == ScanStatus::Failed {
+                            Vec::new()
+                        } else {
+                            report
+                                .entries
+                                .iter()
+                                .filter(|entry| entry.kind == EntryKind::File)
+                                .map(IndexedFile::from)
+                                .collect()
+                        };
+                        ScanSnapshot::from_report(active.id, active.root, report)
+                    }
                     Err(_) => {
+                        self.latest_files.clear();
                         let mut failed = ScanSnapshot::running(active.id, active.root);
                         failed.status = "failed";
                         failed.issue(failed.root.clone(), "WorkerFailed");
@@ -230,6 +255,25 @@ impl NativeScanState {
             .ok_or_else(|| "Identifiant de scan inconnu.".into())
     }
 
+    pub fn files(
+        &self,
+        id: u64,
+        sort: &str,
+        page: usize,
+        large_only: bool,
+    ) -> Result<FilePage, String> {
+        let mut inner = self.lock()?;
+        inner.refresh();
+        if !inner
+            .latest
+            .as_ref()
+            .is_some_and(|s| s.scan_id == id && s.status != "failed")
+        {
+            return Err("Résultat de scan indisponible.".into());
+        }
+        visualization::page_files(id, &inner.latest_files, sort, page, large_only)
+    }
+
     pub fn cancel(&self, id: u64) -> Result<(), String> {
         let mut inner = self.lock()?;
         inner.refresh();
@@ -278,6 +322,7 @@ impl SelectionPermit {
             .map_err(|_| "Impossible de démarrer le scan.")?;
         inner.last_id = id;
         inner.latest = None; // Never keep previous result paths alongside a new scan.
+        inner.latest_files.clear();
         inner.active = Some(ActiveScan {
             id,
             root: root.clone(),
@@ -408,6 +453,13 @@ mod tests {
         assert_eq!(result.entry_count, 1);
         assert_eq!(result.file_count, 1);
         assert_eq!(result.entries[0].kind, "file");
+        let chart = result.visualization.as_ref().unwrap();
+        assert_eq!(chart.folders.len(), 1);
+        assert_eq!(chart.folders[0].logical_bytes, Some(3));
+        assert_eq!(chart.types[0].label, ".txt");
+        let files = state.files(first.scan_id, "size-desc", 0, false).unwrap();
+        assert_eq!(files.total, 1);
+        assert_eq!(files.files[0].size, Some(3));
         assert_eq!(fs::read(fixture.0.join("a.txt")).unwrap(), b"abc");
         state.cancel(first.scan_id).unwrap(); // idempotent on completed scan
         let next = state
@@ -417,6 +469,7 @@ mod tests {
             .unwrap();
         assert_ne!(first.scan_id, next.scan_id);
         assert!(state.snapshot(first.scan_id).is_err());
+        assert!(state.files(first.scan_id, "size-desc", 0, false).is_err());
         let _ = wait_finished(&state, next.scan_id);
     }
 

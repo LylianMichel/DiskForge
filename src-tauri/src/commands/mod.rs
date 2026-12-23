@@ -1,5 +1,5 @@
 //! Native IPC: no renderer-supplied path, no filesystem plugin permissions.
-use diskforge_native::{NativeScanState, NativeVolume, ScanSnapshot, ScanStart};
+use diskforge_native::{FilePage, NativeScanState, NativeVolume, ScanSnapshot, ScanStart};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
@@ -56,4 +56,20 @@ pub async fn cancel_native_scan(
     tauri::async_runtime::spawn_blocking(move || native_state.cancel(scan_id))
         .await
         .map_err(|_| "Impossible d'annuler le scan.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn scan_files(
+    scan_id: u64,
+    sort: String,
+    page: usize,
+    large_only: bool,
+    state: State<'_, NativeScanState>,
+) -> Result<FilePage, String> {
+    let native_state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        native_state.files(scan_id, &sort, page, large_only)
+    })
+    .await
+    .map_err(|_| "Impossible de lire les fichiers du scan.".to_owned())?
 }

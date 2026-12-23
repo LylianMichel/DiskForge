@@ -71,6 +71,7 @@ test("mode natif injecté, erreur IPC, analyse partielle et annulation", async (
   const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
   let root, cancelled=false, polls=0, chooses=0, volumeCalls=0, cancelCalls=0;
   let failList=true, failSnapshot=false;
+  const fileRows=[{path:"X:\\Test\\épreuve.txt",size:0,mtime:null}];
   const api={
     listVolumes:async()=>{
       volumeCalls++;
@@ -87,6 +88,7 @@ test("mode natif injecté, erreur IPC, analyse partielle et annulation", async (
       return {scan_id:7,root:"X:\\Test",status:cancelled?"cancelled":"running",complete:false,entry_count:2,file_count:1,logical_bytes:0,allocated_bytes:null,issue_count:1,entries:[{path:"X:\\Test\\épreuve.txt",kind:"file",size:0}],issues:[{path:"X:\\Test\\locked",kind:"access_denied"}]};
     },
     cancel:async id=>{assert.equal(id,7);cancelCalls++;cancelled=true;},
+    files:async(id,sort,page,largeOnly)=>({scan_id:id,total:largeOnly?0:1,page,page_size:100,files:largeOnly?[]:fileRows}),
   };
   const button=text=>Array.from(document.querySelectorAll("button")).find(el=>el.textContent.includes(text));
   async function click(text){const el=button(text);assert.ok(el,"Bouton absent : "+text);await act(async()=>el.click());}
@@ -137,6 +139,70 @@ test("mode natif injecté, erreur IPC, analyse partielle et annulation", async (
     assert.ok(!text().includes("Données fictives"));
     await navigate("explorateur");
     assert.ok(text().includes("Analyse annulée"));
+  }finally{
+    if(root)await act(async()=>root.unmount());
+    await server.close();dom.window.close();
+  }
+});
+
+test("cartographie native proportionnelle et tableau des fichiers paginé et triable", async () => {
+  const dom=new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>",{url:"http://localhost/#/treemap"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"]) {
+    Object.defineProperty(globalThis,name,{value:dom.window[name], configurable:true});
+  }
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  let root,error=false;
+  const queries=[];
+  const big={path:"X:\\Test\\big.bin",size:2_000_000_000,mtime:1700000000};
+  const small={path:"X:\\Test\\small.txt",size:5,mtime:null};
+  const folders=[{label:"Documents",path:"X:\\Test\\Documents",file_count:1,logical_bytes:75},{label:"Fichiers à la racine",path:"X:\\Test",file_count:1,logical_bytes:25}];
+  const api={
+    listVolumes:async()=>[],
+    chooseAndStart:async()=>({scan_id:8,root:"X:\\Test"}),
+    snapshot:async()=>({scan_id:8,root:"X:\\Test",status:"completed",complete:true,file_count:2,entry_count:2,logical_bytes:100,allocated_bytes:null,issue_count:0,issues:[],entries:[],visualization:{folders,types:[{label:".bin",path:null,file_count:2,logical_bytes:100}]}}),
+    cancel:async()=>{},
+    files:async(id,sort,page,largeOnly)=>{
+      queries.push({id,sort,page,largeOnly});
+      if(error)throw "Erreur test du tableau";
+      return {scan_id:id,total:largeOnly?1:101,page,page_size:100,files:largeOnly?[big]:page===1?[small]:[big,small]};
+    }
+  };
+  const button=text=>[...document.querySelectorAll("button")].find(el=>el.textContent.includes(text));
+  const click=async text=>{const el=button(text);assert.ok(el,text);await act(async()=>el.click());};
+  const navigate=async route=>await act(async()=>{location.hash="/"+route;window.dispatchEvent(new Event("hashchange"));});
+  try {
+    const {default:App}=await server.ssrLoadModule("/src/App.tsx");
+    const {layoutTreemap}=await server.ssrLoadModule("/src/stitch/NativeVisualization.tsx");
+    const tiles=layoutTreemap(folders);
+    assert.equal(tiles.length,2);
+    assert.equal(tiles[0].w*tiles[0].h,7500);
+    assert.equal(tiles[1].w*tiles[1].h,2500);
+    assert.deepEqual(layoutTreemap([{label:"unknown",logical_bytes:null,file_count:1,path:null}]),[]);
+    root=createRoot(document.getElementById("root"));
+    await act(async()=>root.render(React.createElement(App,{adapter:api})));
+    assert.ok(document.body.textContent.includes("Aucun dossier analysé"));
+    await click("Analyser un dossier");
+    assert.equal(document.querySelectorAll("[data-native-block]").length,2);
+    await act(async()=>document.querySelector("[data-native-block='0']").click());
+    assert.ok(document.body.textContent.includes("75 %"));
+    await click("Types");
+    assert.equal(document.querySelectorAll("[data-native-block]").length,1);
+    await navigate("fichiers-volumineux");
+    assert.ok(document.body.textContent.includes("big.bin"));
+    assert.deepEqual(queries.at(-1),{id:8,sort:"size-desc",page:0,largeOnly:true});
+    await click("Taille");
+    assert.equal(queries.at(-1).sort,"size-asc");
+    await navigate("explorateur");
+    assert.equal(queries.at(-1).largeOnly,false);
+    await act(async()=>document.querySelector("[aria-label='Page suivante']").click());
+    assert.equal(queries.at(-1).page,1);
+    assert.ok(document.body.textContent.includes("small.txt"));
+    error=true;
+    await act(async()=>document.querySelector("[aria-label='Page précédente']").click());
+    assert.ok(document.body.textContent.includes("Erreur test du tableau"));
+    error=false;await click("Réessayer");
+    assert.ok(document.body.textContent.includes("big.bin"));
   }finally{
     if(root)await act(async()=>root.unmount());
     await server.close();dom.window.close();

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { AlertOctagon, Database, FolderOpen, HardDrive, RefreshCw, ScanLine, Sun } from "lucide-react";
 import { bytes, type NativeVolume } from "./nativeApi";
 import type { NativeState } from "./useNative";
+import { NativeFileTable, NativeTreemap } from "./NativeVisualization";
 import type { Page, Theme } from "./viewState";
 
 const surface="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant";
@@ -105,19 +106,25 @@ function Capacity({state}:{state:NativeState}) {
   return <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-gutter-lg">{cards.map(([label,value])=><article key={label} className={surface+" p-gutter-lg flex flex-col gap-gutter-md"}><div className="flex items-center justify-between"><span className={"uppercase text-label-sm "+muted}>{label}</span><Database className="w-4 h-4 text-accent" aria-hidden="true"/></div><p className="font-display text-display-lg tabular-nums">{value}</p></article>)}</section>;
 }
 export function NativeScreen({page,theme,toggleTheme,state}:{page:Page;theme:Theme;toggleTheme:()=>void;state:NativeState}) {
-  const supported=page==="dashboard"||page==="disques"||page==="explorateur";
+  const supported=page==="dashboard"||page==="disques"||page==="explorateur"||page==="treemap"||page==="fichiers-volumineux";
   return <div className="flex-1 flex flex-col min-w-0">
     <header className="h-14 px-gutter-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-gutter-md">
       <div className="flex items-center gap-gutter-md min-w-0"><h1 className="font-headline text-headline-md">{labels[page]}</h1><span className={"inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-label-sm "+muted}>{supported?"Données natives":"Indisponible"}</span></div>
       <div className="flex gap-gutter-sm items-center">
         <button id="theme-toggle" type="button" aria-label="Basculer le thème clair ou sombre" className={secondary+" inline-flex items-center gap-gutter-xs"} onClick={toggleTheme}><Sun className="w-4 h-4 text-accent" aria-hidden="true"/>{theme==="dark"?"Mode clair":"Mode sombre"}</button>
+        {(page==="treemap"||page==="fichiers-volumineux")&&state.active&&<button type="button" className={secondary} disabled={state.cancelling} onClick={()=>void state.cancel()}>Annuler l’analyse</button>}
         {page==="disques"?<button type="button" className={button} disabled={state.volumeLoading} onClick={()=>void state.refresh()}><RefreshCw className="w-4 h-4" aria-hidden="true"/>Actualiser</button>:supported?<button type="button" className={button} disabled={state.active||state.choosing} onClick={()=>void state.choose()}><ScanLine className="w-4 h-4" aria-hidden="true"/>Analyser un dossier</button>:null}
       </div>
     </header>
     <main className="flex-1 p-gutter-xl flex flex-col gap-gutter-xl">
+      {(page==="treemap"||page==="fichiers-volumineux")&&state.scanError&&<StatusError message={state.scanError}/>}
+      {(page==="treemap"||page==="fichiers-volumineux")&&state.pollError&&<button type="button" className={secondary+" self-start"} onClick={state.retryScan}>Actualiser le rapport</button>}
+      {(page==="treemap"||page==="fichiers-volumineux")&&state.active&&!state.report&&<p role="status" className={muted}>Analyse démarrée…</p>}
       {page==="dashboard"&&<><Capacity state={state}/>{state.volumeError&&<StatusError message={state.volumeError}/>}<ScanPanel state={state} explorer={false}/></>}
       {page==="disques"&&<DrivePanel state={state}/>}
-      {page==="explorateur"&&<ScanPanel state={state} explorer/>}
+      {page==="explorateur"&&<><ScanPanel state={state} explorer/><NativeFileTable key={state.report?.scan_id??0} state={state}/></>}
+      {page==="treemap"&&<NativeTreemap key={state.report?.scan_id??0} report={state.report}/>}
+      {page==="fichiers-volumineux"&&<NativeFileTable key={state.report?.scan_id??0} state={state} largeOnly/>}
       {!supported&&<section className={surface+" p-gutter-xl flex flex-col gap-gutter-md items-center text-center"}><HardDrive className="w-10 h-10 text-accent" aria-hidden="true"/><h2 className="font-headline text-headline-md">Fonctionnalité native non disponible</h2><p className={"text-body-md "+muted}>Ce module est une maquette dans la version web. Aucun résultat fictif n’est affiché dans l’application native.</p><a className={button} href="#/explorateur">Revenir à l’explorateur</a></section>}
     </main>
   </div>;

@@ -12,6 +12,7 @@ pub fn run() {
             commands::list_native_volumes,
             commands::choose_and_start_scan,
             commands::scan_snapshot,
+            commands::scan_files,
             commands::cancel_native_scan,
         ])
         .run(tauri::generate_context!())
