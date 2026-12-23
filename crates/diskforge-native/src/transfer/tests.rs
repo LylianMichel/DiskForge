@@ -463,3 +463,114 @@ fn journal_refuses_unsafe_names_and_survives_reopen() {
     assert_eq!(reopened.recent().unwrap()[0].id, record.id);
     assert_eq!(reopened.get(record.id).unwrap().status, "planned");
 }
+
+#[test]
+fn simulated_destination_disconnect_preserves_source_and_requires_new_copy() {
+    // Real synthetic files; inject a destination I/O error after one block,
+    // without disconnecting a real device or touching personal data.
+    struct DisconnectWriter {
+        file: File,
+        remaining: usize,
+    }
+    impl Write for DisconnectWriter {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if self.remaining == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "Destination débranchée (injection test)",
+                ));
+            }
+            let count = data.len().min(self.remaining);
+            let n = self.file.write(&data[..count])?;
+            self.remaining -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.file.flush()
+        }
+    }
+    let data: Vec<u8> = (0..BLOCK_BYTES * 3 + 13).map(|i| (i % 251) as u8).collect();
+    let mut f = Fixture::new(&data);
+    let old_name = ".diskforge-000000000000002a.part";
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    let mut destination = DisconnectWriter {
+        file: f.dest.open_with(old_name, &opts).unwrap(),
+        remaining: BLOCK_BYTES,
+    };
+    let mut copied = 0;
+    let mut seen = vec![];
+    let cancel = CancellationToken::default();
+    let error = copy_stream(
+        &mut f.source,
+        &mut destination,
+        data.len() as u64,
+        &cancel,
+        &mut copied,
+        &mut |p| seen.push(p.copied_bytes),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+    assert_eq!(copied, BLOCK_BYTES as u64);
+    assert_eq!(seen.last(), Some(&copied));
+    drop(destination);
+    assert_eq!(f.source_bytes(), data);
+    assert_eq!(f.dest.read(old_name).unwrap(), data[..BLOCK_BYTES]);
+    assert!(f.dest.read("source.bin").is_err());
+    // A new plan gets a new ID: do not append to, delete or reuse the old part.
+    let mut retry = copy_to_partial(
+        &mut f.source,
+        &f.dest,
+        43,
+        data.len() as u64,
+        SPACE,
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    let verified = verify_partial(&mut f.source, &mut retry, &cancel).unwrap();
+    assert_eq!(verified.bytes, data.len() as u64);
+    assert_ne!(retry.name, old_name);
+    assert_eq!(f.dest.read(old_name).unwrap(), data[..BLOCK_BYTES]);
+    assert_eq!(f.dest.read(&retry.name).unwrap(), data);
+    assert_eq!(f.source_bytes(), data);
+}
+
+#[test]
+fn disconnected_destination_at_publication_is_journaled_and_source_is_preserved() {
+    use super::journal::{execute_with_publisher, Journal};
+    let mut f = Fixture::new(b"fixture de transfert");
+    let expected = f.source_bytes();
+    let journal = Journal::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    let record = journal
+        .plan("source.bin", "dest/source.bin", expected.len() as u64)
+        .unwrap();
+    let id = record.id;
+    let outcome = execute_with_publisher(
+        &journal,
+        record,
+        &mut f.source,
+        &f.dest,
+        "source.bin",
+        SPACE,
+        &CancellationToken::default(),
+        |_| {},
+        |_, _, _| {
+            Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "Destination débranchée (injection test)",
+            ))
+        },
+    )
+    .unwrap();
+    assert_eq!(outcome.status, "verified_unpublished");
+    assert!(outcome.error.as_deref().unwrap().contains("NotConnected"));
+    assert!(outcome.sha256.is_some());
+    assert_eq!(journal.get(id).unwrap().status, "verified_unpublished");
+    assert!(f.dest.read("source.bin").is_err());
+    assert_eq!(
+        f.dest.read(outcome.partial_name.unwrap()).unwrap(),
+        expected
+    );
+    assert_eq!(f.source_bytes(), expected);
+}
