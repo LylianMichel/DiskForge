@@ -39,6 +39,7 @@ jobs:
           cargo +stable fmt --manifest-path exercises/size-demo/Cargo.toml -- --check
           cargo +stable fmt --manifest-path crates/diskforge-domain/Cargo.toml -- --check
           cargo +stable fmt --manifest-path crates/diskforge-scanner/Cargo.toml -- --check
+          cargo +stable fmt --manifest-path crates/diskforge-native/Cargo.toml -- --check
           cargo +stable fmt --manifest-path src-tauri/Cargo.toml --all -- --check
       - name: Vérifier les fixtures d’intégration
         run: python3 tests/fixtures/integrations/check_fixtures.py
@@ -47,6 +48,7 @@ jobs:
           cargo +stable test --locked --manifest-path exercises/size-demo/Cargo.toml
           cargo +stable test --locked --manifest-path crates/diskforge-domain/Cargo.toml
           cargo +stable test --locked --manifest-path crates/diskforge-scanner/Cargo.toml -- --nocapture
+          cargo +stable test --locked --manifest-path crates/diskforge-native/Cargo.toml
 
   windows-arm64:
     name: Compilation Tauri Windows ARM64
@@ -69,11 +71,40 @@ jobs:
       - name: Installer les dépendances frontend
         run: npm ci
       - name: Tests scanner Windows ARM64
-        run: cargo test --locked --manifest-path crates/diskforge-scanner/Cargo.toml -- --nocapture
+        run: |
+          cargo test --locked --manifest-path crates/diskforge-scanner/Cargo.toml -- --nocapture
+          cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml
       - name: Compiler et vérifier le verrouillage
         run: |
           npm run build
           cargo check --locked --manifest-path src-tauri/Cargo.toml
           npm run tauri build -- --no-bundle
       - name: Vérifier les lockfiles
-        run: git diff --exit-code -- package-lock.json src-tauri/Cargo.lock crates/diskforge-scanner/Cargo.lock
+        run: git diff --exit-code -- package-lock.json src-tauri/Cargo.lock crates/diskforge-scanner/Cargo.lock crates/diskforge-native/Cargo.lock
+      - name: Vérifier l’architecture et calculer SHA-256
+        shell: pwsh
+        run: |
+          $path = (Resolve-Path -LiteralPath 'src-tauri/target/release/diskforge.exe').Path
+          $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($path))
+          try {
+            if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'En-tête MZ absent' }
+            $reader.BaseStream.Position = 0x3c
+            $offset = $reader.ReadInt32()
+            if ($offset -lt 0 -or $offset -gt ($reader.BaseStream.Length - 6)) { throw 'En-tête PE invalide' }
+            $reader.BaseStream.Position = $offset
+            if ($reader.ReadUInt32() -ne 0x00004550) { throw 'Signature PE absente' }
+            if ($reader.ReadUInt16() -ne 0xAA64) { throw 'Le binaire n’est pas ARM64' }
+          } finally {
+            $reader.Dispose()
+          }
+          $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+          "$hash  diskforge.exe" | Set-Content -LiteralPath 'src-tauri/target/release/diskforge.sha256' -Encoding ascii
+      - name: Déposer l’exécutable de test ARM64
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: diskforge-windows-arm64-test
+          path: |
+            src-tauri/target/release/diskforge.exe
+            src-tauri/target/release/diskforge.sha256
+          if-no-files-found: error
+          retention-days: 7
