@@ -148,3 +148,133 @@ fn depth_limit_marks_incomplete() {
         .iter()
         .any(|i| i.kind == ScanIssueKind::DepthLimit));
 }
+
+#[cfg(unix)]
+#[test]
+fn symlink_cycles_and_outside_targets_not_followed() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new();
+    let outside = Fixture::new();
+    fixture.populate();
+    fs::write(outside.path().join("outside.txt"), b"ne pas suivre").unwrap();
+    symlink(fixture.path(), fixture.path().join("cycle")).unwrap();
+    symlink(outside.path(), fixture.path().join("outside")).unwrap();
+    symlink(
+        fixture.path().join("a.txt"),
+        fixture.path().join("file-link"),
+    )
+    .unwrap();
+    symlink(
+        fixture.path().join("missing"),
+        fixture.path().join("dangling"),
+    )
+    .unwrap();
+    let report = scan_selected_directory(
+        fixture.path(),
+        ScanLimits::default(),
+        &CancellationToken::default(),
+    );
+    assert_eq!(report.status, ScanStatus::Completed);
+    assert!(!report.complete);
+    assert_eq!(total_file_size(&report.entries), Ok(15));
+    assert_eq!(
+        report
+            .issues
+            .iter()
+            .filter(|i| i.kind == ScanIssueKind::LinkSkipped)
+            .count(),
+        4
+    );
+    for root in [
+        fixture.path().join("cycle"),
+        fixture.path().join("cycle/documents"),
+    ] {
+        let report =
+            scan_selected_directory(&root, ScanLimits::default(), &CancellationToken::default());
+        assert_eq!(report.status, ScanStatus::Failed);
+        assert!(report.entries.is_empty());
+        assert_eq!(report.issues[0].kind, ScanIssueKind::LinkSkipped);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn permission_denied_preserves_readable_siblings() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    fixture.populate();
+    let blocked = fixture.path().join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    fs::write(blocked.join("unreadable.txt"), b"blocked").unwrap();
+    let previous = fs::metadata(&blocked).unwrap().permissions();
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0)).unwrap();
+    let inaccessible = fs::read_dir(&blocked).is_err();
+    let report = scan_selected_directory(
+        fixture.path(),
+        ScanLimits::default(),
+        &CancellationToken::default(),
+    );
+    fs::set_permissions(&blocked, previous).unwrap();
+    // Certains environnements de test s'exécutent avec des droits permettant
+    // de lire malgré le mode 000. Ne pas simuler un refus d'accès réel.
+    if !inaccessible {
+        eprintln!("Refus système non reproductible avec les droits de cet environnement.");
+        return;
+    }
+    assert_eq!(report.status, ScanStatus::Completed);
+    assert!(!report.complete);
+    assert!(report
+        .issues
+        .iter()
+        .any(|i| i.path == blocked && i.kind == ScanIssueKind::PermissionDenied));
+    assert_eq!(total_file_size(&report.entries), Ok(15));
+    assert!(!report
+        .entries
+        .iter()
+        .any(|e| e.path.ends_with("unreadable.txt")));
+}
+
+#[cfg(windows)]
+#[test]
+fn junction_cycle_not_followed() {
+    use std::process::Command;
+    let fixture = Fixture::new();
+    fixture.populate();
+    let link = fixture.path().join("cycle");
+    // Junction de test uniquement, dans le dossier synthétique. Le chemin de
+    // données passe par des variables, pas par du code PowerShell interpolé.
+    let native_link = link.to_string_lossy();
+    let native_target = fixture.path().to_string_lossy();
+    let native_link = native_link.strip_prefix(r"\\?\").unwrap_or(&native_link);
+    let native_target = native_target
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&native_target);
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path $env:DF_LINK -Target $env:DF_TARGET | Out-Null"])
+        .env("DF_LINK", native_link)
+        .env("DF_TARGET", native_target)
+        .output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = scan_selected_directory(
+        fixture.path(),
+        ScanLimits::default(),
+        &CancellationToken::default(),
+    );
+    let root_report =
+        scan_selected_directory(&link, ScanLimits::default(), &CancellationToken::default());
+    // Ne jamais supprimer récursivement la cible d'une jonction.
+    fs::remove_dir(&link).unwrap();
+    assert_eq!(report.status, ScanStatus::Completed);
+    assert!(!report.complete);
+    assert_eq!(total_file_size(&report.entries), Ok(15));
+    assert!(report
+        .issues
+        .iter()
+        .any(|issue| issue.path == link && issue.kind == ScanIssueKind::LinkSkipped));
+    assert_eq!(root_report.status, ScanStatus::Failed);
+    assert!(root_report.entries.is_empty());
+}

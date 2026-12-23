@@ -14,3 +14,9 @@ cargo fmt --manifest-path crates/diskforge-scanner/Cargo.toml -- --check
 ```
 
 Dépendances verrouillées (cap-std et cap-fs-ext 4.0.3). Sources officielles : [API Dir](https://docs.rs/cap-std/4.0.3/cap_std/fs/struct.Dir.html), [DirExt](https://docs.rs/cap-fs-ext/4.0.3/cap_fs_ext/trait.DirExt.html), [Rust Windows MetadataExt](https://doc.rust-lang.org/stable/std/os/windows/fs/trait.MetadataExt.html). Les tests utilisent uniquement des répertoires temporaires synthétiques.
+
+## P07-012 — Accès, liens et boucles
+
+Un accès refusé ou une entrée disparue est distingué d'une erreur de lecture générique. Une branche inaccessible ne bloque pas ses voisines ; un échec d'énumération de la racine fait échouer le scan. Les chemins liés ne sont jamais résolus vers leur cible : les métadonnées sont lues sans suivi, l'ouverture de répertoire est faite sans suivi et les points de réanalyse répertoire sont vérifiés sur le handle Windows avant énumération. Sur Unix, les couples périphérique/inode des répertoires évitent de revisiter un répertoire et les changements de périphérique sous la racine choisie sont exclus. Un lien ou un autre élément omis rend le rapport incomplet.
+
+Tests : chemin parent symbolique, boucle, lien vers un dossier extérieur, lien de fichier et lien cassé ; mode 000 sur dossier et lecture des voisins (Unix sans privilège) ; jonction cyclique dans un dossier temporaire sous Windows (test prévu pour le runner Windows, non exécuté dans le cloud Linux). Aucune garantie de capture cohérente en cas de modification concurrente du contenu du dossier : le rapport décrit les métadonnées observées et signale les erreurs rencontrées.

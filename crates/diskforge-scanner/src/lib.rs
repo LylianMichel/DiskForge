@@ -52,6 +52,10 @@ impl Default for ScanLimits {
 pub enum ScanIssueKind {
     InvalidRoot,
     Unreadable,
+    PermissionDenied,
+    Disappeared,
+    MountSkipped,
+    RevisitedDirectory,
     Excluded,
     LinkSkipped,
     EntryLimit,
@@ -123,6 +127,10 @@ pub fn scan_selected_directory(
         cancel,
         started: Instant::now(),
         visited: 0,
+        #[cfg(unix)]
+        visited_dirs: std::collections::HashSet::new(),
+        #[cfg(unix)]
+        root_device: None,
     };
     if worker.stop(&mut report, selected_root) {
         return report;
@@ -147,6 +155,10 @@ struct Worker<'a> {
     cancel: &'a CancellationToken,
     started: Instant,
     visited: usize,
+    #[cfg(unix)]
+    visited_dirs: std::collections::HashSet<(u64, u64)>,
+    #[cfg(unix)]
+    root_device: Option<u64>,
 }
 
 impl Worker<'_> {
@@ -178,10 +190,37 @@ impl Worker<'_> {
         if self.stop(report, path) {
             return;
         }
+        #[cfg(unix)]
+        {
+            use cap_std::fs::MetadataExt;
+            let metadata = match dir.dir_metadata() {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    report.issue(path, io_issue(error));
+                    if depth == 0 {
+                        report.status = ScanStatus::Failed;
+                    }
+                    return;
+                }
+            };
+            let device = metadata.dev();
+            let root_device = *self.root_device.get_or_insert(device);
+            if device != root_device {
+                report.issue(path, ScanIssueKind::MountSkipped);
+                return;
+            }
+            if !self.visited_dirs.insert((device, metadata.ino())) {
+                report.issue(path, ScanIssueKind::RevisitedDirectory);
+                return;
+            }
+        }
         let children = match dir.entries() {
             Ok(children) => children,
-            Err(_) => {
-                report.issue(path, ScanIssueKind::Unreadable);
+            Err(error) => {
+                report.issue(path, io_issue(error));
+                if depth == 0 {
+                    report.status = ScanStatus::Failed;
+                }
                 return;
             }
         };
@@ -192,8 +231,8 @@ impl Worker<'_> {
             self.visited += 1;
             let child = match child {
                 Ok(child) => child,
-                Err(_) => {
-                    report.issue(path, ScanIssueKind::Unreadable);
+                Err(error) => {
+                    report.issue(path, io_issue(error));
                     continue;
                 }
             };
@@ -206,8 +245,8 @@ impl Worker<'_> {
             // Seul le composant final est inspecté, relativement au handle ouvert.
             let metadata = match dir.symlink_metadata(&name) {
                 Ok(metadata) => metadata,
-                Err(_) => {
-                    report.issue(&child_path, ScanIssueKind::Unreadable);
+                Err(error) => {
+                    report.issue(&child_path, io_issue(error));
                     continue;
                 }
             };
@@ -224,7 +263,8 @@ impl Worker<'_> {
             } else if metadata.is_dir() {
                 EntryKind::Directory
             } else {
-                EntryKind::Unknown
+                report.issue(&child_path, ScanIssueKind::Excluded);
+                continue;
             };
             report.entries.push(make_entry(entry_path, &metadata, kind));
             if metadata.is_dir() {
@@ -316,27 +356,41 @@ fn open_selected_root(path: &Path) -> Result<Dir, ScanIssueKind> {
     if names.is_empty() || names.len() > 128 {
         return Err(ScanIssueKind::InvalidRoot);
     }
-    let mut dir =
-        Dir::open_ambient_dir(base, ambient_authority()).map_err(|_| ScanIssueKind::Unreadable)?;
+    let mut dir = Dir::open_ambient_dir(base, ambient_authority()).map_err(io_issue)?;
     for name in names {
         dir = safe_child_dir(&dir, name)?;
     }
     Ok(dir)
 }
 
+fn io_issue(error: io::Error) -> ScanIssueKind {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => ScanIssueKind::PermissionDenied,
+        io::ErrorKind::NotFound => ScanIssueKind::Disappeared,
+        _ => ScanIssueKind::Unreadable,
+    }
+}
+
 fn safe_child_dir(dir: &Dir, name: &OsStr) -> Result<Dir, ScanIssueKind> {
-    let metadata = dir
-        .symlink_metadata(name)
-        .map_err(|_| ScanIssueKind::Unreadable)?;
+    let metadata = dir.symlink_metadata(name).map_err(io_issue)?;
     if metadata.is_symlink() {
         return Err(ScanIssueKind::LinkSkipped);
     }
     if !metadata.is_dir() {
         return Err(ScanIssueKind::InvalidRoot);
     }
-    let child = dir
-        .open_dir_nofollow(name)
-        .map_err(|_| ScanIssueKind::Unreadable)?;
+    let child = match dir.open_dir_nofollow(name) {
+        Ok(child) => child,
+        Err(error) => {
+            if dir
+                .symlink_metadata(name)
+                .is_ok_and(|meta| meta.is_symlink())
+            {
+                return Err(ScanIssueKind::LinkSkipped);
+            }
+            return Err(io_issue(error));
+        }
+    };
     // Windows : inspecter les attributs natifs du handle non suivi avant toute énumération.
     #[cfg(windows)]
     {
@@ -346,7 +400,7 @@ fn safe_child_dir(dir: &Dir, name: &OsStr) -> Result<Dir, ScanIssueKind> {
         let native = child
             .try_clone()
             .and_then(|clone| clone.into_std_file().metadata())
-            .map_err(|_| ScanIssueKind::Unreadable)?;
+            .map_err(io_issue)?;
         if native.file_attributes() & REPARSE_POINT != 0 {
             return Err(ScanIssueKind::LinkSkipped);
         }
@@ -355,4 +409,47 @@ fn safe_child_dir(dir: &Dir, name: &OsStr) -> Result<Dir, ScanIssueKind> {
         }
     }
     Ok(child)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn permission_errors_are_explicit() {
+        assert_eq!(
+            io_issue(io::Error::from(io::ErrorKind::PermissionDenied)),
+            ScanIssueKind::PermissionDenied
+        );
+        assert_eq!(
+            io_issue(io::Error::from(io::ErrorKind::NotFound)),
+            ScanIssueKind::Disappeared
+        );
+    }
+    #[test]
+    fn cancellation_after_work_preserves_partial_state() {
+        let cancel = CancellationToken::default();
+        let worker = Worker {
+            limits: ScanLimits::default(),
+            cancel: &cancel,
+            started: Instant::now(),
+            visited: 1,
+            #[cfg(unix)]
+            visited_dirs: std::collections::HashSet::new(),
+            #[cfg(unix)]
+            root_device: None,
+        };
+        let mut report = ScanReport::new(PathBuf::from("fixture"));
+        report.entries.push(Entry {
+            path: "fixture/a".into(),
+            size: Some(3),
+            mtime: None,
+            kind: EntryKind::File,
+        });
+        assert!(!worker.stop(&mut report, Path::new("fixture")));
+        cancel.cancel();
+        assert!(worker.stop(&mut report, Path::new("fixture")));
+        assert_eq!(report.status, ScanStatus::Cancelled);
+        assert!(!report.complete);
+        assert_eq!(report.entries.len(), 1);
+    }
 }
