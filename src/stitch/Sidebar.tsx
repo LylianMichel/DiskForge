@@ -1,6 +1,6 @@
 import { ArrowLeftRight, Copy, FileWarning, FolderTree, HardDrive, History, LayoutDashboard, LayoutGrid, PanelLeftClose } from "lucide-react";
 import type { Page } from "./viewState";
-export function Sidebar({page,expanded,toggleSidebar}: {page: Page;expanded:boolean;toggleSidebar:()=>void}) {
+export function Sidebar({page,expanded,toggleSidebar,native=false}: {page: Page;expanded:boolean;toggleSidebar:()=>void;native?:boolean}) {
 return (
 <aside id="app-sidebar" className={"min-h-screen  shrink-0 bg-light-surface-container-low dark:bg-dark-surface-container-low border-r border-light-outline-variant dark:border-dark-outline-variant flex flex-col justify-between transition-colors duration-panel-slide ease-panel-slide" + (expanded ? " w-60" : " w-16")}>
 <div className="flex flex-col">
@@ -46,7 +46,7 @@ return (
 <Copy className="w-4 h-4 shrink-0" aria-hidden="true" />
 <span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>{"Doublons"}</span>
 </span>
-<span className="px-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-mono-sm tabular-nums" data-sidebar-label="" hidden={!expanded}>{"14"}</span>
+<span className="px-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-mono-sm tabular-nums" data-sidebar-label="" hidden={!expanded}>{native?"": "14"}</span>
 </a>
 <a href="#/transfert" aria-label="Assistant de transfert" title="Assistant de transfert" aria-current={page === "transfert" ? "page" : undefined} className={"flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded transition-colors duration-state-change" + (page === "transfert" ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
 <ArrowLeftRight className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -59,8 +59,8 @@ return (
 </nav>
 </div>
 <div className="p-gutter-md border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-xs">
-<div className="flex items-center gap-gutter-sm"><span className="w-2 h-2 rounded-full bg-light-success dark:bg-dark-success shrink-0" aria-hidden="true"/><span data-sidebar-label="" hidden={!expanded} className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Mode démonstration • local</span></div>
-<span className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" data-sidebar-label="" hidden={!expanded}>{"DiskForge • aperçu Stitch"}</span>
+<div className="flex items-center gap-gutter-sm"><span className="w-2 h-2 rounded-full bg-light-success dark:bg-dark-success shrink-0" aria-hidden="true"/><span data-sidebar-label="" hidden={!expanded} className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{native?"Mode natif • lecture seule":"Mode démonstration • local"}</span></div>
+<span className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" data-sidebar-label="" hidden={!expanded}>{native?"DiskForge • Tauri":"DiskForge • aperçu Stitch"}</span>
 </div>
 </aside>
 );
