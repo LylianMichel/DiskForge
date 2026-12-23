@@ -168,7 +168,7 @@ impl<'a> Budget<'a> {
 /// Sous-ensemble portable et volontairement conservateur : pas de noms Unicode
 /// (collisions de casse), alias DOS 8.3, flux NTFS, composants réservés ou
 /// chemins ambigus. Un refus n'est jamais transformé en omission.
-fn safe_name(name: &OsStr) -> io::Result<&str> {
+pub(super) fn safe_name(name: &OsStr) -> io::Result<&str> {
     let name = name
         .to_str()
         .ok_or_else(|| invalid("Nom non représentable"))?;
@@ -286,6 +286,12 @@ fn dir_identity(dir: &Dir) -> io::Result<Identity> {
             "Plateforme non prise en charge",
         ))
     }
+}
+
+/// Compare two selected directory handles without canonicalizing either path.
+pub(super) fn same_directory(a: &Dir, b: &Dir) -> io::Result<bool> {
+    let (a, b) = (dir_identity(a)?, dir_identity(b)?);
+    Ok(a.volume == b.volume && a.object == b.object)
 }
 
 fn file_identity(file: &File) -> io::Result<Identity> {

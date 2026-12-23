@@ -1,6 +1,9 @@
 //! Native scan sessions. The renderer never supplies a filesystem path.
 mod cache;
+pub mod directory_classification;
 mod duplicates;
+pub mod games;
+pub mod migration_policy;
 pub mod transfer;
 pub use duplicates::{DuplicatePage, DuplicatePaths, DuplicateSummary, GroupDecision};
 mod visualization;

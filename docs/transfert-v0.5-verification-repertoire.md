@@ -2,7 +2,7 @@
 
 ## Périmètre
 
-La bibliothèque native expose `transfer::directory_verify`, sans commande IPC ni modification de fichiers. À appeler exclusivement depuis un worker natif, avec les deux dossiers déjà sélectionnés/validés par une frontière de confiance (par exemple `diskforge_scanner::open_selected_root`, avec contrôles des volumes locaux appropriés). Aucun chemin fourni par le renderer n'est accepté par cette API.
+La bibliothèque native expose `transfer::directory_verify` et le worker `transfer::directory_compare`. L’assistant de transfert "Vérification de deux répertoires V0.5" déclenche deux pickers de dossiers natifs puis une confirmation explicite, sans chemin ni limite passés via IPC. L’ouverture réutilise la validation du volume local et les handles de dossiers sans suivi de liens (NTFS local sur Windows). Les sélections identiques, imbriquées, ambiguës, racines et dossiers système sont refusées. L’annulation et la réservation exclusive du transfert empêchent une copie DiskForge concomitante. Aucune modification ni journalisation automatique des fichiers ou chemins. Les opérations du module peuvent aussi être appelées par un worker natif sur des handles déjà validés.
 
 1. Fermer le client de jeu et capturer le manifeste du dossier source, avant une opération approuvée.
 2. Effectuer, le cas échéant, la migration **par la méthode officielle du client**. Ce module ne l'effectue pas.
@@ -35,3 +35,9 @@ La preuve ne permet jamais de supprimer, écraser, renommer ou publier. Elle n'e
 
 Fixtures temporaires artificielles uniquement : arborescence identique (dossiers vides, fichier vide, fichier multibloc), contenu différent à taille égale, dossier manquant, fichier supplémentaire, type différent, refus des limites, annulation, noms ambigus, attributs Windows, nom exact de casse différente, arborescence vide, collision de casse et lien symbolique Unix, lien physique. Aucun jeu installé et aucune donnée personnelle.
 
+
+## Vérification manuelle native
+
+Créer deux sous-dossiers de test distincts contenant un fichier fictif et un dossier vide ; fermer les applications les utilisant. Dans l’assistant de transfert, cliquer « Choisir deux dossiers à comparer », sélectionner la référence puis la cible, contrôler les deux chemins dans la confirmation et confirmer. Une égalité doit afficher le nombre de fichiers, d’entrées et d’octets vérifiés ; les fichiers restent présents. Modifier uniquement la fixture cible et relancer : l’égalité doit être refusée. Annuler une sélection ou une comparaison, choisir le même dossier ou un sous-dossier imbriqué : aucun résultat positif. Ne jamais utiliser un jeu installé, des données personnelles ou supprimer des fichiers à partir de cette preuve.
+
+Le test DOM `tests/frontend/directory-comparison.test.mjs` injecte l’API native et vérifie l'absence de chemins IPC, succès, refus, annulation et désactivation de la copie pendant la comparaison. Il n’exécute pas de dialogue Windows réel.
