@@ -1,8 +1,10 @@
 //! Contrats métier purs : aucune opération système, aucune dépendance externe.
 mod aggregates;
+mod duplicates;
 pub use aggregates::{
     aggregate_entries, FolderAggregate, ScanAggregates, SizeTotals, TypeAggregate,
 };
+pub use duplicates::{group_duplicate_candidates, CandidateGroup};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Volume {
     pub id: String,
