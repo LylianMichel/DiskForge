@@ -116,7 +116,7 @@ jobs:
             status = 'candidate-unsigned'
           } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out.FullName 'build-info.json') -Encoding utf8
       - name: Déposer l'installateur candidat
-        uses: actions/upload-artifact@b7c566a772e6b6b58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: diskforge-windows-${{ matrix.arch }}-installer-candidate
           path: package-candidate/
