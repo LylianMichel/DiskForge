@@ -278,3 +278,106 @@ fn junction_cycle_not_followed() {
     assert_eq!(root_report.status, ScanStatus::Failed);
     assert!(root_report.entries.is_empty());
 }
+
+#[test]
+fn logical_summary_and_partial_total() {
+    let fixture = Fixture::new();
+    fixture.populate();
+    let report = scan_selected_directory(
+        fixture.path(),
+        ScanLimits::default(),
+        &CancellationToken::default(),
+    );
+    let sizes = report.sizes();
+    assert_eq!(sizes.observed_logical_bytes, Some(15));
+    assert_eq!(sizes.total_logical_bytes, Some(15));
+    assert_eq!(report.allocations.len(), 3);
+    for allocation in &report.allocations {
+        assert_eq!(
+            report.entries[allocation.entry_index].kind,
+            diskforge_domain::EntryKind::File
+        );
+    }
+    let partial = scan_selected_directory(
+        fixture.path(),
+        ScanLimits {
+            max_entries: 1,
+            ..ScanLimits::default()
+        },
+        &CancellationToken::default(),
+    );
+    assert!(!partial.complete);
+    assert_eq!(partial.sizes().total_logical_bytes, None);
+    assert_eq!(partial.sizes().total_allocated_bytes, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn sparse_file_reports_allocated_blocks_not_logical_length() {
+    use std::os::unix::fs::MetadataExt;
+    let fixture = Fixture::new();
+    let path = fixture.path().join("sparse.bin");
+    let file = fs::File::create(&path).unwrap();
+    file.set_len(8 * 1024 * 1024).unwrap(); // Fichier de test creux ; pas de remplissage.
+    drop(file);
+    let meta = fs::metadata(&path).unwrap();
+    let report = scan_selected_directory(
+        fixture.path(),
+        ScanLimits::default(),
+        &CancellationToken::default(),
+    );
+    assert!(report.complete);
+    assert_eq!(report.sizes().total_logical_bytes, Some(meta.len()));
+    let allocated = meta.blocks() * 512;
+    assert_eq!(report.sizes().total_allocated_bytes, Some(allocated));
+    assert_eq!(report.allocations[0].allocated_bytes, Some(allocated));
+    eprintln!(
+        "Fichier creux synthétique : {} octets logiques, {} octets alloués.",
+        meta.len(),
+        allocated
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn hard_links_count_as_two_paths_but_only_one_allocation() {
+    use std::os::unix::fs::MetadataExt;
+    let fixture = Fixture::new();
+    let path = fixture.path().join("original.txt");
+    fs::write(&path, b"abc").unwrap();
+    fs::hard_link(&path, fixture.path().join("alias.txt")).unwrap();
+    let meta = fs::metadata(&path).unwrap();
+    let report = scan_selected_directory(
+        fixture.path(),
+        ScanLimits::default(),
+        &CancellationToken::default(),
+    );
+    assert!(report.complete);
+    assert_eq!(report.sizes().total_logical_bytes, Some(6));
+    assert_eq!(
+        report.sizes().total_allocated_bytes,
+        Some(meta.blocks() * 512)
+    );
+    assert_eq!(report.sizes().observed_hard_link_paths, Some(2));
+    assert!(report.allocations.iter().all(|a| a.link_count == Some(2)));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_allocation_is_unknown_not_invented() {
+    let fixture = Fixture::new();
+    fixture.populate();
+    let report = scan_selected_directory(
+        fixture.path(),
+        ScanLimits::default(),
+        &CancellationToken::default(),
+    );
+    assert!(report.complete);
+    assert_eq!(report.sizes().total_logical_bytes, Some(15));
+    assert_eq!(report.sizes().total_allocated_bytes, None);
+    assert_eq!(report.sizes().observed_hard_link_paths, None);
+    assert!(report
+        .allocations
+        .iter()
+        .all(|a| a.allocated_bytes.is_none() && a.link_count.is_none()));
+}

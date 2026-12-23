@@ -4,7 +4,7 @@ use cap_std::{
     ambient_authority,
     fs::{Dir, Metadata},
 };
-use diskforge_domain::{Entry, EntryKind, ScanStatus};
+use diskforge_domain::{total_file_size, Entry, EntryKind, ScanStatus};
 use std::{
     ffi::OsStr,
     io,
@@ -78,6 +78,8 @@ pub struct ScanReport {
     pub complete: bool,
     pub entries: Vec<Entry>,
     pub issues: Vec<ScanIssue>,
+    /// Métadonnées de taille pour chaque fichier ordinaire observé.
+    pub allocations: Vec<FileAllocation>,
 }
 
 impl ScanReport {
@@ -88,8 +90,47 @@ impl ScanReport {
             complete: true,
             entries: Vec::new(),
             issues: Vec::new(),
+            allocations: Vec::new(),
         }
     }
+    /// Les valeurs observées ne sont pas un total du dossier quand le scan
+    /// est incomplet. Les blocs alloués ne prédisent jamais l'espace récupérable.
+    pub fn sizes(&self) -> SizeSummary {
+        let observed_logical_bytes = total_file_size(&self.entries).ok();
+        #[cfg(unix)]
+        let observed_allocated_bytes = {
+            let count = self
+                .entries
+                .iter()
+                .filter(|e| e.kind == EntryKind::File)
+                .count();
+            if count == self.allocations.len() {
+                allocated_unique_bytes(&self.allocations)
+            } else {
+                None
+            }
+        };
+        #[cfg(not(unix))]
+        let observed_allocated_bytes = None;
+        #[cfg(unix)]
+        let observed_hard_link_paths = Some(
+            self.allocations
+                .iter()
+                .filter(|a| a.link_count.is_some_and(|count| count > 1))
+                .count(),
+        );
+        #[cfg(not(unix))]
+        let observed_hard_link_paths = None;
+        let complete = self.complete && self.status == ScanStatus::Completed;
+        SizeSummary {
+            observed_logical_bytes,
+            observed_allocated_bytes,
+            total_logical_bytes: complete.then_some(observed_logical_bytes).flatten(),
+            total_allocated_bytes: complete.then_some(observed_allocated_bytes).flatten(),
+            observed_hard_link_paths,
+        }
+    }
+
     fn issue(&mut self, path: &Path, kind: ScanIssueKind) {
         self.complete = false;
         self.issues.push(ScanIssue {
@@ -97,6 +138,70 @@ impl ScanReport {
             kind,
         });
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileAllocation {
+    /// Index dans ScanReport.entries (dont size donne la taille logique).
+    pub entry_index: usize,
+    /// Blocs occupés en octets, si fournis par l'OS.
+    pub allocated_bytes: Option<u64>,
+    /// Nombre de liens physiques connu, sans déduire une taille récupérable.
+    pub link_count: Option<u64>,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SizeSummary {
+    pub observed_logical_bytes: Option<u64>,
+    pub observed_allocated_bytes: Option<u64>,
+    pub total_logical_bytes: Option<u64>,
+    pub total_allocated_bytes: Option<u64>,
+    pub observed_hard_link_paths: Option<usize>,
+}
+
+fn file_allocation(entry_index: usize, metadata: &Metadata) -> FileAllocation {
+    #[cfg(unix)]
+    {
+        use cap_std::fs::MetadataExt;
+        // POSIX stat : unités de 512 octets, pas la taille de bloc I/O.
+        FileAllocation {
+            entry_index,
+            allocated_bytes: metadata.blocks().checked_mul(512),
+            link_count: Some(metadata.nlink()),
+            identity: (metadata.dev(), metadata.ino()),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        // Ne pas extrapoler à partir de la taille logique : fichiers creux,
+        // compression NTFS et hard links changent l'espace alloué.
+        FileAllocation {
+            entry_index,
+            allocated_bytes: None,
+            link_count: None,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn allocated_unique_bytes(files: &[FileAllocation]) -> Option<u64> {
+    let mut identities = std::collections::HashMap::new();
+    let mut sum = 0u64;
+    for file in files {
+        let bytes = file.allocated_bytes?;
+        // Deux chemins pointant vers le même inode désignent les mêmes blocs.
+        // Si les observations sont incompatibles (modification concurrente),
+        // le total est inconnu plutôt que trompeur.
+        match identities.insert(file.identity, bytes) {
+            Some(previous) if previous != bytes => return None,
+            Some(_) => {}
+            None => sum = sum.checked_add(bytes)?,
+        }
+    }
+    Some(sum)
 }
 
 /// Lance le travail hors du thread d'interface. L'appelant natif doit obtenir
@@ -266,6 +371,11 @@ impl Worker<'_> {
                 report.issue(&child_path, ScanIssueKind::Excluded);
                 continue;
             };
+            if kind == EntryKind::File {
+                report
+                    .allocations
+                    .push(file_allocation(report.entries.len(), &metadata));
+            }
             report.entries.push(make_entry(entry_path, &metadata, kind));
             if metadata.is_dir() {
                 if depth >= self.limits.max_depth {
@@ -414,6 +524,31 @@ fn safe_child_dir(dir: &Dir, name: &OsStr) -> Result<Dir, ScanIssueKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn allocation_overflow_or_inconsistent_inode_is_unknown() {
+        let first = FileAllocation {
+            entry_index: 0,
+            allocated_bytes: Some(u64::MAX),
+            link_count: Some(1),
+            identity: (1, 1),
+        };
+        let other = FileAllocation {
+            entry_index: 1,
+            allocated_bytes: Some(1),
+            link_count: Some(1),
+            identity: (1, 2),
+        };
+        assert_eq!(
+            allocated_unique_bytes(&[first.clone(), other.clone()]),
+            None
+        );
+        let same_identity = FileAllocation {
+            identity: first.identity,
+            ..other
+        };
+        assert_eq!(allocated_unique_bytes(&[first, same_identity]), None);
+    }
     #[test]
     fn permission_errors_are_explicit() {
         assert_eq!(
