@@ -1,0 +1,10 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #101725;
+  color: #e8f0fb;
+  font: 1rem/1.5 system-ui, sans-serif;
+}
+main { max-width: 48rem; margin: 4rem auto; padding: 2rem; }
+h1 { font-size: 3rem; margin: 1rem 0; }
+.badge { color: #91d4ff; font-weight: 600; letter-spacing: .1em; }
