@@ -1,4 +1,12 @@
 //! Copie native par blocs. Le partiel n'est jamais publié par ce module.
+mod journal;
+mod session;
+pub use journal::TransferRecord;
+pub use session::{
+    prepare_transfer, recent_transfers, NativeTransferState, PreparedTransfer, TransferSnapshot,
+};
+#[cfg(windows)]
+mod windows;
 use cap_std::fs::{Dir, File, OpenOptions};
 use diskforge_scanner::CancellationToken;
 use sha2::{Digest, Sha256};
@@ -101,6 +109,19 @@ pub fn copy_to_partial(
     let name = format!(".diskforge-{job_id:016x}.part");
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        use windows_sys::Win32::{
+            Foundation::{GENERIC_READ, GENERIC_WRITE},
+            Storage::FileSystem::{DELETE, FILE_SHARE_READ},
+        };
+        // DELETE is requested ONLY on the exclusively created part, to rename
+        // that very handle later; no DELETE access to the original source.
+        options
+            .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
+            .share_mode(FILE_SHARE_READ);
+    }
     let mut partial = destination
         .open_with(&name, &options)
         .map_err(before_write)?;

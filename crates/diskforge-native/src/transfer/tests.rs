@@ -325,3 +325,141 @@ fn verification_accepts_empty_file_and_rewinds_handles() {
     assert_eq!(f.source.stream_position().unwrap(), 0);
     assert_eq!(partial.file.stream_position().unwrap(), 0);
 }
+
+#[test]
+fn journal_records_verified_copy_and_preserves_original() {
+    use super::journal::{execute_with_publisher, Journal};
+    let mut f = Fixture::new(b"abc");
+    let journal = Journal::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    let record = journal.plan("source.bin", "dest/source.bin", 3).unwrap();
+    let id = record.id;
+    assert_eq!(record.status, "planned");
+    // Synthetic publisher: only a fixture. The Windows handle publisher has its own test.
+    let result = execute_with_publisher(
+        &journal,
+        record,
+        &mut f.source,
+        &f.dest,
+        "source.bin",
+        SPACE,
+        &CancellationToken::default(),
+        |_| {},
+        |p, d, name| {
+            assert_eq!(journal.get(id).unwrap().status, "verified");
+            d.write(name, d.read(&p.name)?)?;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(result.status, "published");
+    assert_eq!(result.copied_bytes, 3);
+    assert_eq!(
+        result.sha256.as_deref(),
+        Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    );
+    assert_eq!(journal.get(id).unwrap().status, "published");
+    assert_eq!(f.dest.read("source.bin").unwrap(), b"abc");
+    assert_eq!(f.source_bytes(), b"abc");
+}
+
+#[test]
+fn journal_records_cancellation_and_does_not_publish() {
+    use super::journal::{execute_with_publisher, Journal};
+    let data = vec![3; BLOCK_BYTES * 3];
+    let mut f = Fixture::new(&data);
+    let journal = Journal::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    let record = journal
+        .plan("source.bin", "dest/source.bin", data.len() as u64)
+        .unwrap();
+    let cancel = CancellationToken::default();
+    let result = execute_with_publisher(
+        &journal,
+        record,
+        &mut f.source,
+        &f.dest,
+        "source.bin",
+        SPACE,
+        &cancel,
+        |p| {
+            if p.copied_bytes >= BLOCK_BYTES as u64 {
+                cancel.cancel();
+            }
+        },
+        |_, _, _| panic!("interrupted copy must not publish"),
+    )
+    .unwrap();
+    assert_eq!(result.status, "interrupted");
+    assert_eq!(result.copied_bytes, BLOCK_BYTES as u64);
+    assert!(result.partial_name.is_some());
+    assert!(f.dest.read("source.bin").is_err());
+    assert_eq!(f.source_bytes(), data);
+}
+
+#[test]
+fn publisher_refusal_keeps_verified_part_and_collision_untouched() {
+    use super::journal::{execute_with_publisher, Journal};
+    let mut f = Fixture::new(b"abc");
+    let journal = Journal::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    let record = journal.plan("source.bin", "dest/source.bin", 3).unwrap();
+    let result = execute_with_publisher(
+        &journal,
+        record,
+        &mut f.source,
+        &f.dest,
+        "source.bin",
+        SPACE,
+        &CancellationToken::default(),
+        |_| {},
+        |_, dir, name| {
+            dir.write(name, b"race collision")?;
+            Err(io::Error::from(io::ErrorKind::AlreadyExists))
+        },
+    )
+    .unwrap();
+    assert_eq!(result.status, "verified_unpublished");
+    assert_eq!(f.dest.read("source.bin").unwrap(), b"race collision");
+    assert_eq!(f.dest.read(result.partial_name.unwrap()).unwrap(), b"abc");
+    assert_eq!(f.source_bytes(), b"abc");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_publishes_the_verified_handle_without_replacing_destination() {
+    let mut f = Fixture::new(b"abc");
+    let token = CancellationToken::default();
+    let mut partial =
+        copy_to_partial(&mut f.source, &f.dest, 13, 3, SPACE, &token, |_| {}).unwrap();
+    verify_partial(&mut f.source, &mut partial, &token).unwrap();
+    f.dest.write("collision.bin", b"existing").unwrap();
+    assert!(windows::publish(&mut partial, &f.dest, "collision.bin").is_err());
+    assert_eq!(f.dest.read("collision.bin").unwrap(), b"existing");
+    windows::publish(&mut partial, &f.dest, "copy.bin").unwrap();
+    assert_eq!(f.dest.read("copy.bin").unwrap(), b"abc");
+    assert!(f.dest.symlink_metadata(&partial.name).is_err());
+    assert_eq!(f.source_bytes(), b"abc");
+}
+
+#[test]
+fn journal_refuses_unsafe_names_and_survives_reopen() {
+    use super::journal::{safe_name, Journal};
+    for name in [
+        "../escape",
+        "C:stream",
+        "AUX.txt",
+        "COM1",
+        "trailing. ",
+        ".DiskForge-123.part",
+        "LPT².log",
+    ] {
+        assert!(!safe_name(name), "{name}");
+    }
+    assert!(safe_name("épreuve 1.bin"));
+    let fixture = Fixture::new(b"abc");
+    let path = fixture.root.join("journal.sqlite3");
+    let journal = Journal::open(&path).unwrap();
+    let record = journal.plan("source.bin", "dest/source.bin", 3).unwrap();
+    drop(journal);
+    let reopened = Journal::open(&path).unwrap();
+    assert_eq!(reopened.recent().unwrap()[0].id, record.id);
+    assert_eq!(reopened.get(record.id).unwrap().status, "planned");
+}
