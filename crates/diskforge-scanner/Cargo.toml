@@ -1,0 +1,10 @@
+[package]
+name = "diskforge-scanner"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+diskforge-domain = { path = "../diskforge-domain" }
+cap-std = "4.0.3"
+cap-fs-ext = "4.0.3"
