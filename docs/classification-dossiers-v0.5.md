@@ -54,3 +54,37 @@ du classifieur au parcours Windows à vérifier après le merge de #31.
 
 Résultat observé en préparation : Linux x86_64, rustc 1.100.1, 5/5 tests
 isolés réussis et rustfmt --check OK (135 combinaisons contrôlées).
+
+## Wiring concret après fusion de #31
+
+Exposer `pub mod directory_classification;` dans la crate native. Pour une
+ligne du rapport de #30 dont la provenance a été corroborée par le parseur
+natif (manifeste Steam/Epic), construire exactement ce constat :
+
+```rust
+use crate::directory_classification::*;
+
+let label = classify_directory(DirectoryEvidence {
+    directory: DirectoryCheck::Unknown,
+    managed_by_client: EvidenceState::Present,
+    registered_application: EvidenceState::Unknown,
+    protection: EvidenceState::Unknown,
+});
+assert_eq!(label, DirectoryClassification::InstalledApplication);
+```
+
+Pour un client inconnu ou une ligne non corroborée, utiliser
+`managed_by_client: EvidenceState::Unknown`, jamais `AbsentCorroborated`.
+La projection backend renvoie `label.code()` et `label.explanation()`.
+Le composant de la maquette peut rendre ce code comme badge (application
+installée / protégé / inaccessible / inconnu / dossier ordinaire candidat),
+et afficher l'explication à l'inspection ; ne jamais déduire « déplaçable »
+d'une donnée de taille ou d'un filtre. La catégorie « candidat » est réservée
+à un dossier sélectionné dont les preuves ont été établies indépendamment par
+le backend ; le vérificateur de #33 et sa confirmation séparée restent
+obligatoires. Non évalué = inconnu.
+Après câblage, exécuter `cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml directory_classification`,
+la CI ARM64 et les tests frontend natif/démo existants ; un jeu provenant
+d'un manifeste détecté ne doit jamais être présenté comme directement
+migrable. Tester en plus les états de refus avec les fixtures et ne pas
+inventer de détection réelle sur un poste utilisateur.
