@@ -355,8 +355,8 @@ impl Worker<'_> {
                     continue;
                 }
             };
-            if metadata.is_symlink() {
-                report.issue(&child_path, ScanIssueKind::LinkSkipped);
+            if let Some(kind) = excluded_metadata(&metadata) {
+                report.issue(&child_path, kind);
                 continue;
             }
             let Some(entry_path) = child_path.to_str() else {
@@ -481,10 +481,38 @@ fn io_issue(error: io::Error) -> ScanIssueKind {
     }
 }
 
+/// Windows system/reparse flags are available directly on the no-follow
+/// metadata returned by cap-std. No data-reading file handle is needed.
+#[cfg(any(windows, test))]
+fn excluded_windows_attributes(attributes: u32) -> Option<ScanIssueKind> {
+    const REPARSE_POINT: u32 = 0x400;
+    const SYSTEM: u32 = 0x4;
+    if attributes & REPARSE_POINT != 0 {
+        Some(ScanIssueKind::LinkSkipped)
+    } else if attributes & SYSTEM != 0 {
+        Some(ScanIssueKind::Excluded)
+    } else {
+        None
+    }
+}
+
+fn excluded_metadata(metadata: &Metadata) -> Option<ScanIssueKind> {
+    if metadata.is_symlink() {
+        return Some(ScanIssueKind::LinkSkipped);
+    }
+    #[cfg(windows)]
+    {
+        use cap_fs_ext::OsMetadataExt;
+        excluded_windows_attributes(metadata.file_attributes())
+    }
+    #[cfg(not(windows))]
+    None
+}
+
 fn safe_child_dir(dir: &Dir, name: &OsStr) -> Result<Dir, ScanIssueKind> {
     let metadata = dir.symlink_metadata(name).map_err(io_issue)?;
-    if metadata.is_symlink() {
-        return Err(ScanIssueKind::LinkSkipped);
+    if let Some(kind) = excluded_metadata(&metadata) {
+        return Err(kind);
     }
     if !metadata.is_dir() {
         return Err(ScanIssueKind::InvalidRoot);
@@ -492,11 +520,10 @@ fn safe_child_dir(dir: &Dir, name: &OsStr) -> Result<Dir, ScanIssueKind> {
     let child = match dir.open_dir_nofollow(name) {
         Ok(child) => child,
         Err(error) => {
-            if dir
-                .symlink_metadata(name)
-                .is_ok_and(|meta| meta.is_symlink())
-            {
-                return Err(ScanIssueKind::LinkSkipped);
+            if let Ok(meta) = dir.symlink_metadata(name) {
+                if let Some(kind) = excluded_metadata(&meta) {
+                    return Err(kind);
+                }
             }
             return Err(io_issue(error));
         }
@@ -505,17 +532,12 @@ fn safe_child_dir(dir: &Dir, name: &OsStr) -> Result<Dir, ScanIssueKind> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        const REPARSE_POINT: u32 = 0x400;
-        const SYSTEM: u32 = 0x4;
         let native = child
             .try_clone()
             .and_then(|clone| clone.into_std_file().metadata())
             .map_err(io_issue)?;
-        if native.file_attributes() & REPARSE_POINT != 0 {
-            return Err(ScanIssueKind::LinkSkipped);
-        }
-        if native.file_attributes() & SYSTEM != 0 {
-            return Err(ScanIssueKind::Excluded);
+        if let Some(kind) = excluded_windows_attributes(native.file_attributes()) {
+            return Err(kind);
         }
     }
     Ok(child)
@@ -548,6 +570,30 @@ mod tests {
             ..other
         };
         assert_eq!(allocated_unique_bytes(&[first, same_identity]), None);
+    }
+    #[test]
+    fn windows_attributes_filter_system_files_and_reparse_points() {
+        assert_eq!(excluded_windows_attributes(0x20), None); // archive, ordinary file
+        assert_eq!(
+            excluded_windows_attributes(0x4),
+            Some(ScanIssueKind::Excluded)
+        );
+        assert_eq!(
+            excluded_windows_attributes(0x24),
+            Some(ScanIssueKind::Excluded)
+        );
+        assert_eq!(
+            excluded_windows_attributes(0x400),
+            Some(ScanIssueKind::LinkSkipped)
+        );
+        assert_eq!(
+            excluded_windows_attributes(0x404),
+            Some(ScanIssueKind::LinkSkipped)
+        );
+        assert_eq!(
+            excluded_windows_attributes(0x410),
+            Some(ScanIssueKind::LinkSkipped)
+        ); // directory reparse
     }
     #[test]
     fn permission_errors_are_explicit() {

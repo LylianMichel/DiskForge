@@ -8,14 +8,14 @@ Environnement de vérification : Linux x86_64, utilisateur non privilégié (UID
 |---|---|
 | Tests mini-exercice | 2/2 réussis |
 | Tests domaine | 6/6 réussis |
-| Tests scanner unitaires | 3/3 réussis |
+| Tests scanner unitaires | 4/4 réussis |
 | Tests scanner d'intégration Linux | 11/11 réussis |
 | Contrats fixtures Python | 1/1 réussi |
 | Formatage Rust (4 manifests) | réussi |
 | Compilation croisée des tests scanner Windows ARM64 | réussie, exécution non vérifiée |
 | Lecture du manifeste Tauri verrouillé | réussie, ne constitue pas un build desktop |
 
-**Total : 22 tests Rust et 1 test de contrat Python réussis**, aucun échec. La CI a été complétée pour exécuter le scanner sur Linux et Windows ARM64 ; le résultat du pipeline distant reste à vérifier après publication.
+**Total : 23 tests Rust et 1 test de contrat Python réussis**, aucun échec. La CI a été complétée pour exécuter le scanner sur Linux et Windows ARM64 ; le résultat du pipeline distant reste à vérifier après publication.
 
 ## Cas du scanner
 
@@ -33,6 +33,7 @@ Environnement de vérification : Linux x86_64, utilisateur non privilégié (UID
 | Deux liens physiques d'un fichier de 3 octets | 6 octets logiques et allocation comptée une seule fois | Confirmé ; deux chemins signalés |
 | Dépassement ou incohérence d'identité simulés | Taille inconnue | None |
 | Jonction Windows cyclique, tailles allouées inconnues Windows | Ne pas suivre ; ne pas inventer d'allocation | Tests compilés, non exécutés |
+| Masques Windows SYSTEM et REPARSE_POINT, fichier système/lien de fichier synthétiques | Exclure avant ajout des entrées ou allocations | Test unitaire des masques réussi ; intégrations Windows compilées, non exécutées |
 
 Les tests Unix de liens et de permissions sont de vrais accès à des répertoires temporaires **fictifs**, pas des scans de fichiers personnels. Les tests de cancellation/dépassement du domaine incluent des états simulés explicitement signalés. Aucun accès privilégié ni opération de transfert/destruction n'a été exécuté.
 
@@ -58,3 +59,9 @@ Sous Windows, le test local du scanner doit inclure la jonction temporaire et co
 - [ ] Décider du Go/No-go, de la clôture du sprint et du tag V0.1.
 
 Ne pas publier le tag V0.1 tant que ces validations restent ouvertes.
+
+## Correctif suite à la revue P07-011
+
+Le filtre initial Windows ne contrôlait les attributs natifs SYSTEM et REPARSE_POINT que sur les handles de répertoires. Le correctif les consulte désormais directement via les métadonnées no-follow de **chaque** entrée, avant son ajout à l'inventaire et au calcul des tailles. Une entrée système est exclue ; un point de réanalyse est signalé comme lien ignoré. Le contrôle complémentaire du handle de répertoire après ouverture est conservé. Aucune ouverture du contenu de fichiers n'est nécessaire. L'intégration Windows crée un fichier SYSTEM synthétique, et un lien de fichier si les droits de création le permettent ; ces tests sont compilés pour ARM64 mais doivent encore être exécutés sur Windows. Source : cap-fs-ext 4.0.3, trait [OsMetadataExt](https://docs.rs/cap-fs-ext/4.0.3/cap_fs_ext/), ainsi que [File Attribute Constants (Microsoft)](https://learn.microsoft.com/en-us/windows/win32/fileio/file-attribute-constants).
+
+La CI Linux appelle aussi `npm run test:frontend --if-present` pour les futurs tests du frontend P07-010 ; la copie backend ne contient pas encore ce script et n'annonce donc aucun résultat de ces tests.
