@@ -1,10 +1,14 @@
 //! Scanner de métadonnées en lecture seule. Pas de commande IPC publique.
+mod duplicates;
 use cap_fs_ext::DirExt;
 use cap_std::{
     ambient_authority,
     fs::{Dir, Metadata},
 };
 use diskforge_domain::{total_file_size, Entry, EntryKind, ScanStatus};
+pub use duplicates::{
+    verify_duplicates, DuplicateReport, HashIssue, HashIssueKind, HashLimits, VerifiedGroup,
+};
 use std::{
     ffi::OsStr,
     io,
