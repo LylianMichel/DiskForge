@@ -1,5 +1,8 @@
 //! Read-only, bounded inspection of explicitly selected client manifest folders.
 //! No file paths from the renderer, no registry, no recursion, no launch or move.
+use crate::directory_classification::{
+    classify_directory, DirectoryCheck, DirectoryEvidence, EvidenceState,
+};
 use crate::migration_policy::{
     propose_client_migration, InstallationEvidence, MigrationClient, MigrationEvidence,
     ProtectionAssessment, SourceAssessment,
@@ -50,6 +53,13 @@ pub struct GameEntry {
     pub installed: bool,
     /// Informational only: produced by native policy, never a migration command.
     pub migration_plan: GameMigrationPlan,
+    /// Read-only classification of manifest evidence, never authority to move.
+    pub directory_classification: GameDirectoryClassification,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GameDirectoryClassification {
+    pub code: &'static str,
+    pub explanation: &'static str,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GameMigrationPlan {
@@ -91,6 +101,29 @@ fn migration_plan_from_detection(client: GameClient, installed: bool) -> GameMig
         steps: plan.steps,
     }
 }
+/// Invoked only for the rows returned by the native manifest parsers.
+/// A client manifest is positive evidence of client management, not proof of
+/// a working installation, protection status, registry absence or move rights.
+fn classification_from_detection(
+    client: GameClient,
+    manifest_corroborated: bool,
+) -> GameDirectoryClassification {
+    let managed_by_client = match (client, manifest_corroborated) {
+        (GameClient::Steam | GameClient::EpicGames, true) => EvidenceState::Present,
+        _ => EvidenceState::Unknown,
+    };
+    let label = classify_directory(DirectoryEvidence {
+        directory: DirectoryCheck::Unknown,
+        managed_by_client,
+        registered_application: EvidenceState::Unknown,
+        protection: EvidenceState::Unknown,
+    });
+    GameDirectoryClassification {
+        code: label.code(),
+        explanation: label.explanation(),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Diagnostic {
     pub client: GameClient,
@@ -397,6 +430,7 @@ fn parse_steam(root: &Path, dir: &Dir, name: &str, text: &str) -> Result<GameEnt
         provenance: format!("Steam • {name}"),
         installed,
         migration_plan: migration_plan_from_detection(GameClient::Steam, installed),
+        directory_classification: classification_from_detection(GameClient::Steam, true),
     })
 }
 /// A manifest's external installation path is data only: never follow or open it.
@@ -442,6 +476,7 @@ fn parse_epic(name: &str, text: &str) -> Result<GameEntry, &'static str> {
         provenance: format!("Epic Games • {name}"),
         installed: false,
         migration_plan: migration_plan_from_detection(GameClient::EpicGames, false),
+        directory_classification: classification_from_detection(GameClient::EpicGames, true),
     })
 }
 fn inspect(dir: &Dir, root: &Path, client: GameClient) -> Result<LibraryReport, String> {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertOctagon, FlaskConical, FolderOpen, Gamepad2, ShieldCheck, Sun } from "lucide-react";
-import { bytes, errorText, type GameClient, type GameEntry, type GameMigrationPlan, type GameLibraryReport, type NativeApi } from "./nativeApi";
+import { bytes, errorText, type GameClient, type GameEntry, type GameDirectoryClassification, type GameDirectoryClassificationCode, type GameMigrationPlan, type GameLibraryReport, type NativeApi } from "./nativeApi";
 import { useView } from "./viewState";
 
 const surface="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant";
@@ -8,7 +8,7 @@ const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 const secondary="px-gutter-md py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-label-lg disabled:opacity-40";
 const primary="px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-lg disabled:opacity-40";
 const clientNames:Record<GameClient,string>={steam:"Steam",epic_games:"Epic Games",battle_net:"Battle.net",xbox:"Xbox",riot:"Riot",unknown:"Inconnu"};
-const exampleGames:Omit<GameEntry,"migration_plan">[]=[
+const exampleGames:Omit<GameEntry,"migration_plan"|"directory_classification">[]=[
   {id:"demo-steam:1",title:"Cyberpunk 2077",client:"steam",installation_path:"C:\\Exemples\\Cyberpunk 2077",size_bytes:108400000000,provenance:"Manifeste exemple",installed:true},
   {id:"demo-steam:2",title:"Baldur’s Gate 3",client:"steam",installation_path:"D:\\Exemples\\Baldurs Gate 3",size_bytes:142800000000,provenance:"Manifeste exemple",installed:true},
   {id:"demo-epic:1",title:"Alan Wake 2",client:"epic_games",installation_path:"C:\\Exemples\\Alan Wake 2",size_bytes:91200000000,provenance:"Manifeste exemple",installed:false},
@@ -16,7 +16,7 @@ const exampleGames:Omit<GameEntry,"migration_plan">[]=[
   {id:"demo-battle:1",title:"Diablo IV",client:"battle_net",installation_path:"D:\\Exemples\\Diablo IV",size_bytes:null,provenance:"Exemple non pris en charge",installed:false},
   {id:"demo-xbox:1",title:"Forza Horizon 5",client:"xbox",installation_path:"E:\\Exemples\\Forza Horizon 5",size_bytes:null,provenance:"Exemple non pris en charge",installed:false},
 ];
-const fixtures:GameEntry[]=exampleGames.map(game=>({...game,migration_plan:{decision:"source_unverified",explanation:"Donnée fictive : aucune décision native.",support_url:null,steps:[]}}));
+const fixtures:GameEntry[]=exampleGames.map(game=>({...game,migration_plan:{decision:"source_unverified",explanation:"Donnée fictive : aucune décision native.",support_url:null,steps:[]},directory_classification:{code:"unknown",explanation:"Donnée fictive : aucune classification native."}}));
 const support:Partial<Record<GameClient,string>>={
   steam:"https://help.steampowered.com/en/faqs/view/4BD4-4528-6B2E-8327",
   epic_games:"https://www.epicgames.com/help/c-32735058/c-36403860/a12469649?lang=fr",
@@ -29,13 +29,35 @@ function readPlan(value:GameMigrationPlan|undefined):GameMigrationPlan|null {
   if(value.decision!=="official_client_guide"&&value.steps.length!==0)return null;
   return value;
 }
+const classificationNames:Record<GameDirectoryClassificationCode,string>={
+  ordinary_folder_candidate:"Candidat à confirmer",
+  installed_application:"Application gérée",
+  protected:"Protégé",
+  inaccessible_or_unsupported:"Inaccessible",
+  unknown:"Inconnu",
+};
+const classificationCodes=new Set<string>(Object.keys(classificationNames));
+const unknownClassification:GameDirectoryClassification={code:"unknown",explanation:"Classification native indisponible : déplacement refusé."};
+function readClassification(game:GameEntry|undefined,demo:boolean):GameDirectoryClassification {
+  if(demo)return {code:"unknown",explanation:"Donnée fictive : aucune classification native."};
+  const value=game?.directory_classification;
+  if(!value||typeof value!=="object"||!classificationCodes.has(value.code)||typeof value.explanation!=="string"||!value.explanation.trim()||value.explanation.length>1024)return unknownClassification;
+  // This inventory is not an independent selected-folder assessment. Even a
+  // stale/malformed IPC candidate must not turn a game row into a movable folder.
+  if(value.code==="ordinary_folder_candidate"||(value.code==="installed_application"&&game?.client!=="steam"&&game?.client!=="epic_games"))return unknownClassification;
+  return value;
+}
+function ClassificationBadge({value,demo}:{value:GameDirectoryClassification;demo:boolean}){
+  const tone=value.code==="protected"||value.code==="inaccessible_or_unsupported"?"text-light-error dark:text-dark-error":"text-light-warning dark:text-dark-warning";
+  return <span data-game-classification={value.code} className={"inline-block p-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low font-mono text-mono-sm "+tone}>{demo?"Inconnu (démo)":classificationNames[value.code]}</span>;
+}
 function MigrationOverview({game,demo}:{game:GameEntry|undefined;demo:boolean}){
   const plan=demo?null:readPlan(game?.migration_plan);
   const expected=game?support[game.client]:undefined;
   const supportAddress=plan&&expected&&plan.support_url===expected?expected:null;
   // Only a native guide for the documented Steam UI is rendered as guidance.
   // Never navigate to an IPC URL or turn a plan into an invocation.
-  const guide=!!(game?.client==="steam"&&plan?.decision==="official_client_guide"&&supportAddress&&plan.steps.length>0);
+  const guide=!!(game?.client==="steam"&&readClassification(game,demo).code==="installed_application"&&plan?.decision==="official_client_guide"&&supportAddress&&plan.steps.length>0);
   const malformedGuide=plan?.decision==="official_client_guide"&&!guide;
   return <div className={surface+" p-gutter-md"}><p className={"uppercase text-label-sm "+muted}>Compatibilité / aperçu avant exécution</p>
     {!game?<p className="text-body-sm mt-gutter-sm">Sélectionnez un titre pour consulter les métadonnées.</p>:demo?<p className="text-body-sm mt-gutter-sm">Géré par un client ou statut inconnu. Données fictives : aucune décision native.</p>:!plan||malformedGuide?<p role="status" className="text-body-sm mt-gutter-sm text-light-warning dark:text-dark-warning">Politique native indisponible : déplacement refusé.</p>:<>
@@ -74,7 +96,7 @@ function GameContent({games,clients,complete,demo}: {games:GameEntry[];clients:G
     <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-gutter-lg items-start">
       <section className={surface+" overflow-auto"} aria-label="Liste des jeux détectés">
         <table className="w-full text-left text-body-sm"><thead className="bg-light-surface-container-low dark:bg-dark-surface-container-low"><tr className={"uppercase text-label-sm "+muted}><th className="p-gutter-md">Jeu &amp; client</th><th className="p-gutter-md">Disque</th><th className="p-gutter-md">Taille déclarée</th><th className="p-gutter-md">Statut</th><th className="p-gutter-md">Action</th></tr></thead>
-          <tbody>{rows.map(g=><tr data-game-id={g.id} key={rowKey(g)} className={"border-t border-light-outline-variant dark:border-dark-outline-variant "+(selectedGame===g?"bg-light-surface-container-high dark:bg-dark-surface-container-high":"")}><td className="p-gutter-md"><p className="font-title text-title-md break-words">{g.title}</p><p className={"font-mono text-mono-sm break-all "+muted}>{clientNames[g.client]} • {g.id}</p></td><td className="p-gutter-md font-mono whitespace-nowrap">{disk(g.installation_path)}</td><td className="p-gutter-md font-mono">{bytes(g.size_bytes)}</td><td className="p-gutter-md"><span className={"inline-block p-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low font-mono text-mono-sm "+(g.installed?"text-light-success dark:text-dark-success":"text-light-warning dark:text-dark-warning")}>{g.installed?"Dossier présent":"Non vérifié"}</span></td><td className="p-gutter-md"><button type="button" className={selectedGame===g?primary:secondary} aria-pressed={selectedGame===g} onClick={()=>setSelected(rowKey(g))}>{selectedGame===g?"Sélectionné":"Inspecter"}</button></td></tr>)}</tbody>
+          <tbody>{rows.map(g=><tr data-game-id={g.id} key={rowKey(g)} className={"border-t border-light-outline-variant dark:border-dark-outline-variant "+(selectedGame===g?"bg-light-surface-container-high dark:bg-dark-surface-container-high":"")}><td className="p-gutter-md"><p className="font-title text-title-md break-words">{g.title}</p><p className={"font-mono text-mono-sm break-all "+muted}>{clientNames[g.client]} • {g.id}</p></td><td className="p-gutter-md font-mono whitespace-nowrap">{disk(g.installation_path)}</td><td className="p-gutter-md font-mono">{bytes(g.size_bytes)}</td><td className="p-gutter-md"><span className={"inline-block p-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low font-mono text-mono-sm "+(g.installed?"text-light-success dark:text-dark-success":"text-light-warning dark:text-dark-warning")}>{g.installed?"Dossier présent":"Non vérifié"}</span><div className="mt-gutter-xs"><ClassificationBadge value={readClassification(g,demo)} demo={demo}/></div></td><td className="p-gutter-md"><button type="button" className={selectedGame===g?primary:secondary} aria-pressed={selectedGame===g} onClick={()=>setSelected(rowKey(g))}>{selectedGame===g?"Sélectionné":"Inspecter"}</button></td></tr>)}</tbody>
         </table>{rows.length===0&&<p className={"p-gutter-lg "+muted}>Aucun jeu correspondant. {demo?"Changez le filtre.":"Choisissez une bibliothèque de manifestes."}</p>}
         {filtered.length>50&&<nav aria-label="Pages des jeux" className="p-gutter-md flex justify-between"><button type="button" className={secondary} disabled={safePage===0} onClick={()=>setPage(safePage-1)}>Précédent</button><span>Page {safePage+1}/{Math.ceil(filtered.length/50)}</span><button type="button" className={secondary} disabled={(safePage+1)*50>=filtered.length} onClick={()=>setPage(safePage+1)}>Suivant</button></nav>}
       </section>
@@ -84,6 +106,12 @@ function GameContent({games,clients,complete,demo}: {games:GameEntry[];clients:G
           <p className={"uppercase text-label-sm "+muted}>Titre sélectionné</p>
           <div className={surface+" bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-md mt-gutter-xs"}><p className="font-title text-title-md">{selectedGame?.title??"Aucun jeu sélectionné"}</p>{selectedGame&&<><p className="font-mono text-mono-sm break-all">{selectedGame.installed?"Chemin observé : ":"Chemin déclaré (non vérifié) : "}{selectedGame.installation_path??"Chemin indisponible"}</p><p className={"font-mono text-mono-sm break-all "+muted}>{selectedGame.provenance}</p></>}</div>
         </div>
+        {selectedGame&&<div className={surface+" p-gutter-md"}>
+          <p className={"uppercase text-label-sm "+muted}>Classification du dossier</p>
+          <div className="mt-gutter-xs"><ClassificationBadge value={readClassification(selectedGame,demo)} demo={demo}/></div>
+          <p className="text-body-sm mt-gutter-xs" data-game-classification-explanation>{readClassification(selectedGame,demo).explanation}</p>
+          <p className={"text-body-sm mt-gutter-xs "+muted}>Un manifeste indique une gestion par un client, pas une installation fonctionnelle ni un droit de déplacement.</p>
+        </div>}
         <MigrationOverview game={selectedGame} demo={demo}/>
         <button type="button" disabled className={primary+" self-end"}>Migration assistée indisponible</button>
       </aside>

@@ -48,6 +48,7 @@ fn steam_manifest_report_observes_contained_folder() {
     assert_eq!(game.title, "Jeu de test");
     assert_eq!(game.size_bytes, Some(6500));
     assert!(game.installed);
+    assert_eq!(game.directory_classification.code, "installed_application");
     assert_eq!(game.migration_plan.decision, "source_unverified");
     assert!(game.migration_plan.steps.is_empty());
     assert_eq!(
@@ -90,6 +91,10 @@ fn missing_game_directory_not_reported_as_confirmed() {
     let r = f.read(GameClient::Steam);
     assert_eq!(r.games.len(), 1);
     assert!(!r.games[0].installed);
+    assert_eq!(
+        r.games[0].directory_classification.code,
+        "installed_application"
+    );
     assert_eq!(r.games[0].migration_plan.decision, "source_unverified");
     assert!(r.games[0].migration_plan.steps.is_empty());
     assert_eq!(r.games[0].size_bytes, None);
@@ -109,6 +114,11 @@ fn epic_location_is_unverified_and_no_external_files_opened() {
     assert_eq!(r.games.len(), 1);
     assert_eq!(r.games[0].size_bytes, Some(12));
     assert!(!r.games[0].installed);
+    assert_eq!(
+        r.games[0].directory_classification.code,
+        "installed_application"
+    );
+    assert_eq!(r.games[0].migration_plan.decision, "source_unverified");
     assert_eq!(
         r.games[0].installation_path.as_deref(),
         Some(r"Z:\Fake\Game")
@@ -154,7 +164,13 @@ fn manifest_links_and_directory_links_refused() {
     fs::create_dir(f.root.join("external")).unwrap();
     fs::create_dir(f.root.join("external/Jeu")).unwrap();
     symlink(f.root.join("external"), f.root.join("common")).unwrap();
-    assert!(!f.read(GameClient::Steam).games[0].installed);
+    let report = f.read(GameClient::Steam);
+    assert!(!report.games[0].installed);
+    assert_eq!(
+        report.games[0].directory_classification.code,
+        "installed_application"
+    );
+    assert_eq!(report.games[0].migration_plan.decision, "source_unverified");
 }
 #[test]
 fn unsupported_adapters_fail_closed() {
@@ -214,6 +230,11 @@ fn selected_windows_metadata_folder_native_entrypoint() {
     assert_eq!(r.games.len(), 1);
     assert!(r.complete);
     assert!(r.games[0].installed);
+    assert_eq!(
+        r.games[0].directory_classification.code,
+        "installed_application"
+    );
+    assert_eq!(r.games[0].migration_plan.decision, "source_unverified");
     assert!(inspect_selected_library(selected, GameClient::EpicGames).is_err());
 }
 #[cfg(not(windows))]
@@ -250,5 +271,39 @@ fn detected_rows_never_promote_missing_migration_guards() {
                 _ => assert!(plan.support_url.is_none()),
             }
         }
+    }
+}
+
+#[test]
+fn classification_output_cannot_approve_moves_and_unknown_clients_are_not_candidates() {
+    for client in [
+        GameClient::Steam,
+        GameClient::EpicGames,
+        GameClient::BattleNet,
+        GameClient::Xbox,
+        GameClient::Riot,
+        GameClient::Unknown,
+    ] {
+        for corroborated in [false, true] {
+            let label = classification_from_detection(client, corroborated);
+            let expected = match (client, corroborated) {
+                (GameClient::Steam | GameClient::EpicGames, true) => "installed_application",
+                _ => "unknown",
+            };
+            assert_eq!(label.code, expected);
+            let wire = serde_json::to_value(&label).unwrap();
+            let object = wire.as_object().unwrap();
+            assert_eq!(object.len(), 2);
+            assert!(object.contains_key("code"));
+            assert!(object.contains_key("explanation"));
+            assert!(wire.get("path").is_none());
+            assert!(wire.get("command").is_none());
+            assert!(wire.get("allowed").is_none());
+            assert_ne!(label.code, "ordinary_folder_candidate");
+        }
+        assert_eq!(
+            migration_plan_from_detection(client, true).decision,
+            "source_unverified"
+        );
     }
 }
