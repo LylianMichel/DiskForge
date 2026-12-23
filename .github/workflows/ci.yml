@@ -1,0 +1,73 @@
+name: Vérifications DiskForge
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diskforge-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Frontend et domaine (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - name: Installer les dépendances frontend verrouillées
+        run: npm ci
+      - name: Compiler React / TypeScript
+        run: npm run build
+      - name: Installer Rust stable et rustfmt
+        run: rustup toolchain install stable --profile minimal --component rustfmt
+      - name: Vérifier le formatage Rust
+        run: |
+          cargo +stable fmt --manifest-path exercises/size-demo/Cargo.toml -- --check
+          cargo +stable fmt --manifest-path crates/diskforge-domain/Cargo.toml -- --check
+          cargo +stable fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+      - name: Vérifier les fixtures d’intégration
+        run: python3 tests/fixtures/integrations/check_fixtures.py
+      - name: Mini-exercice et tests du domaine
+        run: |
+          cargo +stable test --locked --manifest-path exercises/size-demo/Cargo.toml
+          cargo +stable test --locked --manifest-path crates/diskforge-domain/Cargo.toml
+
+  windows-arm64:
+    name: Compilation Tauri Windows ARM64
+    runs-on: windows-11-vs2026-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          architecture: arm64
+      - name: Installer Rust stable ARM64 MSVC
+        run: |
+          rustup toolchain install stable-aarch64-pc-windows-msvc --profile minimal
+          rustup default stable-aarch64-pc-windows-msvc
+          rustc -Vv
+          cargo --version
+      - name: Installer les dépendances frontend
+        run: npm ci
+      - name: Compiler et vérifier le verrouillage
+        run: |
+          npm run build
+          cargo check --locked --manifest-path src-tauri/Cargo.toml
+          npm run tauri build -- --no-bundle
+      - name: Vérifier les lockfiles
+        run: git diff --exit-code -- package-lock.json src-tauri/Cargo.lock

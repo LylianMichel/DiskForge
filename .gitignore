@@ -1,0 +1,31 @@
+# Dépendances et sorties de compilation
+node_modules/
+dist/
+target/
+src-tauri/gen/
+
+# Configurations locales et secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.log
+
+# Bases et données locales
+*.sqlite
+*.sqlite3
+*.db
+*.db-shm
+*.db-wal
+data/
+scans/
+exports/
+
+# Éditeurs et OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
