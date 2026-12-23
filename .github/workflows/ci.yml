@@ -93,7 +93,7 @@ jobs:
             if ($offset -lt 0 -or $offset -gt ($reader.BaseStream.Length - 6)) { throw 'En-tête PE invalide' }
             $reader.BaseStream.Position = $offset
             if ($reader.ReadUInt32() -ne 0x00004550) { throw 'Signature PE absente' }
-            if ($reader.ReadUInt16() -ne 0xAA64) { throw 'Le binaire n’est pas ARM64' }
+            if ($reader.ReadUInt16() -ne 0xAA64) { throw 'Architecture ARM64 incorrecte' }
           } finally {
             $reader.Dispose()
           }
