@@ -1,1 +1,2 @@
-//! Emplacement des futurs services d'analyse et de transferts validés.
+//! Services natifs ; aucune commande de scan accessible au renderer.
+pub use diskforge_scanner as scanner;

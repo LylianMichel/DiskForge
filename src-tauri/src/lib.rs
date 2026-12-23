@@ -1,7 +1,7 @@
 mod adapters;
 mod commands;
 pub mod domain;
-mod services;
+pub mod services;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
