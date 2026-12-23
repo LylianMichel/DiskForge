@@ -14,7 +14,7 @@ serde = { version = "1", features = ["derive"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_WindowsProgramming", "Wdk_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
 
 [target.'cfg(not(windows))'.dependencies]
 sysinfo = { version = "0.40", default-features = false, features = ["disk"] }

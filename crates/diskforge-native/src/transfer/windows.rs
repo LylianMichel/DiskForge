@@ -1,4 +1,4 @@
-//! Windows-only adapter. FileRenameInfo with ReplaceIfExists=false, by handle.
+//! Windows-only adapter. FileRenameInformation with ReplaceIfExists=false, by handle.
 use super::*;
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::OpenOptionsExt;
@@ -8,12 +8,22 @@ use std::{
     path::{Path, PathBuf},
     ptr::null_mut,
 };
-use windows_sys::Win32::{
-    Foundation::HANDLE,
-    Storage::FileSystem::{
-        FileRenameInfo, GetDiskFreeSpaceExW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
-        GetVolumeInformationByHandleW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-        FILE_RENAME_INFO, FILE_SHARE_READ,
+use windows_sys::{
+    Wdk::Storage::FileSystem::{
+        FileRenameInformation, NtSetInformationFile, FILE_RENAME_INFORMATION,
+    },
+    Win32::{
+        Foundation::{
+            RtlNtStatusToDosError, HANDLE, STATUS_PENDING, STATUS_SUCCESS, WAIT_OBJECT_0,
+        },
+        Storage::FileSystem::{
+            GetDiskFreeSpaceExW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+            GetVolumeInformationByHandleW, BY_HANDLE_FILE_INFORMATION, FILE_SHARE_READ,
+        },
+        System::{
+            Threading::{WaitForSingleObject, INFINITE},
+            IO::IO_STATUS_BLOCK,
+        },
     },
 };
 
@@ -171,38 +181,60 @@ pub(super) fn publish(partial: &mut PartialCopy, dir: &Dir, name: &str) -> io::R
     // Assert ABI compatibility with the SDK rather than relying on padding.
     assert_eq!(
         offset_of!(RenameBuffer, root),
-        offset_of!(FILE_RENAME_INFO, RootDirectory)
+        offset_of!(FILE_RENAME_INFORMATION, RootDirectory)
     );
     assert_eq!(
         offset_of!(RenameBuffer, length),
-        offset_of!(FILE_RENAME_INFO, FileNameLength)
+        offset_of!(FILE_RENAME_INFORMATION, FileNameLength)
     );
     assert_eq!(
         offset_of!(RenameBuffer, name),
-        offset_of!(FILE_RENAME_INFO, FileName)
+        offset_of!(FILE_RENAME_INFORMATION, FileName)
     );
-    let mut buffer = RenameBuffer {
+    let mut buffer = Box::new(RenameBuffer {
         flags: 0,
         // The part was created in dir and remains locked against renaming.
         // A simple name with NULL RootDirectory is a same-directory rename.
         root: null_mut(),
         length: (units.len() * 2) as u32,
         name: [0; 256],
-    };
+    });
     buffer.name[..units.len()].copy_from_slice(&units);
-    // SAFETY: layout checked above; NUL-terminated target relative component;
-    // ReplaceIfExists=false, both handles kept open, no source handle used.
-    let n = size_of::<RenameBuffer>() as u32;
-    if unsafe {
-        SetFileInformationByHandle(
+    // The Win32 SetFileInformationByHandle wrapper resolves a bare name
+    // against the process CWD (CI observed ERROR_NOT_SAME_DEVICE). The native
+    // NtSetInformationFile FileRenameInformation contract explicitly renames
+    // a single component with NULL RootDirectory in the current parent.
+    let mut iosb = Box::new(IO_STATUS_BLOCK::default());
+    // SAFETY: checked ABI layout and bounded simple UTF-16 name, buffers live
+    // through completion, synchronous part handle opened without OVERLAPPED,
+    // ReplaceIfExists=false. No source handle or ambient path is used.
+    let mut status = unsafe {
+        NtSetInformationFile(
             partial.file.as_raw_handle(),
-            FileRenameInfo,
-            (&buffer as *const RenameBuffer).cast(),
-            n,
+            &mut *iosb,
+            (&*buffer as *const RenameBuffer).cast(),
+            size_of::<RenameBuffer>() as u32,
+            FileRenameInformation,
         )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
+    };
+    if status == STATUS_PENDING {
+        // Defensive handling if a driver returns pending despite synchronous
+        // open. Never release the buffers while the operation may use them.
+        if unsafe { WaitForSingleObject(partial.file.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
+            std::mem::forget(iosb);
+            std::mem::forget(buffer);
+            return Err(io::Error::other(
+                "Publication incertaine : attente du noyau impossible",
+            ));
+        }
+        // SAFETY: completion signalled, IO_STATUS_BLOCK now contains a status.
+        status = unsafe { iosb.Anonymous.Status };
+    }
+    if status != STATUS_SUCCESS {
+        // SAFETY: pure NTSTATUS-to-Win32-error translation.
+        return Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status) } as i32,
+        ));
     }
     Ok(())
 }
