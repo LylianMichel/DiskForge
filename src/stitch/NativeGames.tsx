@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertOctagon, FlaskConical, FolderOpen, Gamepad2, ShieldCheck, Sun } from "lucide-react";
-import { bytes, errorText, type GameClient, type GameEntry, type GameLibraryReport, type NativeApi } from "./nativeApi";
+import { bytes, errorText, type GameClient, type GameEntry, type GameMigrationPlan, type GameLibraryReport, type NativeApi } from "./nativeApi";
 import { useView } from "./viewState";
 
 const surface="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant";
@@ -8,7 +8,7 @@ const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 const secondary="px-gutter-md py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-label-lg disabled:opacity-40";
 const primary="px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-lg disabled:opacity-40";
 const clientNames:Record<GameClient,string>={steam:"Steam",epic_games:"Epic Games",battle_net:"Battle.net",xbox:"Xbox",riot:"Riot",unknown:"Inconnu"};
-const fixtures:GameEntry[]=[
+const exampleGames:Omit<GameEntry,"migration_plan">[]=[
   {id:"demo-steam:1",title:"Cyberpunk 2077",client:"steam",installation_path:"C:\\Exemples\\Cyberpunk 2077",size_bytes:108400000000,provenance:"Manifeste exemple",installed:true},
   {id:"demo-steam:2",title:"Baldur’s Gate 3",client:"steam",installation_path:"D:\\Exemples\\Baldurs Gate 3",size_bytes:142800000000,provenance:"Manifeste exemple",installed:true},
   {id:"demo-epic:1",title:"Alan Wake 2",client:"epic_games",installation_path:"C:\\Exemples\\Alan Wake 2",size_bytes:91200000000,provenance:"Manifeste exemple",installed:false},
@@ -16,6 +16,37 @@ const fixtures:GameEntry[]=[
   {id:"demo-battle:1",title:"Diablo IV",client:"battle_net",installation_path:"D:\\Exemples\\Diablo IV",size_bytes:null,provenance:"Exemple non pris en charge",installed:false},
   {id:"demo-xbox:1",title:"Forza Horizon 5",client:"xbox",installation_path:"E:\\Exemples\\Forza Horizon 5",size_bytes:null,provenance:"Exemple non pris en charge",installed:false},
 ];
+const fixtures:GameEntry[]=exampleGames.map(game=>({...game,migration_plan:{decision:"source_unverified",explanation:"Donnée fictive : aucune décision native.",support_url:null,steps:[]}}));
+const support:Partial<Record<GameClient,string>>={
+  steam:"https://help.steampowered.com/en/faqs/view/4BD4-4528-6B2E-8327",
+  epic_games:"https://www.epicgames.com/help/c-32735058/c-36403860/a12469649?lang=fr",
+};
+const knownDecisions=new Set(["official_client_guide","unsupported_client","unknown_client","installation_unverified","installation_absent","permission_denied","protected_system","link_or_remote","source_unverified","protection_restricted","protection_unverified"]);
+function readPlan(value:GameMigrationPlan|undefined):GameMigrationPlan|null {
+  // A stale/incomplete IPC response is not a valid native policy.
+  if(!value||!knownDecisions.has(value.decision)||typeof value.explanation!=="string"||!value.explanation.trim()||value.explanation.length>1024||!Array.isArray(value.steps)||value.steps.length>5||!value.steps.every(step=>typeof step==="string"&&step.length<=512))return null;
+  if(value.support_url!==null&&typeof value.support_url!=="string")return null;
+  if(value.decision!=="official_client_guide"&&value.steps.length!==0)return null;
+  return value;
+}
+function MigrationOverview({game,demo}:{game:GameEntry|undefined;demo:boolean}){
+  const plan=demo?null:readPlan(game?.migration_plan);
+  const expected=game?support[game.client]:undefined;
+  const supportAddress=plan&&expected&&plan.support_url===expected?expected:null;
+  // Only a native guide for the documented Steam UI is rendered as guidance.
+  // Never navigate to an IPC URL or turn a plan into an invocation.
+  const guide=!!(game?.client==="steam"&&plan?.decision==="official_client_guide"&&supportAddress&&plan.steps.length>0);
+  const malformedGuide=plan?.decision==="official_client_guide"&&!guide;
+  return <div className={surface+" p-gutter-md"}><p className={"uppercase text-label-sm "+muted}>Compatibilité / aperçu avant exécution</p>
+    {!game?<p className="text-body-sm mt-gutter-sm">Sélectionnez un titre pour consulter les métadonnées.</p>:demo?<p className="text-body-sm mt-gutter-sm">Géré par un client ou statut inconnu. Données fictives : aucune décision native.</p>:!plan||malformedGuide?<p role="status" className="text-body-sm mt-gutter-sm text-light-warning dark:text-dark-warning">Politique native indisponible : déplacement refusé.</p>:<>
+      <p data-game-migration-decision={plan.decision} className={"mt-gutter-sm text-label-lg "+(guide?"text-light-on-surface dark:text-dark-on-surface":"text-light-warning dark:text-dark-warning")}>{guide?"Guide officiel (lecture seule)":"Déplacement refusé"}</p>
+      <p className="text-body-sm mt-gutter-xs">{plan.explanation}</p>
+      {guide?<ol className="list-decimal pl-5 text-body-sm mt-gutter-sm space-y-gutter-xs">{plan.steps.map((step,i)=><li key={i}>{step}</li>)}</ol>:<p className={"text-body-sm mt-gutter-xs "+muted}>Géré par un client ou statut inconnu. DRM, intégrité, droits et espace cible ne sont pas prouvés.</p>}
+      {supportAddress&&<div className="mt-gutter-md"><p className={"uppercase text-label-sm "+muted}>Documentation officielle à consulter manuellement</p><p data-official-support-address className="font-mono text-mono-sm text-accent break-all select-text">{supportAddress}</p></div>}
+    </>}
+    <p className={"mt-gutter-sm text-body-sm "+muted}>Aucune jonction, suppression ou action native de déplacement n’est disponible dans cet inventaire.</p>
+  </div>;
+}
 function disk(path:string|null){return path?.match(/^[a-zA-Z]:[\\/]/)?.[0].toUpperCase().replace("/","\\")??"Inconnu";}
 function rowKey(g:GameEntry):string{return `${g.id}\u0000${g.installation_path??""}`;}
 function GameContent({games,clients,complete,demo}: {games:GameEntry[];clients:GameClient[];complete:boolean;demo:boolean}){
@@ -53,7 +84,7 @@ function GameContent({games,clients,complete,demo}: {games:GameEntry[];clients:G
           <p className={"uppercase text-label-sm "+muted}>Titre sélectionné</p>
           <div className={surface+" bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-md mt-gutter-xs"}><p className="font-title text-title-md">{selectedGame?.title??"Aucun jeu sélectionné"}</p>{selectedGame&&<><p className="font-mono text-mono-sm break-all">{selectedGame.installed?"Chemin observé : ":"Chemin déclaré (non vérifié) : "}{selectedGame.installation_path??"Chemin indisponible"}</p><p className={"font-mono text-mono-sm break-all "+muted}>{selectedGame.provenance}</p></>}</div>
         </div>
-        <div className={surface+" p-gutter-md"}><p className={"uppercase text-label-sm "+muted}>Compatibilité / aperçu avant exécution</p><p className="text-body-sm mt-gutter-sm">{selectedGame?"Géré par un client ou statut inconnu. Ne pas déplacer directement les fichiers : dossier, DRM, intégrité et espace cible ne sont pas vérifiés.":"Sélectionnez un titre pour consulter les métadonnées."}</p><p className={"mt-gutter-sm text-body-sm "+muted}>Aucune jonction, suppression ou action native de déplacement n’est disponible dans cet inventaire.</p></div>
+        <MigrationOverview game={selectedGame} demo={demo}/>
         <button type="button" disabled className={primary+" self-end"}>Migration assistée indisponible</button>
       </aside>
     </div>

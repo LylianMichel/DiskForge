@@ -1,5 +1,9 @@
 //! Read-only, bounded inspection of explicitly selected client manifest folders.
 //! No file paths from the renderer, no registry, no recursion, no launch or move.
+use crate::migration_policy::{
+    propose_client_migration, InstallationEvidence, MigrationClient, MigrationEvidence,
+    ProtectionAssessment, SourceAssessment,
+};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, Metadata, OpenOptions};
 use serde::{Deserialize, Serialize};
@@ -44,6 +48,48 @@ pub struct GameEntry {
     pub provenance: String,
     /// A contained ordinary directory was observed. False = not verified, not necessarily absent.
     pub installed: bool,
+    /// Informational only: produced by native policy, never a migration command.
+    pub migration_plan: GameMigrationPlan,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GameMigrationPlan {
+    pub decision: &'static str,
+    pub explanation: &'static str,
+    pub support_url: Option<&'static str>,
+    pub steps: &'static [&'static str],
+}
+
+/// The detector corroborates local manifest fields, not file ownership,
+/// write permissions, absence of DRM or the safety of a future destination.
+/// Do not promote unknown evidence into an approval or accept it from React.
+fn migration_plan_from_detection(client: GameClient, installed: bool) -> GameMigrationPlan {
+    let policy_client = match client {
+        GameClient::Steam => MigrationClient::Steam,
+        GameClient::EpicGames => MigrationClient::EpicGames,
+        GameClient::BattleNet => MigrationClient::BattleNet,
+        GameClient::Xbox => MigrationClient::Xbox,
+        GameClient::Riot => MigrationClient::Riot,
+        GameClient::Unknown => MigrationClient::Unknown,
+    };
+    let installation = if client == GameClient::Steam && installed {
+        InstallationEvidence::VerifiedClientManifest
+    } else {
+        InstallationEvidence::Unknown
+    };
+    // These are intentionally Unknown: #30 checks Steam folder presence
+    // but deliberately does not collect migration rights or protection.
+    let plan = propose_client_migration(MigrationEvidence {
+        client: policy_client,
+        installation,
+        source: SourceAssessment::Unknown,
+        protection: ProtectionAssessment::Unknown,
+    });
+    GameMigrationPlan {
+        decision: plan.decision.code(),
+        explanation: plan.decision.explanation(),
+        support_url: plan.support_url,
+        steps: plan.steps,
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Diagnostic {
@@ -279,7 +325,7 @@ fn steam_fields(text: &str) -> Result<BTreeMap<String, String>, &'static str> {
                     Ok(fields)
                 } else {
                     Err("données supplémentaires")
-                }
+                };
             }
             Token::String(k) => {
                 if !keys.insert(k.to_ascii_lowercase()) {
@@ -350,6 +396,7 @@ fn parse_steam(root: &Path, dir: &Dir, name: &str, text: &str) -> Result<GameEnt
         size_bytes,
         provenance: format!("Steam • {name}"),
         installed,
+        migration_plan: migration_plan_from_detection(GameClient::Steam, installed),
     })
 }
 /// A manifest's external installation path is data only: never follow or open it.
@@ -394,6 +441,7 @@ fn parse_epic(name: &str, text: &str) -> Result<GameEntry, &'static str> {
         size_bytes: m.size.and_then(crate::js_number),
         provenance: format!("Epic Games • {name}"),
         installed: false,
+        migration_plan: migration_plan_from_detection(GameClient::EpicGames, false),
     })
 }
 fn inspect(dir: &Dir, root: &Path, client: GameClient) -> Result<LibraryReport, String> {

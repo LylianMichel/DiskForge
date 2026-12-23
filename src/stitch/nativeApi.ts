@@ -42,7 +42,9 @@ export interface TransferRecord {
   partial_name:string|null; sha256:string|null; error:string|null; updated_at:number;
 }
 export type GameClient = "steam"|"epic_games"|"battle_net"|"xbox"|"riot"|"unknown";
-export interface GameEntry { id:string; title:string; client:GameClient; installation_path:string|null; size_bytes:number|null; provenance:string; installed:boolean }
+export type GameMigrationDecision = "official_client_guide"|"unsupported_client"|"unknown_client"|"installation_unverified"|"installation_absent"|"permission_denied"|"protected_system"|"link_or_remote"|"source_unverified"|"protection_restricted"|"protection_unverified";
+export interface GameMigrationPlan { decision:GameMigrationDecision; explanation:string; support_url:string|null; steps:string[] }
+export interface GameEntry { id:string; title:string; client:GameClient; installation_path:string|null; size_bytes:number|null; provenance:string; installed:boolean; migration_plan:GameMigrationPlan }
 export interface GameLibraryReport { games:GameEntry[]; clients:GameClient[]; diagnostics:Array<{client:GameClient;manifest:string|null;message:string}>;source:string;complete:boolean }
 export interface NativeApi {
   chooseGameLibrary(client:GameClient):Promise<GameLibraryReport|null>;

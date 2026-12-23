@@ -48,6 +48,20 @@ fn steam_manifest_report_observes_contained_folder() {
     assert_eq!(game.title, "Jeu de test");
     assert_eq!(game.size_bytes, Some(6500));
     assert!(game.installed);
+    assert_eq!(game.migration_plan.decision, "source_unverified");
+    assert!(game.migration_plan.steps.is_empty());
+    assert_eq!(
+        game.migration_plan.support_url,
+        Some("https://help.steampowered.com/en/faqs/view/4BD4-4528-6B2E-8327")
+    );
+    let wire = serde_json::to_value(&game.migration_plan).unwrap();
+    let object = wire.as_object().unwrap();
+    assert_eq!(object.len(), 4);
+    for key in ["decision", "explanation", "support_url", "steps"] {
+        assert!(object.contains_key(key));
+    }
+    assert!(wire.get("command").is_none());
+    assert!(wire.get("path").is_none());
     assert_eq!(
         fs::read_to_string(fixture.root.join("appmanifest_42.acf")).unwrap(),
         STEAM
@@ -76,6 +90,8 @@ fn missing_game_directory_not_reported_as_confirmed() {
     let r = f.read(GameClient::Steam);
     assert_eq!(r.games.len(), 1);
     assert!(!r.games[0].installed);
+    assert_eq!(r.games[0].migration_plan.decision, "source_unverified");
+    assert!(r.games[0].migration_plan.steps.is_empty());
     assert_eq!(r.games[0].size_bytes, None);
 }
 #[test]
@@ -206,4 +222,33 @@ fn native_picker_entrypoint_fails_closed_outside_windows() {
     let f = Fixture::new("steamapps");
     f.write("appmanifest_42.acf", STEAM);
     assert!(inspect_selected_library(f.root.clone(), GameClient::Steam).is_err());
+}
+
+#[test]
+fn detected_rows_never_promote_missing_migration_guards() {
+    for client in [
+        GameClient::Steam,
+        GameClient::EpicGames,
+        GameClient::BattleNet,
+        GameClient::Xbox,
+        GameClient::Riot,
+        GameClient::Unknown,
+    ] {
+        for installed in [false, true] {
+            let plan = migration_plan_from_detection(client, installed);
+            assert_eq!(plan.decision, "source_unverified");
+            assert!(plan.steps.is_empty());
+            match client {
+                GameClient::Steam => assert_eq!(
+                    plan.support_url,
+                    Some("https://help.steampowered.com/en/faqs/view/4BD4-4528-6B2E-8327")
+                ),
+                GameClient::EpicGames => assert_eq!(
+                    plan.support_url,
+                    Some("https://www.epicgames.com/help/c-32735058/c-36403860/a12469649?lang=fr")
+                ),
+                _ => assert!(plan.support_url.is_none()),
+            }
+        }
+    }
 }
