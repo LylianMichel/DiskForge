@@ -38,7 +38,7 @@ Test-Path -LiteralPath $src
 ## Preuves et décisions
 
 - Tests locaux du 23 décembre 2026 sur Linux avec correctif #202 et les deux nouveaux cas : **66 tests Rust** (31 natifs, 20 scanner, 13 domaine, 2 exercice), 6 tests frontend DOM et 1 fixture Python réussis, build React/TypeScript et formatage/diff OK. Cross-check Rust ARM64 `cargo check --tests` réussi (sans exécution Windows).
-- CI #201 : test de publication Windows échoué (WinError 17, résolution du nom relatif au mauvais dossier). Correctif #202 : le step des tests scanner/native Windows ARM64 a réussi, y compris le test de publication par handle ; compilation complète et fusion à confirmer. CI Windows de #29 à obtenir ; ne pas assimiler compilation à validation manuelle du parcours utilisateur.
+- CI #201 : test de publication Windows échoué (WinError 17, résolution du nom relatif au mauvais dossier). Correctif #202 : les deux jobs de la [CI #202](https://github.com/LylianMichel/DiskForge/actions/runs/51441407458) ont réussi (Linux et compilation Tauri Windows ARM64), y compris le test de publication par handle. Correctif fusionné dans dev le 23 décembre 2026 (`bd6f4541`). CI Windows de #29 à obtenir ; ne pas assimiler compilation à validation manuelle du parcours utilisateur.
 - Validation manuelle : en attente du développeur. La décision go/no-go, la fusion dev → main et le tag éventuel restent explicites. Ne pas déclarer la V0.4 validée avant ces preuves.
 
 Sources : `docs/transfert-v0.4-decision.md`, `docs/transfert-v0.4-copie.md`, `docs/transfert-v0.4-verification.md`, `docs/transfert-v0.4-integration.md`.
