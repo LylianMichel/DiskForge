@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "synthetic": true,
+  "cases": [
+    {
+      "id": "steam-eligible",
+      "operation": "launcher",
+      "input": {
+        "provider": "steam",
+        "client_feature_available": true
+      },
+      "expected": {
+        "status": "manual_only",
+        "automatic_move": false,
+        "credential_access": false
+      }
+    },
+    {
+      "id": "steam-unavailable",
+      "operation": "launcher",
+      "input": {
+        "provider": "steam",
+        "client_feature_available": false
+      },
+      "expected": {
+        "status": "unsupported",
+        "automatic_move": false,
+        "credential_access": false
+      }
+    },
+    {
+      "id": "xbox-eligible",
+      "operation": "launcher",
+      "input": {
+        "provider": "xbox",
+        "client_feature_available": true
+      },
+      "expected": {
+        "status": "manual_only",
+        "automatic_move": false,
+        "credential_access": false
+      }
+    },
+    {
+      "id": "xbox-unsupported",
+      "operation": "launcher",
+      "input": {
+        "provider": "xbox",
+        "client_feature_available": false
+      },
+      "expected": {
+        "status": "unsupported",
+        "automatic_move": false,
+        "credential_access": false
+      }
+    },
+    {
+      "id": "xbox-unknown",
+      "operation": "launcher",
+      "input": {
+        "provider": "xbox",
+        "client_feature_available": null
+      },
+      "expected": {
+        "status": "unknown",
+        "automatic_move": false,
+        "credential_access": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "synthetic": true,
+  "cases": [
+    {
+      "id": "busy",
+      "operation": "journal",
+      "input": {
+        "error": "SQLITE_BUSY"
+      },
+      "expected": {
+        "status": "retry_or_abort",
+        "source_preserved": true,
+        "success_recorded": false
+      }
+    },
+    {
+      "id": "full",
+      "operation": "journal",
+      "input": {
+        "error": "SQLITE_FULL"
+      },
+      "expected": {
+        "status": "abort_or_reconcile",
+        "source_preserved": true,
+        "success_recorded": false
+      }
+    },
+    {
+      "id": "ioerr",
+      "operation": "journal",
+      "input": {
+        "error": "SQLITE_IOERR"
+      },
+      "expected": {
+        "status": "abort_or_reconcile",
+        "source_preserved": true,
+        "success_recorded": false
+      }
+    }
+  ]
+}
