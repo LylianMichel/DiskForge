@@ -1,7 +1,7 @@
 use crate::js_number;
 use diskforge_domain::{Entry, EntryKind, SizeTotals};
 use diskforge_scanner::ScanReport;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 const BLOCK_LIMIT: usize = 30;
@@ -132,30 +132,136 @@ pub struct FilePage {
     pub files: Vec<IndexedFile>,
 }
 
+/// Filters operate only on metadata already observed by the scanner.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FileFilters {
+    pub extension: Option<String>,
+    pub no_extension: bool,
+    pub path_contains: Option<String>,
+    pub modified_from: Option<i64>,
+    pub modified_before: Option<i64>,
+}
+
+impl FileFilters {
+    fn normalized(&self) -> Result<Self, String> {
+        let extension = self
+            .extension
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.strip_prefix('.').unwrap_or(s).to_lowercase());
+        if extension.as_ref().is_some_and(|s| {
+            s.is_empty()
+                || s.chars().count() > 128
+                || s.chars()
+                    .any(|c| c.is_control() || matches!(c, '.' | '/' | '\\' | ':'))
+        }) || (self.no_extension && extension.is_some())
+        {
+            return Err("Extension invalide.".into());
+        }
+        let path_contains = self
+            .path_contains
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+        if path_contains
+            .as_ref()
+            .is_some_and(|s| s.chars().count() > 256 || s.chars().any(char::is_control))
+        {
+            return Err("Recherche de chemin invalide.".into());
+        }
+        let from = self.modified_from;
+        let before = self.modified_before;
+        if [from, before]
+            .into_iter()
+            .flatten()
+            .any(|s| !(0..=253_402_300_800).contains(&s))
+            || from.zip(before).is_some_and(|(start, end)| start >= end)
+        {
+            return Err("Période de modification invalide.".into());
+        }
+        Ok(Self {
+            extension,
+            no_extension: self.no_extension,
+            path_contains,
+            modified_from: from,
+            modified_before: before,
+        })
+    }
+
+    fn matches(&self, file: &IndexedFile) -> bool {
+        let extension = Path::new(&file.path)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .filter(|s| !s.is_empty());
+        if self.no_extension && extension.is_some() {
+            return false;
+        }
+        if self
+            .extension
+            .as_ref()
+            .is_some_and(|wanted| !extension.is_some_and(|actual| actual.to_lowercase() == *wanted))
+        {
+            return false;
+        }
+        if self
+            .path_contains
+            .as_ref()
+            .is_some_and(|query| !file.path.to_lowercase().contains(query))
+        {
+            return false;
+        }
+        if let Some(from) = self.modified_from {
+            if !file.mtime.is_some_and(|time| time >= from) {
+                return false;
+            }
+        }
+        if let Some(before) = self.modified_before {
+            if !file.mtime.is_some_and(|time| time < before) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn ascending_unknown_last<T: Ord>(a: Option<T>, b: Option<T>) -> std::cmp::Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        _ => std::cmp::Ordering::Equal,
+    }
+}
+
 pub(super) fn page_files(
     id: u64,
     files: &[IndexedFile],
     sort: &str,
     page: usize,
     large_only: bool,
+    filters: &FileFilters,
 ) -> Result<FilePage, String> {
-    if !matches!(sort, "size-desc" | "size-asc" | "path-asc" | "path-desc") {
+    if !matches!(
+        sort,
+        "size-desc" | "size-asc" | "path-asc" | "path-desc" | "date-asc" | "date-desc"
+    ) {
         return Err("Tri non pris en charge.".into());
     }
+    let filters = filters.normalized()?;
     let start = page.checked_mul(PAGE_SIZE).ok_or("Page invalide.")?;
     let mut matches: Vec<_> = files
         .iter()
-        .filter(|f| !large_only || f.size.is_some_and(|s| s > LARGE_BYTES))
+        .filter(|f| (!large_only || f.size.is_some_and(|s| s > LARGE_BYTES)) && filters.matches(f))
         .collect();
     matches.sort_unstable_by(|a, b| {
         let primary = match sort {
             "size-desc" => b.size.cmp(&a.size),
-            "size-asc" => match (a.size, b.size) {
-                (Some(a), Some(b)) => a.cmp(&b),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                _ => std::cmp::Ordering::Equal,
-            },
+            "size-asc" => ascending_unknown_last(a.size, b.size),
+            "date-asc" => ascending_unknown_last(a.mtime, b.mtime),
+            "date-desc" => b.mtime.cmp(&a.mtime),
             "path-desc" => b.path.cmp(&a.path),
             _ => a.path.cmp(&b.path),
         };
@@ -189,15 +295,20 @@ mod tests {
                 mtime: None,
             })
             .collect();
-        let first = page_files(1, &rows, "size-desc", 0, false).unwrap();
+        let first = page_files(1, &rows, "size-desc", 0, false, &FileFilters::default()).unwrap();
         assert_eq!(first.total, 150);
         assert_eq!(first.files.len(), 100);
         assert_eq!(first.files[0].size, Some(149));
-        let next = page_files(1, &rows, "size-desc", 1, false).unwrap();
+        let next = page_files(1, &rows, "size-desc", 1, false, &FileFilters::default()).unwrap();
         assert_eq!(next.files[0].size, Some(49));
         assert_eq!(next.files.len(), 50);
-        assert!(page_files(1, &rows, "wrong", 0, false).is_err());
-        assert_eq!(page_files(1, &rows, "size-desc", 0, true).unwrap().total, 0);
+        assert!(page_files(1, &rows, "wrong", 0, false, &FileFilters::default()).is_err());
+        assert_eq!(
+            page_files(1, &rows, "size-desc", 0, true, &FileFilters::default())
+                .unwrap()
+                .total,
+            0
+        );
     }
 
     #[test]
@@ -219,10 +330,107 @@ mod tests {
                 mtime: None,
             },
         ];
-        let large = page_files(1, &rows, "size-desc", 0, true).unwrap();
+        let large = page_files(1, &rows, "size-desc", 0, true, &FileFilters::default()).unwrap();
         assert_eq!(large.total, 1);
         assert_eq!(large.files[0].path, "c");
-        let all = page_files(1, &rows, "size-asc", 0, false).unwrap();
+        let all = page_files(1, &rows, "size-asc", 0, false, &FileFilters::default()).unwrap();
         assert_eq!(all.files[2].size, None);
+    }
+
+    #[test]
+    fn search_combines_extension_date_path_and_all_pages() {
+        let mut rows: Vec<_> = (0..110)
+            .map(|i| IndexedFile {
+                path: format!("root/other/{i}.bin"),
+                size: Some(1),
+                mtime: Some(100),
+            })
+            .collect();
+        rows.extend([
+            IndexedFile {
+                path: "root/Docs/alpha.TXT".into(),
+                size: Some(9),
+                mtime: Some(100),
+            },
+            IndexedFile {
+                path: "root/Docs/beta.txt".into(),
+                size: Some(8),
+                mtime: Some(200),
+            },
+            IndexedFile {
+                path: "root/Docs/old.txt".into(),
+                size: Some(5),
+                mtime: Some(99),
+            },
+            IndexedFile {
+                path: "root/Docs/undated.txt".into(),
+                size: Some(3),
+                mtime: None,
+            },
+            IndexedFile {
+                path: "root/Docs/.hidden".into(),
+                size: Some(3),
+                mtime: None,
+            },
+        ]);
+        let filtered = FileFilters {
+            extension: Some(".TxT".into()),
+            path_contains: Some("DOCS".into()),
+            modified_from: Some(100),
+            modified_before: Some(200),
+            ..FileFilters::default()
+        };
+        let page = page_files(1, &rows, "size-desc", 0, false, &filtered).unwrap();
+        assert_eq!(page.total, 1);
+        assert!(page.files[0].path.ends_with("alpha.TXT"));
+        let without_dates = FileFilters {
+            modified_from: None,
+            modified_before: None,
+            ..filtered
+        };
+        let page = page_files(1, &rows, "date-desc", 0, false, &without_dates).unwrap();
+        assert_eq!(page.total, 4);
+        assert!(page.files[0].path.ends_with("beta.txt"));
+        assert_eq!(page.files.last().unwrap().mtime, None);
+        let no_ext = FileFilters {
+            no_extension: true,
+            ..FileFilters::default()
+        };
+        assert_eq!(
+            page_files(1, &rows, "path-asc", 0, false, &no_ext)
+                .unwrap()
+                .total,
+            1
+        );
+    }
+
+    #[test]
+    fn invalid_filters_are_refused_instead_of_silently_ignored() {
+        for filter in [
+            FileFilters {
+                extension: Some("../txt".into()),
+                ..FileFilters::default()
+            },
+            FileFilters {
+                extension: Some("txt".into()),
+                no_extension: true,
+                ..FileFilters::default()
+            },
+            FileFilters {
+                modified_from: Some(200),
+                modified_before: Some(100),
+                ..FileFilters::default()
+            },
+            FileFilters {
+                modified_from: Some(-1),
+                ..FileFilters::default()
+            },
+            FileFilters {
+                path_contains: Some("a".repeat(257)),
+                ..FileFilters::default()
+            },
+        ] {
+            assert!(page_files(1, &[], "size-desc", 0, false, &filter).is_err());
+        }
     }
 }

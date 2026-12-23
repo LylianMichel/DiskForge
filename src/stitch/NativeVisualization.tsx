@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { ArrowDownUp, ChevronLeft, ChevronRight, Crosshair, FolderTree } from "lucide-react";
-import { bytes, errorText, type FilePage, type FileSort, type ScanSnapshot, type VisualBlock } from "./nativeApi";
+import { bytes, errorText, type FilePage, type FileSort, type FileFilters, type ScanSnapshot, type VisualBlock } from "./nativeApi";
 import type { NativeState } from "./useNative";
 
 const surface = "rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant";
 const muted = "text-light-on-surface-variant dark:text-dark-on-surface-variant";
 const secondary = "px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-label-lg disabled:opacity-40";
+const fieldClass = "rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-body-sm px-gutter-sm py-gutter-xs w-full";
 const primary = "px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-lg";
 type Rectangle = { block: VisualBlock; index: number; x: number; y: number; w: number; h: number };
 
@@ -86,9 +87,16 @@ export function NativeTreemap({report}: {report:ScanSnapshot|null}) {
   </section>;
 }
 
+function dateLabel(seconds:number|null):string {
+  if(seconds===null) return "Indisponible";
+  const date=new Date(seconds*1000);
+  return Number.isNaN(date.getTime())?"Indisponible":date.toLocaleDateString("fr-FR",{timeZone:"UTC"});
+}
 export function NativeFileTable({state,largeOnly=false}: {state:NativeState;largeOnly?:boolean}) {
   const report=state.report;
   const [sort,setSort]=useState<FileSort>("size-desc");
+  const [applied,setApplied]=useState<FileFilters>({});
+  const [filterError,setFilterError]=useState("");
   const [page,setPage]=useState(0);
   const [result,setResult]=useState<FilePage|null>(null);
   const [error,setError]=useState("");
@@ -98,30 +106,62 @@ export function NativeFileTable({state,largeOnly=false}: {state:NativeState;larg
   useEffect(()=>{
     let cancelled=false;
     setResult(null);setError("");
-    if(scanId!==undefined&&ready) state.files(scanId,sort,page,largeOnly).then(data=>{
+    if(scanId!==undefined&&ready) state.files(scanId,sort,page,largeOnly,applied).then(data=>{
       if(!cancelled) {
         if(data.scan_id!==scanId||data.page!==page) setError("Page reçue pour un autre scan.");
         else setResult(data);
       }
     }).catch(e=>{if(!cancelled)setError(errorText(e));});
     return()=>{cancelled=true;};
-  },[state.files,scanId,ready,sort,page,largeOnly,retry]);
-  const changeSort=(field:"size"|"path")=>{
+  },[state.files,scanId,ready,sort,page,largeOnly,applied,retry]);
+  const changeSort=(field:"size"|"path"|"date")=>{
     const current=sort.startsWith(field);
-    setSort((field+"-"+(current&&sort.endsWith("desc")?"asc":field==="size"?"desc":current?"desc":"asc")) as FileSort);
+    setSort((field+"-"+(current&&sort.endsWith("desc")?"asc":field==="size"||field==="date"?"desc":current?"desc":"asc")) as FileSort);
     setPage(0);
+  };
+  const applyFilters=(event:FormEvent<HTMLFormElement>)=>{
+    event.preventDefault();
+    const form=new window.FormData(event.currentTarget);
+    const extension=String(form.get("extension")??"").trim();
+    const path=String(form.get("path")??"").trim();
+    const noExtension=form.get("no_extension")==="on";
+    const from=String(form.get("modified_from")??"");
+    const until=String(form.get("modified_until")??"");
+    const start=from?Date.parse(from+"T00:00:00Z")/1000:undefined;
+    const before=until?Date.parse(until+"T00:00:00Z")/1000+86400:undefined;
+    if((noExtension&&extension)|| (start!==undefined&&!Number.isSafeInteger(start)) ||
+        (before!==undefined&&!Number.isSafeInteger(before)) || (start!==undefined&&before!==undefined&&start>=before)){
+      setFilterError("Vérifiez l’extension et la période de modification.");return;
+    }
+    setFilterError("");setPage(0);
+    setApplied({extension:extension||undefined,no_extension:noExtension||undefined,path_contains:path||undefined,modified_from:start,modified_before:before});
   };
   if(!report||!ready) return <section className={surface+" p-gutter-xl"}>{report?.status==="running"?"Analyse en cours…":"Aucun résultat disponible. Choisissez un dossier à analyser."}</section>;
   return <section className="flex flex-col gap-gutter-lg">
     <TerminalNotice report={report}/>
+    <form aria-label="Filtres de recherche native" onSubmit={applyFilters} onReset={()=>{setFilterError("");setPage(0);setApplied({});}} className={surface+" p-gutter-md flex flex-col gap-gutter-md"}>
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-gutter-md">
+        <label className="flex flex-col gap-gutter-xs text-label-sm">Chemin ou nom<input className={fieldClass} type="search" name="path" maxLength={256} placeholder="Ex. documents"/></label>
+        <label className="flex flex-col gap-gutter-xs text-label-sm">Extension<input className={fieldClass} name="extension" maxLength={128} placeholder="Ex. .pdf"/></label>
+        <label className="flex flex-col gap-gutter-xs text-label-sm">Modifié depuis (UTC)<input className={fieldClass} type="date" name="modified_from" min="1970-01-01" max="9999-12-31"/></label>
+        <label className="flex flex-col gap-gutter-xs text-label-sm">Modifié jusqu’au (UTC)<input className={fieldClass} type="date" name="modified_until" min="1970-01-01" max="9999-12-31"/></label>
+      </div>
+      <div className="flex items-center justify-between flex-wrap gap-gutter-md">
+        <label className="flex items-center gap-gutter-sm text-body-sm"><input type="checkbox" name="no_extension" className="rounded border-light-outline dark:border-dark-outline text-accent"/>Sans extension uniquement</label>
+        <div className="flex gap-gutter-sm"><button type="reset" className={secondary}>Réinitialiser</button><button type="submit" className={primary}>Rechercher</button></div>
+      </div>
+      {filterError&&<p role="alert" className="text-light-warning dark:text-dark-warning">{filterError}</p>}
+      <p className={muted+" text-body-sm"}>Filtres combinés sur tout l’inventaire. Les dates inconnues sont exclues uniquement quand une période est renseignée.</p>
+    </form>
     <div className={surface+" overflow-auto"}>
       <div className="p-gutter-md flex flex-wrap items-center justify-between gap-gutter-md"><h2 className="font-title text-title-md">{largeOnly?"Fichiers > 1 Go":"Tous les fichiers observés"} {result&&"("+result.total.toLocaleString("fr-FR")+")"}</h2><p className={muted+" text-body-sm"}>{largeOnly?"Seuil strict de 1 000 000 000 octets, tailles inconnues exclues.":"Inventaire paginé du rapport, pas l’échantillon du tableau de bord."}</p></div>
       {error?<div role="alert" className="p-gutter-md text-light-warning dark:text-dark-warning">{error} <button type="button" className={secondary} onClick={()=>setRetry(r=>r+1)}>Réessayer</button></div>:!result?<p role="status" className={muted+" p-gutter-md"}>Chargement des fichiers…</p>:<>
       <table className="w-full text-left"><thead className="bg-light-surface-container-low dark:bg-dark-surface-container-low"><tr>
         <th className="p-gutter-md" aria-sort={sort==="path-asc"?"ascending":sort==="path-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs" onClick={()=>changeSort("path")}>Fichier & chemin <ArrowDownUp className="w-4 h-4"/></button></th>
+        <th className="p-gutter-md" aria-sort={sort==="date-asc"?"ascending":sort==="date-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs" onClick={()=>changeSort("date")}>Modifié (UTC) <ArrowDownUp className="w-4 h-4"/></button></th>
         <th className="p-gutter-md text-right" aria-sort={sort==="size-asc"?"ascending":sort==="size-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs text-accent" onClick={()=>changeSort("size")}>Taille <ArrowDownUp className="w-4 h-4"/></button></th>
       </tr></thead><tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-        {result.files.map(file=><tr key={file.path} className="hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high"><td className="p-gutter-md"><span className="text-body-md font-medium break-all">{file.path.split(/[\\/]/).pop()}</span><p className={"font-mono text-mono-sm break-all "+muted}>{file.path}</p></td><td className="p-gutter-md text-right whitespace-nowrap font-mono text-accent">{bytes(file.size)}</td></tr>)}
+        {result.files.map(file=><tr key={file.path} className="hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high"><td className="p-gutter-md"><span className="text-body-md font-medium break-all">{file.path.split(/[\\/]/).pop()}</span><p className={"font-mono text-mono-sm break-all "+muted}>{file.path}</p></td><td className="p-gutter-md whitespace-nowrap font-mono text-mono-sm">{dateLabel(file.mtime)}</td><td className="p-gutter-md text-right whitespace-nowrap font-mono text-accent">{bytes(file.size)}</td></tr>)}
       </tbody></table>
       {result.files.length===0&&<p className={muted+" p-gutter-lg"}>Aucun fichier correspondant.</p>}
       <footer className="flex items-center justify-between p-gutter-md gap-gutter-md">

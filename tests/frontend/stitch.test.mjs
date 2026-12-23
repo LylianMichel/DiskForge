@@ -152,7 +152,7 @@ test("cartographie native proportionnelle et tableau des fichiers paginé et tri
   }
   globalThis.IS_REACT_ACT_ENVIRONMENT=true;
   const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
-  let root,error=false;
+  let root,error=false,lastFilters={};
   const queries=[];
   const big={path:"X:\\Test\\big.bin",size:2_000_000_000,mtime:1700000000};
   const small={path:"X:\\Test\\small.txt",size:5,mtime:null};
@@ -162,9 +162,11 @@ test("cartographie native proportionnelle et tableau des fichiers paginé et tri
     chooseAndStart:async()=>({scan_id:8,root:"X:\\Test"}),
     snapshot:async()=>({scan_id:8,root:"X:\\Test",status:"completed",complete:true,file_count:2,entry_count:2,logical_bytes:100,allocated_bytes:null,issue_count:0,issues:[],entries:[],visualization:{folders,types:[{label:".bin",path:null,file_count:2,logical_bytes:100}]}}),
     cancel:async()=>{},
-    files:async(id,sort,page,largeOnly)=>{
+    files:async(id,sort,page,largeOnly,filters)=>{
+      lastFilters=filters??{};
       queries.push({id,sort,page,largeOnly});
       if(error)throw "Erreur test du tableau";
+      if(filters?.extension)return {scan_id:id,total:filters.extension===".bin"?1:0,page,page_size:100,files:filters.extension===".bin"?[big]:[]};
       return {scan_id:id,total:largeOnly?1:101,page,page_size:100,files:largeOnly?[big]:page===1?[small]:[big,small]};
     }
   };
@@ -198,6 +200,29 @@ test("cartographie native proportionnelle et tableau des fichiers paginé et tri
     await act(async()=>document.querySelector("[aria-label='Page suivante']").click());
     assert.equal(queries.at(-1).page,1);
     assert.ok(document.body.textContent.includes("small.txt"));
+    const form=document.querySelector('form[aria-label="Filtres de recherche native"]');
+    form.elements.extension.value=".bin";
+    form.elements.path.value="Test";
+    form.elements.modified_from.value="2023-11-14";
+    form.elements.modified_until.value="2023-11-14";
+    await act(async()=>form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
+    assert.equal(queries.at(-1).page,0);
+    assert.equal(lastFilters.extension,".bin");
+    assert.equal(lastFilters.path_contains,"Test");
+    assert.equal(lastFilters.modified_from,1699920000);
+    assert.equal(lastFilters.modified_before,1700006400);
+    assert.ok(document.body.textContent.includes("big.bin"));
+    assert.ok(!document.body.textContent.includes("small.txt"));
+    await click("Modifié (UTC)");
+    assert.equal(queries.at(-1).sort,"date-desc");
+    const count=queries.length;
+    form.elements.modified_until.value="2023-11-13";
+    await act(async()=>form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
+    assert.equal(queries.length,count);
+    assert.ok(document.body.textContent.includes("Vérifiez l’extension et la période"));
+    await act(async()=>form.reset());
+    assert.deepEqual(lastFilters,{});
+    await act(async()=>document.querySelector("[aria-label='Page suivante']").click());
     error=true;
     await act(async()=>document.querySelector("[aria-label='Page précédente']").click());
     assert.ok(document.body.textContent.includes("Erreur test du tableau"));

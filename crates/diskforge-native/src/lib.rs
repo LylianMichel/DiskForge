@@ -12,7 +12,7 @@ use std::{
     thread::JoinHandle,
 };
 use visualization::IndexedFile;
-pub use visualization::{FilePage, Visualization};
+pub use visualization::{FileFilters, FilePage, Visualization};
 pub use volume::{list_native_volumes, NativeVolume};
 
 const SAMPLE_LIMIT: usize = 100;
@@ -261,6 +261,7 @@ impl NativeScanState {
         sort: &str,
         page: usize,
         large_only: bool,
+        filters: &FileFilters,
     ) -> Result<FilePage, String> {
         let mut inner = self.lock()?;
         inner.refresh();
@@ -271,7 +272,7 @@ impl NativeScanState {
         {
             return Err("Résultat de scan indisponible.".into());
         }
-        visualization::page_files(id, &inner.latest_files, sort, page, large_only)
+        visualization::page_files(id, &inner.latest_files, sort, page, large_only, filters)
     }
 
     pub fn cancel(&self, id: u64) -> Result<(), String> {
@@ -457,7 +458,15 @@ mod tests {
         assert_eq!(chart.folders.len(), 1);
         assert_eq!(chart.folders[0].logical_bytes, Some(3));
         assert_eq!(chart.types[0].label, ".txt");
-        let files = state.files(first.scan_id, "size-desc", 0, false).unwrap();
+        let files = state
+            .files(
+                first.scan_id,
+                "size-desc",
+                0,
+                false,
+                &FileFilters::default(),
+            )
+            .unwrap();
         assert_eq!(files.total, 1);
         assert_eq!(files.files[0].size, Some(3));
         assert_eq!(fs::read(fixture.0.join("a.txt")).unwrap(), b"abc");
@@ -469,7 +478,15 @@ mod tests {
             .unwrap();
         assert_ne!(first.scan_id, next.scan_id);
         assert!(state.snapshot(first.scan_id).is_err());
-        assert!(state.files(first.scan_id, "size-desc", 0, false).is_err());
+        assert!(state
+            .files(
+                first.scan_id,
+                "size-desc",
+                0,
+                false,
+                &FileFilters::default()
+            )
+            .is_err());
         let _ = wait_finished(&state, next.scan_id);
     }
 
