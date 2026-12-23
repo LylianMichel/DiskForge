@@ -614,6 +614,7 @@ version = "0.1.0"
 name = "diskforge-native"
 version = "0.1.0"
 dependencies = [
+ "cap-std",
  "diskforge-domain",
  "diskforge-scanner",
  "rusqlite",
