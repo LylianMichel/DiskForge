@@ -1,0 +1,32 @@
+{
+  "status": "draft-not-publishable",
+  "basisCommit": "ec1bdfe11c403812bed986d0e67260b45ab4c1c9",
+  "currentTechnicalVersion": "0.1.0",
+  "proposedCandidateVersion": "1.0.0-rc.1",
+  "approvedVersion": null,
+  "candidateCommit": null,
+  "candidateCiRun": null,
+  "releaseChannel": null,
+  "tag": null,
+  "licenseApproval": null,
+  "signatureVerified": false,
+  "targetArchitectures": [
+    "x64",
+    "arm64"
+  ],
+  "validatedInstallArchitectures": [],
+  "artifacts": [],
+  "baselineEvidence": {
+    "mainV04MergeCommit": "57d74451956d5aa176ef2cc7685ddf7b95cd157f",
+    "ciMainRun": "51457654280",
+    "ciDevRun": "51457759604",
+    "ciTransferPrRun": "51442933804",
+    "transferValidationIssue": 29,
+    "linuxTestsPassed": true,
+    "windowsArm64BuildAndTestsPassed": true,
+    "windowsArm64SyntheticTransferVerified": true,
+    "finalInstallerValidated": false
+  },
+  "releaseDecision": null,
+  "notes": "Proposition documentaire uniquement. Finaliser après #42, synchroniser manifests/verrouillages selon décision #44, revalider les artefacts exacts, renseigner licences et signature. Aucun tag ni publication."
+}

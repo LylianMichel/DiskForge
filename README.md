@@ -1,54 +1,243 @@
 # DiskForge
 
-Projet 07/31 — application de gestion et d’analyse du stockage.
+Projet 07/31 — analyse et gestion locale du stockage. DiskForge aide à visualiser
+l'espace occupé, détecter les doublons et préparer des copies vérifiées. Stack :
+Rust, Tauri 2, React/TypeScript et SQLite.
 
-DiskForge a pour objectif de repérer les gros fichiers et les doublons, visualiser l’espace occupé et préparer des transferts vérifiés. Le développement commence par des données fictives, en lecture seule.
+> **État de préparation V1.0, pas une release stable.** Le socle fonctionnel V0.4
+> a été intégré dans `main` ; la version technique des manifests reste `0.1.0`.
+> Les sprints Jeux, Livraison et validation finale doivent être intégrés,
+> vérifiés et décidés avant la publication. Aucun tag V1.0 ni installateur
+> final n'est affirmé dans ce document.
 
-## Périmètre
+## Fonctionnalités et limites du socle vérifié
 
-- Stack cible : Rust, Tauri 2, React/TypeScript et SQLite.
-- Cible initiale : Windows 11 ; les autres systèmes ne sont pas encore validés.
-- Aucune suppression automatique, modification système, ni migration forcée de jeux.
+| Fonction | Périmètre du socle |
+| --- | --- |
+| Disques et scanner | Volumes locaux, choix natif d'un sous-dossier, annulation et résultats partiels signalés. Taille non mesurable affichée comme inconnue. |
+| Visualisation | Treemap dossier/type, explorateur, fichiers volumineux, filtres, cache local daté et actualisation explicite. |
+| Doublons | Candidats par taille, SHA-256 en streaming, pagination, choix de conservation sans suppression automatique. |
+| Transfert | Copie d'un fichier ordinaire par blocs, entre sous-dossiers NTFS locaux Windows, confirmation native, vérification taille/SHA-256, publication sans remplacement et journal. Original conservé. |
 
-Le [cahier des charges](docs/07-diskforge.md) et les [objectifs](docs/Objectif.md) détaillent le projet. Le produit est en préparation (Sprint 0), pas une application prête à l’emploi.
+Aucun déplacement forcé d'un jeu ou d'une application installée, changement de
+droits, suppression système, purge automatique ou déduction d'économie réelle
+à partir du seul scan. Les nouvelles bibliothèques de jeux et fonctions de
+rapport/restauration sont à documenter d'après les résultats du candidat final
+des sprints 5 et 6, pas d'après la maquette. Un logiciel géré par un client ne
+doit jamais être déplacé arbitrairement.
 
-## Collaboration
+## Installation utilisateur — candidat en préparation
 
-Une branche `feat/P07-NNN-description` par ticket et une pull request vers `dev`. À la fin du sprint, une PR `dev` vers `main` après validation.
-Ne versionner ni données personnelles, ni secrets, ni résultats de scans réels.
+La cible initiale est Windows 11 ; les architectures prévues pour les packages
+candidats sont **x64 et ARM64**. Seuls Linux (tests automatisés) et Windows ARM64
+(compilation et certains parcours natifs) disposent de preuves dans le socle
+ci-dessus. Aucun package x64 testé sur une installation propre n'est encore
+attesté par ce README.
 
-La licence reste à choisir explicitement par le propriétaire du dépôt ; le fichier LICENSE actuel est vide.
+- L'exécutable ARM64 de test de la CI V0.4 n'est **pas** un installateur final.
+- Les futurs packages candidats ne seront pas signés tant qu'aucune procédure
+  de signature n'a été validée. Vérifier origine, architecture et SHA-256 ;
+  une empreinte publiée ne remplace pas une signature ni une décision de
+  confiance. Ne désactiver aucune protection Windows.
+- WebView2 Runtime est nécessaire au desktop Windows ; son mode
+  d'installation dépendra du packaging réellement validé. Node, npm, Rust et
+  Visual Studio ne doivent pas être nécessaires pour lancer l'application
+  installée : c'est un critère du test sur machine propre, à confirmer.
+- Le comportement de mise à jour, désinstallation et persistance reste à
+  vérifier par architecture sur le candidat final. Ne désinstaller aucune
+  installation existante pour le prouver : utiliser un environnement de test.
 
-## Démarrage
+Voir [état, version et checklist de publication](docs/versioning-release-v1.md).
 
-Installer les [prérequis officiels Tauri 2](https://tauri.app/start/prerequisites/) : Rust stable, Node.js LTS (22.12+ ou 24), npm et les outils natifs de l’OS. Sous Windows ARM64 : WebView2 et Visual Studio Build Tools avec développement Desktop C++, MSVC ARM64, SDK Windows. Redémarrer le terminal après installation.
+## Développement
 
-Le squelette officiel a été généré avec :
+Prérequis de compilation : Git, Node.js 22.22.2+ dans la branche 22 ou 24.15+
+dans la branche 24 (moteurs du verrouillage actuel, notamment jsdom), npm,
+Rust stable et Cargo. Sous Windows : WebView2, Visual Studio Build Tools,
+développement Desktop C++, MSVC adapté à l'architecture et SDK Windows.
+Consulter les [prérequis officiels Tauri 2](https://v2.tauri.app/start/prerequisites/).
+La CI du socle utilise Node 22 et Rust stable ; vérifier les versions avant
+de démarrer, plutôt que conserver un Node 22 ancien non compatible.
+
+Depuis la racine du dépôt :
 
 ```sh
-npm create tauri-app@4.7.5 diskforge-scaffold -- --template react-ts --manager npm --identifier com.diskforge.app --yes
+git --version
+node --version
+npm --version
+rustc -Vv
+cargo --version
+npm ci
+npm run build
 ```
 
-Puis, dans le dépôt :
+En développement, choisir l'une des commandes, pas les deux simultanément :
+
+```sh
+npm run dev
+```
+
+Cette commande sert l'aperçu web à `http://localhost:1420`, avec données
+**fictives** ; elle ne permet aucune opération native sur vos fichiers.
+
+```sh
+npm run tauri dev
+```
+
+Sous Windows, le second lancement ouvre la fenêtre desktop native et démarre
+le serveur frontend via Tauri. Si MSVC/SDK ne sont pas trouvés, ouvrir le
+terminal développeur Visual Studio correspondant à la cible, puis vérifier
+`rustc -Vv` et le linker avant de relancer. Ne pas installer Rust ou MSVC sur
+un poste qui sert uniquement à tester l'installateur final.
+
+Pour compiler un binaire Windows **sans package d'installation**, dans le
+terminal de développement adapté :
+
+```sh
+cargo check --locked --manifest-path src-tauri/Cargo.toml
+npm run tauri build -- --no-bundle
+```
+
+Les commandes de CI ci-dessus ont des preuves Linux/Windows ARM64 sur le
+socle, pas une garantie de fonctionnement sur toutes plateformes. Les
+dépendances sont verrouillées par les fichiers `package-lock.json` et
+`Cargo.lock`. Voir [historique CI](docs/ci.md).
+
+## Prendre en main l'application native
+
+1. Dans **Tableau de bord**, choisir via le dialogue natif un sous-dossier
+   local autorisé. Lancer l'analyse, éventuellement l'annuler ; ne pas
+   assimiler un résultat partiel à un inventaire exhaustif.
+2. Consulter **Disques**, la cartographie **Treemap**, **Explorateur** et
+   **Fichiers volumineux**. Un cache représente un résultat daté, pas l'état
+   garanti du disque aujourd'hui.
+3. Dans **Doublons**, lancer la vérification SHA-256 des candidats, consulter
+   leurs chemins et choisir de conserver une copie ou toutes les copies.
+   Cette décision de session ne supprime ni n'écrase aucun fichier.
+4. Dans **Assistant de transfert**, choisir un fichier ordinaire et un
+   sous-dossier de destination NTFS local. Lire les précontrôles et la
+   confirmation native, vérifier l'état final « copie vérifiée et publiée »
+   puis consulter l'historique. Une cible déjà présente doit être refusée.
+5. Pour les jeux et rapports/restauration, ce README ne revendique encore
+   aucun résultat sur le candidat V1.0. Une fonctionnalité future visible en
+   mode fictif ne constitue pas une action native.
+
+### Démonstration avec des fichiers synthétiques sur Windows
+
+Dans PowerShell, créer des dossiers neufs et une fixture :
+
+```powershell
+$fixture = Join-Path $env:USERPROFILE ("DiskForge-demo-" + [guid]::NewGuid().ToString("N"))
+$source = Join-Path $fixture "source"
+$destination = Join-Path $fixture "destination"
+New-Item -ItemType Directory -Path $source,$destination | Out-Null
+$a = Join-Path $source "a.txt"
+$b = Join-Path $source "b.txt"
+"Fixture artificielle : aucun document personnel" | Set-Content -LiteralPath $a -Encoding UTF8
+Copy-Item -LiteralPath $a -Destination $b
+Write-Host "Source : $source ; destination : $destination"
+```
+
+Dans la fenêtre native, analyser uniquement `$source` et repérer le doublon.
+Sélectionner ensuite `a.txt` dans Transfert et `$destination` comme cible.
+Contrôler la conservation de la source et l'empreinte de la copie :
+
+```powershell
+$copied = Join-Path $destination "a.txt"
+Test-Path -LiteralPath $a
+Test-Path -LiteralPath $copied
+(Get-FileHash -LiteralPath $a -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $copied -Algorithm SHA256).Hash
+```
+
+Recommencer vers la même destination : la collision doit être refusée, et
+les empreintes rester identiques. Ce scénario est un guide de reproduction
+du parcours #40 ; la validation E2E complète reste distincte des tests
+effectués sur V0.4. Ne pas débrancher un disque pendant une écriture et ne
+pas tester sur des fichiers personnels.
+
+## Confidentialité, erreurs et limites
+
+Le scanner ne suit pas les liens et ne doit pas parcourir une installation
+protégée ou une racine arbitraire. Les permissions ordinaires sont conservées.
+Ne pas contourner les refus ni interpréter une valeur inconnue comme zéro.
+
+Le cache de scan et le journal SQLite sont locaux à l'application ; ils
+peuvent contenir des chemins et empreintes de fichier. Ils ne constituent ni
+des sauvegardes des fichiers, ni des preuves perpétuelles. Ne pas les publier
+et ne pas les exporter vers un tiers sans examiner leur contenu. La version
+V0.4 ne chiffre pas ces bases elle-même.
+
+La copie V0.4 traite le flux principal d'un fichier ordinaire, pas les ACL,
+flux NTFS secondaires ou autres métadonnées étendues. Après interruption,
+un partiel peut subsister et le journal peut être non terminal : ne pas
+écraser, effacer ou reprendre automatiquement. Une nouvelle copie doit être
+préparée séparément après vérification ; l'original est conservé.
+
+## Vérification avant PR
+
+Depuis la racine :
 
 ```sh
 npm ci
 npm run build
-npm run dev
-npm run tauri dev
-npm run tauri build -- --no-bundle
-```
-
-`npm run dev` ouvre uniquement l’aperçu web (à l’adresse http://localhost:1420). `npm run tauri dev` démarre l’application desktop. Les versions exactes des dépendances sont verrouillées dans package-lock.json et src-tauri/Cargo.lock.
-
-Vérifié en Linux x86_64 : Node 24.24.0, npm 11.21.3, Rust stable 1.100.1 ; npm ci et npm run build réussis. L’application native nécessite WebKitGTK côté Linux (absent de l’environnement cloud) et reste à ouvrir et valider sur Windows. Aucun scan ni transfert réel.
-
-## Vérifier avant une pull request
-
-```sh
-npm run check
+npm run test:frontend
+cargo fmt --manifest-path exercises/size-demo/Cargo.toml -- --check
+cargo fmt --manifest-path crates/diskforge-domain/Cargo.toml -- --check
+cargo fmt --manifest-path crates/diskforge-scanner/Cargo.toml -- --check
+cargo fmt --manifest-path crates/diskforge-native/Cargo.toml -- --check
+cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+cargo test --locked --manifest-path exercises/size-demo/Cargo.toml
+cargo test --locked --manifest-path crates/diskforge-domain/Cargo.toml
+cargo test --locked --manifest-path crates/diskforge-scanner/Cargo.toml -- --nocapture
+cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml
+python3 tests/fixtures/integrations/check_fixtures.py
 git diff --check
-git status
 ```
 
-La commande vérifie la compilation React/TypeScript, le formatage Rust des trois crates et les tests Rust verrouillés. La compilation desktop complète doit être exécutée sur l’OS cible avec les prérequis Tauri installés. Voir [preuves de vérification](docs/verification-sprint0.md).
+Utiliser le lanceur Python disponible sur Windows si `python3` n'existe pas.
+Pour le build desktop Windows, ajouter les commandes `cargo check` et
+`npm run tauri build -- --no-bundle` ci-dessus et vérifier le workflow complet.
+Le script abrégé `npm run check` ne couvre pas à lui seul tous les tests
+scanner/natifs. Ne pas assimiler tests React DOM (IPC synthétique),
+compilation multiplateforme et essais utilisateur sur une machine réelle.
+
+Preuves de jalons : [scanner](docs/verification-v0.1.md),
+[visualisation](docs/verification-v0.2.md), [doublons](docs/verification-v0.3.md),
+[transfert](docs/verification-v0.4.md) et
+[preuve finale #29](https://github.com/LylianMichel/DiskForge/issues/29).
+Les rapports historiques documentent leur état au moment de la préparation ;
+la [CI de main V0.4](https://github.com/LylianMichel/DiskForge/actions/runs/51457654280)
+a ensuite passé ses jobs Linux et Windows ARM64.
+
+## FAQ
+
+- **Pourquoi la sélection de la racine du disque est-elle refusée ?** Choisir
+  un sous-dossier ordinaire local autorisé, par exemple un dossier de test.
+- **Les doublons peuvent-ils être effacés d'un clic ?** Non, leur vérification
+  est en lecture seule et les choix n'effectuent aucune purge.
+- **Que faire si la cible de transfert existe ?** Ne pas l'écraser. Choisir
+  une destination autorisée différente, vérifier le journal et l'original.
+- **Puis-je lancer l'application avec `npm run dev` ?** Seulement la
+  démonstration web. Pour les données natives, utiliser le desktop.
+- **Puis-je déplacer un jeu installé en déplaçant son dossier ?** Pas avec
+  ce parcours : le client et ses contraintes doivent être respectés.
+
+## Collaboration, roadmap et licences
+
+Une branche par ticket, PR vers `dev`, et PR `dev` vers `main` en fin de
+sprint validé. Les travaux indépendants peuvent être préparés en parallèle,
+mais les dépendances doivent être intégrées dans l'ordre. Assigner la PR et
+les labels/jalon correspondant au ticket. Ne publier ni données personnelles,
+ni secrets, ni résultats de scans réels.
+
+- [Cahier des charges du projet](docs/07-diskforge.md)
+- [Objectifs](docs/Objectif.md)
+- [Architecture](docs/architecture.md)
+- [Changelog](CHANGELOG.md)
+- [Préparation du candidat et décision de version](docs/versioning-release-v1.md)
+
+Le fichier [LICENSE](LICENSE) du projet est actuellement vide ; il ne constitue
+pas une autorisation de réutilisation libre. Le propriétaire doit choisir la
+licence et approuver la distribution explicitement. Les notices des composants
+Rust, npm, polices, icônes et ressources graphiques verrouillés doivent être
+recensées puis vérifiées avant release.
