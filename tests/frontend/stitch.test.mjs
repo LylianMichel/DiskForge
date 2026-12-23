@@ -233,3 +233,54 @@ test("cartographie native proportionnelle et tableau des fichiers paginé et tri
     await server.close();dom.window.close();
   }
 });
+
+test("cache local, ancienneté et rafraîchissement du scan", async () => {
+  const dom=new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>",{url:"http://localhost/#/dashboard"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"]) {
+    Object.defineProperty(globalThis,name,{value:dom.window[name], configurable:true});
+  }
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  let root,hasCache=false,saves=0,clears=0;
+  const cached={scan_id:5,root:"X:\\Test",status:"completed",complete:true,file_count:1,entry_count:1,logical_bytes:3,allocated_bytes:null,issue_count:0,issues:[],entries:[],visualization:{folders:[],types:[]},cached:true,scanned_at:1700000000};
+  const fresh={...cached,scan_id:6,cached:false,logical_bytes:6,scanned_at:Math.floor(Date.now()/1000)};
+  const api={
+    listVolumes:async()=>[],
+    chooseAndStart:async()=>({scan_id:6,root:fresh.root}),
+    snapshot:async id=>id===5?cached:fresh,
+    cancel:async()=>{},
+    files:async(id,sort,page)=>({scan_id:id,total:0,page,page_size:100,files:[]}),
+    saveCache:async id=>{assert.equal(id,5);saves++;hasCache=true;},
+    loadCache:async()=>hasCache?cached:null,
+    clearCache:async()=>{clears++;hasCache=false;},
+  };
+  const button=text=>[...document.querySelectorAll("button")].find(el=>el.textContent.includes(text));
+  const click=async text=>{const el=button(text);assert.ok(el,text);await act(async()=>el.click());};
+  try {
+    const {default:App}=await server.ssrLoadModule("/src/App.tsx");
+    const {scanAge}=await server.ssrLoadModule("/src/stitch/NativeScreens.tsx");
+    assert.equal(scanAge(1000,1000*1000),"À l’instant");
+    assert.equal(scanAge(1000,1060*1000),"Il y a 1 min");
+    assert.equal(scanAge(1000,100,),"Date future (vérifiez l’horloge)");
+    root=createRoot(document.getElementById("root"));
+    await act(async()=>root.render(React.createElement(App,{adapter:api})));
+    assert.ok(button("Enregistrer le scan").disabled);
+    await click("Charger le cache");
+    assert.ok(document.body.textContent.includes("Aucun scan enregistré"));
+    hasCache=true;
+    await click("Charger le cache");
+    assert.ok(document.body.textContent.includes("Rapport issu du cache"));
+    assert.ok(document.body.textContent.includes("Taille logique3 o"));
+    await click("Enregistrer le scan");
+    assert.equal(saves,1);
+    await click("Effacer le cache");
+    assert.equal(clears,1);
+    assert.ok(document.body.textContent.includes("rapport affiché reste en mémoire"));
+    await click("Actualiser le scan");
+    assert.ok(!document.body.textContent.includes("Rapport issu du cache"));
+    assert.ok(document.body.textContent.includes("Taille logique6 o"));
+  }finally{
+    if(root)await act(async()=>root.unmount());
+    await server.close();dom.window.close();
+  }
+});

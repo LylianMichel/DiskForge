@@ -28,12 +28,17 @@ export interface ScanSnapshot extends ScanStart {
   entries: Array<{ path: string; kind: string; size: number | null }>;
   issues: Array<{ path: string; kind: string }>;
   visualization?: Visualization | null;
+  scanned_at?: number | null;
+  cached?: boolean;
 }
 export interface NativeApi {
   listVolumes(): Promise<NativeVolume[]>;
   chooseAndStart(): Promise<ScanStart | null>;
   snapshot(scanId: number): Promise<ScanSnapshot>;
   cancel(scanId: number): Promise<void>;
+  saveCache(scanId:number):Promise<void>;
+  loadCache():Promise<ScanSnapshot | null>;
+  clearCache():Promise<void>;
   files(scanId: number, sort: FileSort, page: number, largeOnly: boolean, filters?: FileFilters): Promise<FilePage>;
 }
 export const nativeApi: NativeApi = {
@@ -41,6 +46,9 @@ export const nativeApi: NativeApi = {
   chooseAndStart: () => invoke("choose_and_start_scan"),
   snapshot: scanId => invoke("scan_snapshot", { scanId }),
   cancel: scanId => invoke("cancel_native_scan", { scanId }),
+  saveCache: scanId => invoke("save_scan_cache", {scanId}),
+  loadCache: () => invoke("load_scan_cache"),
+  clearCache: () => invoke("clear_scan_cache"),
   files: (scanId, sort, page, largeOnly, filters) => invoke("scan_files", {scanId, sort, page, largeOnly, filters}),
 };
 export function detectNative(): boolean { return isTauri(); }

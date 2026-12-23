@@ -12,10 +12,14 @@ export function useNative(api: NativeApi | null) {
   const [cancelling,setCancelling] = useState(false);
   const [retry,setRetry] = useState(0);
   const [pollError,setPollError] = useState(false);
+  const [cacheBusy,setCacheBusy]=useState(false);
+  const [cacheMessage,setCacheMessage]=useState("");
+  const [cacheError,setCacheError]=useState("");
   const alive = useRef(false);
   const volumeRequest = useRef(0);
   const choosingLock = useRef(false);
   const cancelLock = useRef(false);
+  const cacheLock = useRef(false);
   useEffect(() => { alive.current=true; return () => {alive.current=false; volumeRequest.current++;}; }, []);
   const refresh = useCallback(async () => {
     if (!api) return;
@@ -31,12 +35,12 @@ export function useNative(api: NativeApi | null) {
   useEffect(() => { void refresh(); }, [refresh]);
   const active = scan!==null && (report===null || report.status==="running");
   const choose = async () => {
-    if (!api || active || choosingLock.current) return;
+    if (!api || active || choosingLock.current || cacheLock.current) return;
     choosingLock.current=true;setChoosing(true);setScanError("");
     try {
       const picked=await api.chooseAndStart();
       if (alive.current && picked!==null) {
-        setReport(null);setPollError(false);setScan(picked);setRetry(v=>v+1);
+        setReport(null);setPollError(false);setScan(picked);setCacheMessage("");setCacheError("");setRetry(v=>v+1);
       }
     } catch (error) {if (alive.current) setScanError(errorText(error));}
     finally {choosingLock.current=false;if (alive.current) setChoosing(false);}
@@ -70,6 +74,29 @@ export function useNative(api: NativeApi | null) {
   };
   function retryScan() {setScanError("");setPollError(false);setRetry(v=>v+1);}
   const files = useCallback((scanId:number, sort:FileSort, page:number, largeOnly:boolean,filters:FileFilters) => api ? api.files(scanId,sort,page,largeOnly,filters) : Promise.reject("Moteur natif indisponible."),[api]);
-  return {files,volumes,volumeLoading,volumeError,refresh,scan,report,scanError,choosing,cancelling,active,choose,cancel,pollError,retryScan};
+  async function cacheAction(action:"save"|"load"|"clear") {
+    if(!api||active||choosingLock.current||cacheLock.current)return;
+    cacheLock.current=true;setCacheBusy(true);setCacheError("");setCacheMessage("");
+    try {
+      if(action==="save") {
+        if(!report?.complete||report.status!=="completed")throw new Error("Seul un scan complet peut être enregistré.");
+        await api.saveCache(report.scan_id);
+        if(alive.current)setCacheMessage("Scan enregistré dans le cache local.");
+      } else if(action==="load") {
+        const cached=await api.loadCache();
+        if(alive.current){
+          if(cached){
+            setScan({scan_id:cached.scan_id,root:cached.root});setReport(cached);setPollError(false);setScanError("");setRetry(v=>v+1);
+            setCacheMessage("Rapport du cache chargé : les données peuvent être anciennes.");
+          }else setCacheMessage("Aucun scan enregistré dans le cache.");
+        }
+      } else {
+        await api.clearCache();
+        if(alive.current)setCacheMessage("Cache local effacé. Le rapport affiché reste en mémoire.");
+      }
+    } catch(e) {if(alive.current)setCacheError(errorText(e));}
+    finally{cacheLock.current=false;if(alive.current)setCacheBusy(false);}
+  }
+  return {cacheBusy,cacheMessage,cacheError,cacheAction,files,volumes,volumeLoading,volumeError,refresh,scan,report,scanError,choosing,cancelling,active,choose,cancel,pollError,retryScan};
 }
 export type NativeState = ReturnType<typeof useNative>;

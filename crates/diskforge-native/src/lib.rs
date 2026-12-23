@@ -1,4 +1,5 @@
 //! Native scan sessions. The renderer never supplies a filesystem path.
+mod cache;
 mod visualization;
 mod volume;
 use diskforge_domain::{EntryKind, ScanStatus};
@@ -55,6 +56,8 @@ pub struct ScanSnapshot {
     pub entries: Vec<SnapshotEntry>,
     pub issues: Vec<SnapshotIssue>,
     pub visualization: Option<Visualization>,
+    pub scanned_at: Option<i64>,
+    pub cached: bool,
 }
 
 impl ScanSnapshot {
@@ -72,6 +75,8 @@ impl ScanSnapshot {
             entries: Vec::new(),
             issues: Vec::new(),
             visualization: None,
+            scanned_at: None,
+            cached: false,
         }
     }
 
@@ -102,6 +107,10 @@ impl ScanSnapshot {
             ScanStatus::Pending | ScanStatus::Running => "failed",
         };
         snapshot.visualization = visualization;
+        snapshot.scanned_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_secs()).ok());
         snapshot.complete = report.complete && snapshot.status == "completed";
         snapshot.entry_count = report.entries.len();
         snapshot.file_count = report
@@ -170,6 +179,7 @@ struct Inner {
     active: Option<ActiveScan>,
     latest: Option<ScanSnapshot>,
     latest_files: Vec<IndexedFile>,
+    latest_dirs: Vec<String>,
 }
 
 impl Inner {
@@ -192,10 +202,21 @@ impl Inner {
                                 .map(IndexedFile::from)
                                 .collect()
                         };
+                        self.latest_dirs = if report.status == ScanStatus::Failed {
+                            Vec::new()
+                        } else {
+                            report
+                                .entries
+                                .iter()
+                                .filter(|entry| entry.kind == EntryKind::Directory)
+                                .map(|entry| entry.path.clone())
+                                .collect()
+                        };
                         ScanSnapshot::from_report(active.id, active.root, report)
                     }
                     Err(_) => {
                         self.latest_files.clear();
+                        self.latest_dirs.clear();
                         let mut failed = ScanSnapshot::running(active.id, active.root);
                         failed.status = "failed";
                         failed.issue(failed.root.clone(), "WorkerFailed");
@@ -275,6 +296,62 @@ impl NativeScanState {
         visualization::page_files(id, &inner.latest_files, sort, page, large_only, filters)
     }
 
+    /// Persist only a complete, explicitly requested scan to the app-owned DB.
+    pub fn save_cache(&self, id: u64, db: &Path) -> Result<(), String> {
+        let mut inner = self.lock()?;
+        inner.refresh();
+        if inner.active.is_some() || inner.selecting {
+            return Err("Attendez la fin du scan.".into());
+        }
+        let snapshot = inner
+            .latest
+            .as_ref()
+            .filter(|s| s.scan_id == id && s.complete && s.status == "completed")
+            .ok_or("Seul un scan complet peut être enregistré.")?;
+        if snapshot.entry_count != inner.latest_files.len() + inner.latest_dirs.len() {
+            return Err("Certaines entrées ne peuvent pas être enregistrées.".into());
+        }
+        let data = cache::CacheData {
+            root: snapshot.root.clone(),
+            scanned_at: snapshot.scanned_at.ok_or("Date du scan indisponible.")?,
+            files: inner.latest_files.clone(),
+            directories: inner.latest_dirs.clone(),
+        };
+        cache::save(db, &data)
+    }
+
+    /// Restore metadata without opening the recorded root or scanning files.
+    pub fn load_cache(&self, db: &Path) -> Result<Option<ScanSnapshot>, String> {
+        let mut inner = self.lock()?;
+        inner.refresh();
+        if inner.active.is_some() || inner.selecting {
+            return Err("Attendez la fin du scan.".into());
+        }
+        let Some(data) = cache::load(db)? else {
+            return Ok(None);
+        };
+        let report = data.report()?;
+        let id = inner
+            .last_id
+            .checked_add(1)
+            .and_then(js_number)
+            .ok_or("Nombre maximal de scans atteint.")?;
+        let mut snapshot = ScanSnapshot::from_report(id, data.root.clone(), report);
+        snapshot.scanned_at = Some(data.scanned_at);
+        snapshot.cached = true;
+        snapshot.allocated_bytes = None;
+        inner.last_id = id;
+        inner.latest_files = data.files;
+        inner.latest_dirs = data.directories;
+        inner.latest = Some(snapshot.clone());
+        Ok(Some(snapshot))
+    }
+
+    pub fn clear_cache(&self, db: &Path) -> Result<(), String> {
+        let _inner = self.lock()?;
+        cache::clear(db)
+    }
+
     pub fn cancel(&self, id: u64) -> Result<(), String> {
         let mut inner = self.lock()?;
         inner.refresh();
@@ -324,6 +401,7 @@ impl SelectionPermit {
         inner.last_id = id;
         inner.latest = None; // Never keep previous result paths alongside a new scan.
         inner.latest_files.clear();
+        inner.latest_dirs.clear();
         inner.active = Some(ActiveScan {
             id,
             root: root.clone(),
@@ -488,6 +566,56 @@ mod tests {
             )
             .is_err());
         let _ = wait_finished(&state, next.scan_id);
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn cache_restore_has_original_age_and_never_rescans_until_new_selection() {
+        let fixture = Fixture::new();
+        let db_fixture = Fixture::new();
+        let db = db_fixture.0.join("scan.sqlite3");
+        let state = NativeScanState::default();
+        let scan = state
+            .begin_selection()
+            .unwrap()
+            .start(fixture.0.clone())
+            .unwrap();
+        let original = wait_finished(&state, scan.scan_id);
+        assert!(original.complete);
+        assert!(state.save_cache(999, &db).is_err());
+        state.save_cache(scan.scan_id, &db).unwrap();
+        fs::write(fixture.0.join("a.txt"), b"larger").unwrap();
+        let restored = state.load_cache(&db).unwrap().unwrap();
+        assert_ne!(restored.scan_id, scan.scan_id);
+        assert!(restored.cached);
+        assert_eq!(restored.scanned_at, original.scanned_at);
+        assert_eq!(restored.logical_bytes, Some(3));
+        assert_eq!(restored.allocated_bytes, None);
+        assert_eq!(
+            state
+                .files(
+                    restored.scan_id,
+                    "size-desc",
+                    0,
+                    false,
+                    &FileFilters::default()
+                )
+                .unwrap()
+                .total,
+            1
+        );
+        assert!(state.snapshot(scan.scan_id).is_err());
+        let next = state
+            .begin_selection()
+            .unwrap()
+            .start(fixture.0.clone())
+            .unwrap();
+        let fresh = wait_finished(&state, next.scan_id);
+        assert_eq!(fresh.logical_bytes, Some(6));
+        assert!(!fresh.cached);
+        state.clear_cache(&db).unwrap();
+        assert!(state.load_cache(&db).unwrap().is_none());
+        assert_eq!(fs::read(fixture.0.join("a.txt")).unwrap(), b"larger");
     }
 
     #[test]
