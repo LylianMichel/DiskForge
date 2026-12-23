@@ -1,0 +1,8 @@
+{
+  "source": "fictive",
+  "entries": [
+    { "path": "DEMO/A/a.txt", "size": 3 },
+    { "path": "DEMO/A/b.txt", "size": 5 },
+    { "path": "DEMO/A/c.txt", "size": 7 }
+  ]
+}

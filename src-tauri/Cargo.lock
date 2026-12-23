@@ -548,11 +548,16 @@ dependencies = [
 name = "diskforge"
 version = "0.1.0"
 dependencies = [
+ "diskforge-domain",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
 ]
+
+[[package]]
+name = "diskforge-domain"
+version = "0.1.0"
 
 [[package]]
 name = "dispatch2"
