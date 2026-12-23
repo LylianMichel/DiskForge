@@ -17,8 +17,7 @@ function StatusError({message}:{message:string}) {
 }
 function ScanPanel({state,explorer}:{state:NativeState;explorer:boolean}) {
   const {scan,report,choosing,cancelling,active,scanError,pollError,choose,cancel,retryScan}=state;
-  const [search,setSearch]=useState("");
-  const filtered=report?.entries.filter(entry=>entry.path.toLocaleLowerCase("fr").includes(search.toLocaleLowerCase("fr")))??[];
+  const filtered=report?.entries??[];
   return <section aria-label="Analyse native" className={surface+" p-gutter-lg flex flex-col gap-gutter-lg"}>
     <header className="flex items-center justify-between gap-gutter-md flex-wrap">
       <div>
@@ -45,9 +44,8 @@ function ScanPanel({state,explorer}:{state:NativeState;explorer:boolean}) {
       <div className={surface+" overflow-auto"}>
         <div className="p-gutter-md flex items-center justify-between gap-gutter-sm">
           <h3 className="font-title text-title-md">Entrées reçues ({report.entries.length})</h3>
-          {explorer&&<input type="search" aria-label="Filtrer les résultats natifs" placeholder="Filtrer par chemin…" className="rounded border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-body-sm" value={search} onChange={e=>setSearch(e.currentTarget.value)}/>}
         </div>
-        <p className={"px-gutter-md pb-gutter-sm text-body-sm "+muted}>Échantillon du rapport, pas un inventaire exhaustif.</p>
+        <p className={"px-gutter-md pb-gutter-sm text-body-sm "+muted}>Échantillon du rapport, pas un inventaire exhaustif. {explorer&&"Utilisez la recherche complète dans le tableau ci-dessous."}</p>
         <table className="w-full text-body-sm text-left"><thead className="bg-light-surface-container-low dark:bg-dark-surface-container-low"><tr><th className="p-gutter-md">Chemin</th><th className="p-gutter-md">Type</th><th className="p-gutter-md">Taille</th></tr></thead>
           <tbody>{filtered.map((entry,i)=><tr key={entry.path+"-"+i} className="border-t border-light-outline-variant dark:border-dark-outline-variant"><td className={mono+" p-gutter-md break-all"}>{entry.path}</td><td className="p-gutter-md">{entry.kind}</td><td className={mono+" p-gutter-md whitespace-nowrap"}>{bytes(entry.size)}</td></tr>)}</tbody>
         </table>

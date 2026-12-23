@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from "react";
-import { errorText, type NativeApi, type NativeVolume, type ScanSnapshot, type ScanStart, type FileSort } from "./nativeApi";
+import { errorText, type NativeApi, type NativeVolume, type ScanSnapshot, type ScanStart, type FileSort, type FileFilters } from "./nativeApi";
 
 export function useNative(api: NativeApi | null) {
   const [volumes,setVolumes] = useState<NativeVolume[] | null>(null);
@@ -69,7 +69,7 @@ export function useNative(api: NativeApi | null) {
     finally {cancelLock.current=false;if (alive.current) setCancelling(false);}
   };
   function retryScan() {setScanError("");setPollError(false);setRetry(v=>v+1);}
-  const files = useCallback((scanId:number, sort:FileSort, page:number, largeOnly:boolean) => api ? api.files(scanId,sort,page,largeOnly) : Promise.reject("Moteur natif indisponible."),[api]);
+  const files = useCallback((scanId:number, sort:FileSort, page:number, largeOnly:boolean,filters:FileFilters) => api ? api.files(scanId,sort,page,largeOnly,filters) : Promise.reject("Moteur natif indisponible."),[api]);
   return {files,volumes,volumeLoading,volumeError,refresh,scan,report,scanError,choosing,cancelling,active,choose,cancel,pollError,retryScan};
 }
 export type NativeState = ReturnType<typeof useNative>;
