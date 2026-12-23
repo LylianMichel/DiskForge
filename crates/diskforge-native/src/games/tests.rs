@@ -151,6 +151,7 @@ fn unsupported_adapters_fail_closed() {
 fn rejects_ambiguous_names_and_vdf_objects() {
     assert!(!safe_component("COM¹"));
     assert!(!safe_component("LPT²"));
+    assert!(!safe_component("RUNNER~1"));
     assert!(!nice_text("jeu\u{202e}txt", 256));
     assert!(steam_id("appmanifest_042.acf").is_none());
     assert!(steam_id("appmanifest_4294967296.acf").is_none());
@@ -176,11 +177,28 @@ fn selected_windows_metadata_folder_native_entrypoint() {
     let f = Fixture::new("steamapps");
     f.write("appmanifest_42.acf", STEAM);
     fs::create_dir_all(f.root.join("common/Jeu")).unwrap();
-    let r = inspect_selected_library(f.root.clone(), GameClient::Steam).unwrap();
+    // TEMP supplied by Windows runners may use the DOS short name RUNNER~1.
+    // Canonicalize ONLY the synthetic test fixture created by this test so
+    // the native entrypoint receives a real long path. Production rejects
+    // aliases and never canonicalizes a user's selection.
+    let original_ambiguous = f.root.components().any(|part| match part {
+        std::path::Component::Normal(name) => !name.to_str().is_some_and(safe_component),
+        _ => false,
+    });
+    eprintln!("Le chemin TEMP initial possède un composant refusé : {original_ambiguous}");
+    if original_ambiguous {
+        assert!(inspect_selected_library(f.root.clone(), GameClient::Steam).is_err());
+    }
+    let selected = fs::canonicalize(&f.root).unwrap();
+    assert!(selected.components().all(|part| match part {
+        std::path::Component::Normal(name) => name.to_str().is_some_and(safe_component),
+        _ => true,
+    }));
+    let r = inspect_selected_library(selected.clone(), GameClient::Steam).unwrap();
     assert_eq!(r.games.len(), 1);
     assert!(r.complete);
     assert!(r.games[0].installed);
-    assert!(inspect_selected_library(f.root.clone(), GameClient::EpicGames).is_err());
+    assert!(inspect_selected_library(selected, GameClient::EpicGames).is_err());
 }
 #[cfg(not(windows))]
 #[test]
