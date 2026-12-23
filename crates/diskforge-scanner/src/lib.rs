@@ -93,6 +93,14 @@ impl ScanReport {
             allocations: Vec::new(),
         }
     }
+    /// Agrégats des métadonnées observées, avant toute réduction en échantillon IPC.
+    /// Le consommateur doit conserver le statut et le drapeau complete du rapport.
+    pub fn aggregates(
+        &self,
+    ) -> Result<diskforge_domain::ScanAggregates, diskforge_domain::DomainError> {
+        diskforge_domain::aggregate_entries(&self.root, &self.entries)
+    }
+
     /// Les valeurs observées ne sont pas un total du dossier quand le scan
     /// est incomplet. Les blocs alloués ne prédisent jamais l'espace récupérable.
     pub fn sizes(&self) -> SizeSummary {

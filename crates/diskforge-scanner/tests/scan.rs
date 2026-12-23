@@ -467,3 +467,39 @@ fn windows_symbolic_file_excluded_if_creation_is_allowed() {
         .iter()
         .any(|issue| issue.path == link && issue.kind == ScanIssueKind::LinkSkipped));
 }
+
+#[test]
+fn aggregate_real_scan_before_ipc_sampling() {
+    let fixture = Fixture::new();
+    fixture.populate();
+    for index in 0..110 {
+        fs::write(fixture.path().join(format!("extra-{index}.BIN")), [0u8; 2]).unwrap();
+    }
+    let report = scan_selected_directory(
+        fixture.path(),
+        ScanLimits::default(),
+        &CancellationToken::default(),
+    );
+    assert!(report.complete);
+    let groups = report.aggregates().unwrap();
+    let root = groups
+        .folders
+        .iter()
+        .find(|f| f.path == fixture.path())
+        .unwrap();
+    assert_eq!(root.totals.file_count, 113);
+    assert_eq!(root.totals.logical_bytes(), Some(235));
+    let docs = groups
+        .folders
+        .iter()
+        .find(|f| f.path == fixture.path().join("documents"))
+        .unwrap();
+    assert_eq!(docs.totals.logical_bytes(), Some(12));
+    let bin = groups
+        .types
+        .iter()
+        .find(|t| t.extension.as_deref() == Some("bin"))
+        .unwrap();
+    assert_eq!(bin.totals.logical_bytes(), Some(220));
+    assert_eq!(bin.totals.file_count, 110);
+}
