@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Copy, FileWarning, FolderTree, HardDrive, History, LayoutDashboard, LayoutGrid, PanelLeftClose } from "lucide-react";
+import { ArrowLeftRight, Copy, FileWarning, FolderTree, Gamepad2, HardDrive, History, LayoutDashboard, LayoutGrid, PanelLeftClose } from "lucide-react";
 import type { Page } from "./viewState";
 export function Sidebar({page,expanded,toggleSidebar,native=false}: {page: Page;expanded:boolean;toggleSidebar:()=>void;native?:boolean}) {
 return (
@@ -55,6 +55,10 @@ return (
 <a href="#/historique" aria-label="Historique" title="Historique" aria-current={page === "historique" ? "page" : undefined} className={"flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded transition-colors duration-state-change" + (page === "historique" ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
 <History className="w-4 h-4 shrink-0" aria-hidden="true" />
 <span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>{"Historique"}</span>
+</a>
+<a href="#/jeux" aria-label="Bibliothèques de jeux" title="Bibliothèques de jeux" aria-current={page === "jeux" ? "page" : undefined} className={"flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded transition-colors duration-state-change" + (page === "jeux" ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
+<Gamepad2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+<span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>Bibliothèques de jeux</span>
 </a>
 </nav>
 </div>

@@ -276,3 +276,40 @@ pub async fn transfer_history(
     .await
     .map_err(|_| "Lecture du journal interrompue.".to_owned())?
 }
+
+#[tauri::command]
+pub async fn choose_game_library(
+    app: AppHandle,
+    client: diskforge_native::games::GameClient,
+) -> Result<Option<diskforge_native::games::LibraryReport>, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, client);
+        Err("Inventaire natif des jeux réservé à Windows.".into())
+    }
+    #[cfg(windows)]
+    {
+        let folder = client.folder()?;
+        tauri::async_runtime::spawn_blocking(move || {
+            static PICKER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _guard = PICKER
+                .try_lock()
+                .map_err(|_| "Une bibliothèque est déjà en cours de lecture.")?;
+            let selection = app
+                .dialog()
+                .file()
+                .set_title(format!("DiskForge — choisissez le dossier {folder}"))
+                .set_can_create_directories(false)
+                .blocking_pick_folder();
+            match selection {
+                None => Ok(None),
+                Some(FilePath::Path(path)) => {
+                    diskforge_native::games::inspect_selected_library(path, client).map(Some)
+                }
+                Some(_) => Err("Chemin local requis.".into()),
+            }
+        })
+        .await
+        .map_err(|_| "Lecture des bibliothèques interrompue.".to_owned())?
+    }
+}
