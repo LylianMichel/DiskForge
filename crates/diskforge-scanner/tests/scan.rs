@@ -381,3 +381,89 @@ fn windows_allocation_is_unknown_not_invented() {
         .iter()
         .all(|a| a.allocated_bytes.is_none() && a.link_count.is_none()));
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_system_file_never_enters_inventory_or_allocation() {
+    use std::{os::windows::fs::MetadataExt, process::Command};
+    let fixture = Fixture::new();
+    fixture.populate();
+    let system_file = fixture.path().join("synthetic-system.txt");
+    fs::write(&system_file, b"exclude this synthetic file").unwrap();
+    // attrib operates on the literal test file, with no shell interpolation.
+    let native_path = system_file.to_string_lossy();
+    let native_path = native_path.strip_prefix(r"\\?\").unwrap_or(&native_path);
+    let status = Command::new("attrib.exe")
+        .arg("+S")
+        .arg(native_path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_ne!(
+        fs::symlink_metadata(&system_file)
+            .unwrap()
+            .file_attributes()
+            & 0x4,
+        0
+    );
+    let report = scan_selected_directory(
+        fixture.path(),
+        ScanLimits::default(),
+        &CancellationToken::default(),
+    );
+    // Restore the fixture's attributes for normal cleanup before assertions.
+    let status = Command::new("attrib.exe")
+        .arg("-S")
+        .arg(native_path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(report.status, ScanStatus::Completed);
+    assert!(!report.complete);
+    assert_eq!(report.sizes().observed_logical_bytes, Some(15));
+    assert_eq!(report.allocations.len(), 3);
+    assert!(!report
+        .entries
+        .iter()
+        .any(|entry| entry.path.ends_with("synthetic-system.txt")));
+    assert!(report
+        .issues
+        .iter()
+        .any(|issue| issue.path == system_file && issue.kind == ScanIssueKind::Excluded));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_symbolic_file_excluded_if_creation_is_allowed() {
+    use std::os::windows::fs::symlink_file;
+    let fixture = Fixture::new();
+    fixture.populate();
+    let link = fixture.path().join("file-link.txt");
+    match symlink_file(fixture.path().join("a.txt"), &link) {
+        Ok(()) => {}
+        Err(error)
+            if error.kind() == std::io::ErrorKind::PermissionDenied
+                || error.raw_os_error() == Some(1314) =>
+        {
+            eprintln!("Windows symlink creation not allowed by this account; no real symlink-file test executed: {error}");
+            return;
+        }
+        Err(error) => panic!("Failed to create synthetic link: {error}"),
+    }
+    let report = scan_selected_directory(
+        fixture.path(),
+        ScanLimits::default(),
+        &CancellationToken::default(),
+    );
+    fs::remove_file(&link).unwrap();
+    assert_eq!(report.sizes().observed_logical_bytes, Some(15));
+    assert_eq!(report.allocations.len(), 3);
+    assert!(!report
+        .entries
+        .iter()
+        .any(|entry| entry.path.ends_with("file-link.txt")));
+    assert!(report
+        .issues
+        .iter()
+        .any(|issue| issue.path == link && issue.kind == ScanIssueKind::LinkSkipped));
+}
