@@ -3,6 +3,7 @@ import { AlertOctagon, Database, Clock, Save, Trash2, FolderOpen, HardDrive, Ref
 import { bytes, type NativeVolume } from "./nativeApi";
 import type { NativeState } from "./useNative";
 import { NativeFileTable, NativeTreemap } from "./NativeVisualization";
+import { NativeDuplicates } from "./NativeDuplicates";
 import type { Page, Theme } from "./viewState";
 
 const surface="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant";
@@ -25,7 +26,7 @@ function ScanPanel({state,explorer}:{state:NativeState;explorer:boolean}) {
         <p className={"text-body-sm "+muted}>Lecture seule. Sélectionnez le dossier à analyser.</p>
       </div>
       <div className="flex gap-gutter-sm">
-        <button type="button" className={button} disabled={choosing||active||state.cacheBusy} onClick={()=>void choose()}><FolderOpen className="w-4 h-4" aria-hidden="true"/>{choosing?"Sélection en cours…":"Choisir un dossier"}</button>
+        <button type="button" className={button} disabled={choosing||active||state.cacheBusy||state.duplicateBusy} onClick={()=>void choose()}><FolderOpen className="w-4 h-4" aria-hidden="true"/>{choosing?"Sélection en cours…":"Choisir un dossier"}</button>
         {active&&<button type="button" className={secondary} disabled={cancelling} onClick={()=>void cancel()}>{cancelling?"Annulation…":"Annuler l’analyse"}</button>}
       </div>
     </header>
@@ -116,7 +117,7 @@ function CachePanel({state}:{state:NativeState}) {
   const [now,setNow]=useState(Date.now);
   useEffect(()=>{const timer=window.setInterval(()=>setNow(Date.now()),60000);return()=>window.clearInterval(timer);},[]);
   const report=state.report;
-  const disabled=state.choosing||state.active||state.cacheBusy;
+  const disabled=state.choosing||state.active||state.cacheBusy||state.duplicateBusy;
   return <section aria-label="Cache de scan" className={surface+" p-gutter-md flex flex-col gap-gutter-sm"}>
     <div className="flex items-center justify-between flex-wrap gap-gutter-md">
       <div className="flex gap-gutter-sm items-start"><Clock className="w-5 h-5 text-accent shrink-0" aria-hidden="true"/><div>
@@ -137,14 +138,14 @@ function CachePanel({state}:{state:NativeState}) {
   </section>;
 }
 export function NativeScreen({page,theme,toggleTheme,state}:{page:Page;theme:Theme;toggleTheme:()=>void;state:NativeState}) {
-  const supported=page==="dashboard"||page==="disques"||page==="explorateur"||page==="treemap"||page==="fichiers-volumineux";
+  const supported=page==="dashboard"||page==="disques"||page==="explorateur"||page==="treemap"||page==="fichiers-volumineux"||page==="doublons";
   return <div className="flex-1 flex flex-col min-w-0">
     <header className="h-14 px-gutter-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-gutter-md">
       <div className="flex items-center gap-gutter-md min-w-0"><h1 className="font-headline text-headline-md">{labels[page]}</h1><span className={"inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-label-sm "+muted}>{supported?"Données natives":"Indisponible"}</span></div>
       <div className="flex gap-gutter-sm items-center">
         <button id="theme-toggle" type="button" aria-label="Basculer le thème clair ou sombre" className={secondary+" inline-flex items-center gap-gutter-xs"} onClick={toggleTheme}><Sun className="w-4 h-4 text-accent" aria-hidden="true"/>{theme==="dark"?"Mode clair":"Mode sombre"}</button>
         {(page==="treemap"||page==="fichiers-volumineux")&&state.active&&<button type="button" className={secondary} disabled={state.cancelling} onClick={()=>void state.cancel()}>Annuler l’analyse</button>}
-        {page==="disques"?<button type="button" className={button} disabled={state.volumeLoading} onClick={()=>void state.refresh()}><RefreshCw className="w-4 h-4" aria-hidden="true"/>Actualiser</button>:supported?<button type="button" className={button} disabled={state.active||state.choosing||state.cacheBusy} onClick={()=>void state.choose()}><ScanLine className="w-4 h-4" aria-hidden="true"/>{state.report&&state.report.status!=="running"?"Actualiser le scan":"Analyser un dossier"}</button>:null}
+        {page==="disques"?<button type="button" className={button} disabled={state.volumeLoading} onClick={()=>void state.refresh()}><RefreshCw className="w-4 h-4" aria-hidden="true"/>Actualiser</button>:supported?<button type="button" className={button} disabled={state.active||state.choosing||state.cacheBusy||state.duplicateBusy} onClick={()=>void state.choose()}><ScanLine className="w-4 h-4" aria-hidden="true"/>{state.report&&state.report.status!=="running"?"Actualiser le scan":"Analyser un dossier"}</button>:null}
       </div>
     </header>
     <main className="flex-1 p-gutter-xl flex flex-col gap-gutter-xl">
@@ -157,6 +158,7 @@ export function NativeScreen({page,theme,toggleTheme,state}:{page:Page;theme:The
       {page==="explorateur"&&<><ScanPanel state={state} explorer/><NativeFileTable key={state.report?.scan_id??0} state={state}/></>}
       {page==="treemap"&&<NativeTreemap key={state.report?.scan_id??0} report={state.report}/>}
       {page==="fichiers-volumineux"&&<NativeFileTable key={state.report?.scan_id??0} state={state} largeOnly/>}
+      {page==="doublons"&&<NativeDuplicates key={state.report?.scan_id??0} state={state}/>}
       {!supported&&<section className={surface+" p-gutter-xl flex flex-col gap-gutter-md items-center text-center"}><HardDrive className="w-10 h-10 text-accent" aria-hidden="true"/><h2 className="font-headline text-headline-md">Fonctionnalité native non disponible</h2><p className={"text-body-md "+muted}>Ce module est une maquette dans la version web. Aucun résultat fictif n’est affiché dans l’application native.</p><a className={button} href="#/explorateur">Revenir à l’explorateur</a></section>}
     </main>
   </div>;

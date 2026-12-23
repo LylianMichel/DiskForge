@@ -126,3 +126,65 @@ pub async fn clear_scan_cache(
         .await
         .map_err(|_| "Effacement du cache interrompu.".to_owned())?
 }
+
+#[tauri::command]
+pub async fn start_duplicates(
+    scan_id: u64,
+    state: State<'_, NativeScanState>,
+) -> Result<diskforge_native::DuplicateSummary, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.start_duplicates(scan_id))
+        .await
+        .map_err(|_| "Démarrage interrompu.".to_owned())?
+}
+#[tauri::command]
+pub async fn duplicate_summary(
+    job_id: u64,
+    state: State<'_, NativeScanState>,
+) -> Result<diskforge_native::DuplicateSummary, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.duplicate_summary(job_id))
+        .await
+        .map_err(|_| "Lecture interrompue.".to_owned())?
+}
+#[tauri::command]
+pub async fn cancel_duplicates(
+    job_id: u64,
+    state: State<'_, NativeScanState>,
+) -> Result<(), String> {
+    state.cancel_duplicates(job_id)
+}
+#[tauri::command]
+pub async fn duplicate_groups(
+    job_id: u64,
+    page: usize,
+    state: State<'_, NativeScanState>,
+) -> Result<diskforge_native::DuplicatePage, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.duplicate_groups(job_id, page))
+        .await
+        .map_err(|_| "Lecture interrompue.".to_owned())?
+}
+#[tauri::command]
+pub async fn duplicate_paths(
+    job_id: u64,
+    group_index: usize,
+    page: usize,
+    state: State<'_, NativeScanState>,
+) -> Result<diskforge_native::DuplicatePaths, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.duplicate_paths(job_id, group_index, page))
+        .await
+        .map_err(|_| "Lecture interrompue.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn review_duplicate_group(
+    job_id: u64,
+    group_index: usize,
+    keep_index: Option<usize>,
+    confirmed: bool,
+    state: State<'_, NativeScanState>,
+) -> Result<diskforge_native::GroupDecision, String> {
+    state.review_duplicate_group(job_id, group_index, keep_index, confirmed)
+}

@@ -1,5 +1,7 @@
 //! Native scan sessions. The renderer never supplies a filesystem path.
 mod cache;
+mod duplicates;
+pub use duplicates::{DuplicatePage, DuplicatePaths, DuplicateSummary, GroupDecision};
 mod visualization;
 mod volume;
 use diskforge_domain::{EntryKind, ScanStatus};
@@ -180,10 +182,24 @@ struct Inner {
     latest: Option<ScanSnapshot>,
     latest_files: Vec<IndexedFile>,
     latest_dirs: Vec<String>,
+    last_duplicate_id: u64,
+    duplicate_active: Option<duplicates::ActiveDuplicates>,
+    duplicate_result: Option<(u64, u64, Result<diskforge_scanner::DuplicateReport, ()>)>,
+    duplicate_decisions: std::collections::BTreeMap<usize, GroupDecision>,
 }
 
 impl Inner {
     fn refresh(&mut self) {
+        if self
+            .duplicate_active
+            .as_ref()
+            .is_some_and(|job| job.worker.is_finished())
+        {
+            if let Some(job) = self.duplicate_active.take() {
+                self.duplicate_result =
+                    Some((job.id, job.scan_id, job.worker.join().map_err(|_| ())));
+            }
+        }
         if self
             .active
             .as_ref()
@@ -230,6 +246,9 @@ impl Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        if let Some(job) = &self.duplicate_active {
+            job.cancel.cancel();
+        }
         if let Some(active) = &self.active {
             active.cancel.cancel();
         }
@@ -250,7 +269,7 @@ impl NativeScanState {
     pub fn begin_selection(&self) -> Result<SelectionPermit, String> {
         let mut inner = self.lock()?;
         inner.refresh();
-        if inner.selecting || inner.active.is_some() {
+        if inner.selecting || inner.active.is_some() || inner.duplicate_active.is_some() {
             return Err("Un scan ou une sélection est déjà en cours.".into());
         }
         inner.selecting = true;
@@ -300,7 +319,7 @@ impl NativeScanState {
     pub fn save_cache(&self, id: u64, db: &Path) -> Result<(), String> {
         let mut inner = self.lock()?;
         inner.refresh();
-        if inner.active.is_some() || inner.selecting {
+        if inner.active.is_some() || inner.selecting || inner.duplicate_active.is_some() {
             return Err("Attendez la fin du scan.".into());
         }
         let snapshot = inner
@@ -324,7 +343,7 @@ impl NativeScanState {
     pub fn load_cache(&self, db: &Path) -> Result<Option<ScanSnapshot>, String> {
         let mut inner = self.lock()?;
         inner.refresh();
-        if inner.active.is_some() || inner.selecting {
+        if inner.active.is_some() || inner.selecting || inner.duplicate_active.is_some() {
             return Err("Attendez la fin du scan.".into());
         }
         let Some(data) = cache::load(db)? else {
@@ -344,6 +363,8 @@ impl NativeScanState {
         inner.latest_files = data.files;
         inner.latest_dirs = data.directories;
         inner.latest = Some(snapshot.clone());
+        inner.duplicate_result = None;
+        inner.duplicate_decisions.clear();
         Ok(Some(snapshot))
     }
 
@@ -400,6 +421,8 @@ impl SelectionPermit {
             .map_err(|_| "Impossible de démarrer le scan.")?;
         inner.last_id = id;
         inner.latest = None; // Never keep previous result paths alongside a new scan.
+        inner.duplicate_result = None;
+        inner.duplicate_decisions.clear();
         inner.latest_files.clear();
         inner.latest_dirs.clear();
         inner.active = Some(ActiveScan {
@@ -481,6 +504,115 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn duplicate_worker_requires_fresh_selection_and_pages_verified_paths() {
+        let fixture = Fixture::new();
+        fs::write(fixture.0.join("copy.txt"), b"abc").unwrap();
+        fs::write(fixture.0.join("different.txt"), b"xyz").unwrap();
+        let state = NativeScanState::default();
+        assert!(state.start_duplicates(999).is_err());
+        let start = state
+            .begin_selection()
+            .unwrap()
+            .start(fixture.0.clone())
+            .unwrap();
+        assert!(wait_finished(&state, start.scan_id).complete);
+        let job = state.start_duplicates(start.scan_id).unwrap();
+        assert_eq!(job.status, "running");
+        let now = Instant::now();
+        let summary = loop {
+            let summary = state.duplicate_summary(job.job_id).unwrap();
+            if summary.status != "running" {
+                break summary;
+            }
+            assert!(now.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(summary.complete, "{:?}", summary.issues);
+        assert_eq!(
+            (
+                summary.candidate_count,
+                summary.hashed_count,
+                summary.group_count
+            ),
+            (3, 3, 1)
+        );
+        let page = state.duplicate_groups(job.job_id, 0).unwrap();
+        assert_eq!((page.total, page.groups[0].path_count), (1, 2));
+        let paths = state.duplicate_paths(job.job_id, 0, 0).unwrap();
+        assert!(paths.paths.iter().all(|p| !p.ends_with("different.txt")));
+        assert!(state.duplicate_paths(job.job_id, 99, 0).is_err());
+        assert!(state.duplicate_groups(job.job_id, usize::MAX).is_err());
+        assert_eq!(page.groups[0].decision, None);
+        assert!(state
+            .review_duplicate_group(job.job_id, 0, Some(0), false)
+            .is_err());
+        assert!(state
+            .review_duplicate_group(job.job_id, 0, Some(2), true)
+            .is_err());
+        assert!(state
+            .review_duplicate_group(job.job_id, 99, None, true)
+            .is_err());
+        let chosen = state
+            .review_duplicate_group(job.job_id, 0, Some(0), true)
+            .unwrap();
+        assert_eq!(chosen.keep_index, Some(0));
+        assert_eq!(
+            state.duplicate_groups(job.job_id, 0).unwrap().groups[0].decision,
+            Some(chosen)
+        );
+        let all = state
+            .review_duplicate_group(job.job_id, 0, None, true)
+            .unwrap();
+        assert_eq!(all.keep_index, None);
+        assert_eq!(fs::read(fixture.0.join("copy.txt")).unwrap(), b"abc");
+
+        let next = state
+            .begin_selection()
+            .unwrap()
+            .start(fixture.0.clone())
+            .unwrap();
+        wait_finished(&state, next.scan_id);
+        assert!(state.duplicate_summary(job.job_id).is_err());
+        assert!(state
+            .review_duplicate_group(job.job_id, 0, None, true)
+            .is_err());
+        assert!(state.start_duplicates(start.scan_id).is_err());
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn duplicate_review_rejects_partial_results() {
+        let fixture = Fixture::new();
+        fs::write(fixture.0.join("copy.txt"), b"abc").unwrap();
+        fs::write(fixture.0.join("third.txt"), b"abc").unwrap();
+        let state = NativeScanState::default();
+        let scan = state
+            .begin_selection()
+            .unwrap()
+            .start(fixture.0.clone())
+            .unwrap();
+        assert!(wait_finished(&state, scan.scan_id).complete);
+        fs::write(fixture.0.join("third.txt"), b"modified").unwrap();
+        let job = state.start_duplicates(scan.scan_id).unwrap();
+        let start = Instant::now();
+        let summary = loop {
+            let result = state.duplicate_summary(job.job_id).unwrap();
+            if result.status != "running" {
+                break result;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(!summary.complete);
+        assert_eq!(summary.group_count, 1);
+        assert!(state
+            .review_duplicate_group(job.job_id, 0, Some(0), true)
+            .is_err());
+        assert_eq!(fs::read(fixture.0.join("third.txt")).unwrap(), b"modified");
     }
 
     #[test]
@@ -588,6 +720,7 @@ mod tests {
         let restored = state.load_cache(&db).unwrap().unwrap();
         assert_ne!(restored.scan_id, scan.scan_id);
         assert!(restored.cached);
+        assert!(state.start_duplicates(restored.scan_id).is_err());
         assert_eq!(restored.scanned_at, original.scanned_at);
         assert_eq!(restored.logical_bytes, Some(3));
         assert_eq!(restored.allocated_bytes, None);
