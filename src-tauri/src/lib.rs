@@ -17,6 +17,11 @@ pub fn run() {
             commands::load_scan_cache,
             commands::clear_scan_cache,
             commands::cancel_native_scan,
+            commands::start_duplicates,
+            commands::duplicate_summary,
+            commands::cancel_duplicates,
+            commands::duplicate_groups,
+            commands::duplicate_paths,
         ])
         .run(tauri::generate_context!())
         .expect("Impossible de lancer DiskForge");
