@@ -440,6 +440,12 @@ fn excluded(path: &Path) -> bool {
     system.contains(&first.as_str())
 }
 
+/// Vérifie qu'une sélection native peut être ouverte sans suivre les liens,
+/// sans énumérer son contenu. Le worker refait ce contrôle au démarrage.
+pub fn validate_selected_directory(path: &Path) -> Result<(), ScanIssueKind> {
+    open_selected_root(path).map(|_| ())
+}
+
 fn open_selected_root(path: &Path) -> Result<Dir, ScanIssueKind> {
     if !path.is_absolute() || excluded(path) {
         return Err(ScanIssueKind::InvalidRoot);

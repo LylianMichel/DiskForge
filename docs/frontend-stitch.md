@@ -21,3 +21,9 @@ npm run dev
 ```
 
 Le test DOM React vérifie les huit routes, l'état actif de la navigation, le filtre des volumes, l'espace libre fictif, le volume hors ligne, l'ensemble des états d'erreur, les boutons de reprise, le thème, la barre latérale et l'indication de données fictives. Il n'exécute ni Tauri natif ni opération de stockage. La parité pixel à pixel et l'exécution Windows ARM64 doivent être vérifiées sur un navigateur/une WebView fonctionnels.
+
+## Liaison native (Sprint 1)
+
+Le navigateur Vite conserve les fixtures Stitch et les contrôles d'états simulés. Sous Tauri, le contexte est détecté avec `isTauri()` et les résultats des commandes natives remplacent les fixtures : inventaire des volumes, choix d'un dossier par le dialogue natif, suivi du snapshot chaque 400 ms tant que l'analyse est active, annulation et rapports partiels. La navigation conserve le suivi de l'analyse en mémoire ; un bouton permet de réessayer la lecture d'un rapport en cas d'erreur IPC. Les écrans futurs non intégrés ne présentent aucune télémétrie fictive en mode natif. Aucun accès SMART, transfert ou suppression n'est déclenché. Les valeurs inconnues sont affichées comme indisponibles, jamais assimilées à zéro.
+
+Node 22.24 déjà installé convient au développement ; Node 22.18 peut afficher un avertissement de compatibilité des dépendances de développement. Aucun changement de version n'est réalisé par cette intégration.

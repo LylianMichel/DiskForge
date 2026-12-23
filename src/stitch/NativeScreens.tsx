@@ -1,0 +1,124 @@
+import { useState } from "react";
+import { AlertOctagon, Database, FolderOpen, HardDrive, RefreshCw, ScanLine, Sun } from "lucide-react";
+import { bytes, type NativeVolume } from "./nativeApi";
+import type { NativeState } from "./useNative";
+import type { Page, Theme } from "./viewState";
+
+const surface="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant";
+const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
+const mono="font-mono text-mono-sm tabular-nums";
+const button="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-lg disabled:opacity-40";
+const secondary="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-label-lg disabled:opacity-40";
+const labels: Record<Page,string>={dashboard:"Tableau de bord",disques:"Disques & Volumes SMART",treemap:"Cartographie Treemap",explorateur:"Explorateur de fichiers","fichiers-volumineux":"Fichiers volumineux (> 1 Go)",doublons:"Doublons (SHA-256)",transfert:"Assistant de transfert sécurisé",historique:"Historique des opérations"};
+const states={running:"Analyse en cours",completed:"Analyse terminée",cancelled:"Analyse annulée",failed:"Analyse échouée"};
+function StatusError({message}:{message:string}) {
+  return <div role="alert" className="flex items-start gap-gutter-md rounded-md bg-light-error-container dark:bg-dark-error-container border border-light-error dark:border-dark-error p-gutter-lg text-light-on-error-container dark:text-dark-on-error-container"><AlertOctagon className="w-5 h-5 shrink-0" aria-hidden="true"/><div><h2 className="font-title text-title-md">Erreur native</h2><p className="text-body-sm break-all">{message}</p></div></div>;
+}
+function ScanPanel({state,explorer}:{state:NativeState;explorer:boolean}) {
+  const {scan,report,choosing,cancelling,active,scanError,pollError,choose,cancel,retryScan}=state;
+  const [search,setSearch]=useState("");
+  const filtered=report?.entries.filter(entry=>entry.path.toLocaleLowerCase("fr").includes(search.toLocaleLowerCase("fr")))??[];
+  return <section aria-label="Analyse native" className={surface+" p-gutter-lg flex flex-col gap-gutter-lg"}>
+    <header className="flex items-center justify-between gap-gutter-md flex-wrap">
+      <div>
+        <h2 className="font-headline text-headline-md">Analyse des fichiers</h2>
+        <p className={"text-body-sm "+muted}>Lecture seule. Sélectionnez le dossier à analyser.</p>
+      </div>
+      <div className="flex gap-gutter-sm">
+        <button type="button" className={button} disabled={choosing||active} onClick={()=>void choose()}><FolderOpen className="w-4 h-4" aria-hidden="true"/>{choosing?"Sélection en cours…":"Choisir un dossier"}</button>
+        {active&&<button type="button" className={secondary} disabled={cancelling} onClick={()=>void cancel()}>{cancelling?"Annulation…":"Annuler l’analyse"}</button>}
+      </div>
+    </header>
+    {scanError&&<StatusError message={scanError}/>}
+    {pollError&&<button type="button" className={secondary+" self-start"} onClick={retryScan}>Actualiser le rapport</button>}
+    {scan&&<div className={surface+" p-gutter-md"} aria-live="polite">
+      <p className="font-title text-title-md">{report?states[report.status]:"Analyse démarrée"}</p>
+      <p className={mono+" break-all"}>{scan.root}</p>
+      {report&&(!report.complete||report.status!=="completed")&&<p className="text-label-lg text-light-warning dark:text-dark-warning">Rapport partiel — résultats non exhaustifs</p>}
+    </div>}
+    {!scan&&!choosing&&<p className={"text-body-md "+muted}>Aucun dossier analysé dans cette session.</p>}
+    {report&&<>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-gutter-md">
+        {[["Entrées",report.entry_count.toLocaleString("fr-FR")],["Fichiers",report.file_count.toLocaleString("fr-FR")],["Taille logique",bytes(report.logical_bytes)],["Taille sur disque",bytes(report.allocated_bytes)]].map(([label,value])=><article key={label} className={surface+" p-gutter-md"}><p className={"uppercase text-label-sm "+muted}>{label}</p><p className="font-display text-headline-lg tabular-nums">{value}</p></article>)}
+      </div>
+      <div className={surface+" overflow-auto"}>
+        <div className="p-gutter-md flex items-center justify-between gap-gutter-sm">
+          <h3 className="font-title text-title-md">Entrées reçues ({report.entries.length})</h3>
+          {explorer&&<input type="search" aria-label="Filtrer les résultats natifs" placeholder="Filtrer par chemin…" className="rounded border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-body-sm" value={search} onChange={e=>setSearch(e.currentTarget.value)}/>}
+        </div>
+        <p className={"px-gutter-md pb-gutter-sm text-body-sm "+muted}>Échantillon du rapport, pas un inventaire exhaustif.</p>
+        <table className="w-full text-body-sm text-left"><thead className="bg-light-surface-container-low dark:bg-dark-surface-container-low"><tr><th className="p-gutter-md">Chemin</th><th className="p-gutter-md">Type</th><th className="p-gutter-md">Taille</th></tr></thead>
+          <tbody>{filtered.map((entry,i)=><tr key={entry.path+"-"+i} className="border-t border-light-outline-variant dark:border-dark-outline-variant"><td className={mono+" p-gutter-md break-all"}>{entry.path}</td><td className="p-gutter-md">{entry.kind}</td><td className={mono+" p-gutter-md whitespace-nowrap"}>{bytes(entry.size)}</td></tr>)}</tbody>
+        </table>
+        {filtered.length===0&&<p className={"p-gutter-md text-body-sm "+muted}>Aucune entrée reçue correspondant au filtre.</p>}
+      </div>
+      <div className={surface+" p-gutter-md"}>
+        <h3 className="font-title text-title-md">Incidents signalés ({report.issue_count})</h3>
+        <p className={"text-body-sm "+muted}>Exemples d’incidents remontés : {report.issues.length}</p>
+        {report.issues.map((issue,i)=><p key={i} className={mono+" break-all mt-gutter-xs text-light-warning dark:text-dark-warning"}>{issue.kind} : {issue.path}</p>)}
+      </div>
+    </>}
+  </section>;
+}
+function VolumeCard({volume}:{volume:NativeVolume}) {
+  const total=volume.total_bytes,free=volume.free_bytes;
+  const used=total!==null&&free!==null&&total>=free&&free>=0?total-free:null;
+  const percent=total!==null&&total>0&&used!==null?used/total*100:null;
+  return <article data-native-volume={volume.id} className={surface+" p-gutter-lg flex flex-col justify-between gap-gutter-lg"}>
+    <header className="flex items-start justify-between gap-gutter-md">
+      <div className="flex items-center gap-gutter-md">
+        <span className="w-10 h-10 rounded bg-light-primary-container dark:bg-dark-primary-container text-accent flex items-center justify-center font-mono font-bold"><HardDrive className="w-5 h-5" aria-hidden="true"/></span>
+        <div className="min-w-0"><h2 className="font-title text-title-md break-all">{volume.name||volume.root}</h2><p className={mono+" "+muted+" break-all"}>{volume.root} • {volume.filesystem??"Système de fichiers inconnu"} • {volume.kind??"Type inconnu"}</p></div>
+      </div>
+      {percent!==null&&<span className={"px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-label-sm "+(percent>80?"text-light-warning dark:text-dark-warning":"text-light-success dark:text-dark-success")}>{percent.toLocaleString("fr-FR",{maximumFractionDigits:1})} %</span>}
+    </header>
+    <div className="flex flex-col gap-gutter-sm">
+      <div className={"flex justify-between gap-gutter-md "+mono}><span>{used===null?"Utilisation indisponible":bytes(used)+" utilisés"}</span><span>{free===null?"Libre : indisponible":bytes(free)+" libres"} / {bytes(total)}</span></div>
+      {percent!==null&&<div className="w-full h-2.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden" role="progressbar" aria-label="Occupation du volume" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}><div className="h-full bg-accent" style={{width:percent+"%"}}/></div>}
+      <p className={mono+" "+muted}>{volume.removable===null?"Type amovible inconnu":volume.removable?"Amovible":"Non amovible"}</p>
+    </div>
+    <footer className={"flex items-center justify-between gap-gutter-md pt-gutter-md border-t border-light-outline-variant dark:border-dark-outline-variant text-label-sm "+muted}>SMART non disponible <a href="#/explorateur" className={secondary}>Ouvrir l’explorateur</a></footer>
+  </article>;
+}
+function DrivePanel({state}:{state:NativeState}) {
+  const [filter,setFilter]=useState("all");
+  const volumes=state.volumes??[];
+  const filters=[["all","Tous"],["fixed","Non amovibles"],["removable","Amovibles"],["unknown","Type inconnu"]] as const;
+  const matches=(volume:NativeVolume,key:string)=>key==="all"||(key==="fixed"&&volume.removable===false)||(key==="removable"&&volume.removable===true)||(key==="unknown"&&volume.removable===null);
+  const shown=volumes.filter(volume=>matches(volume,filter));
+  return <>
+    <div className="flex flex-wrap items-center justify-between gap-gutter-md">
+      <div className="flex flex-wrap gap-gutter-sm" role="group" aria-label="Filtrer les volumes natifs">{filters.map(([id,label])=><button type="button" key={id} aria-pressed={filter===id} className={filter===id?button:secondary} onClick={()=>setFilter(id)}>{label} ({state.volumes===null?"—":volumes.filter(v=>matches(v,id)).length})</button>)}</div>
+      <span className={"text-label-sm "+muted}>Inventaire local • SMART non disponible</span>
+    </div>
+    {state.volumeLoading&&<p role="status" className={mono+" "+muted}>Lecture des volumes…</p>}
+    {state.volumeError&&<StatusError message={state.volumeError}/>}
+    {!state.volumeLoading&&!state.volumeError&&state.volumes!==null&&shown.length===0&&<p className={surface+" p-gutter-lg text-body-md "+muted}>{volumes.length===0?"Aucun volume détecté.":"Aucun volume correspondant au filtre."}</p>}
+    {!state.volumeError&&<section className="grid grid-cols-1 lg:grid-cols-2 gap-gutter-lg items-stretch">{shown.map(volume=><VolumeCard key={volume.id} volume={volume}/>)}</section>}
+  </>;
+}
+function Capacity({state}:{state:NativeState}) {
+  const vols=state.volumes;
+  const sum=(field:"total_bytes"|"free_bytes")=>vols?.length&&vols.every(v=>v[field]!==null)?vols.reduce((n,v)=>n+v[field]!,0):null;
+  const total=sum("total_bytes"),free=sum("free_bytes");
+  const cards=[["Capacité totale",bytes(total)],["Espace libre",bytes(free)],["Volumes détectés",vols===null?"Indisponible":String(vols.length)],["Fichiers analysés",state.report===null?"Indisponible":state.report.file_count.toLocaleString("fr-FR")]];
+  return <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-gutter-lg">{cards.map(([label,value])=><article key={label} className={surface+" p-gutter-lg flex flex-col gap-gutter-md"}><div className="flex items-center justify-between"><span className={"uppercase text-label-sm "+muted}>{label}</span><Database className="w-4 h-4 text-accent" aria-hidden="true"/></div><p className="font-display text-display-lg tabular-nums">{value}</p></article>)}</section>;
+}
+export function NativeScreen({page,theme,toggleTheme,state}:{page:Page;theme:Theme;toggleTheme:()=>void;state:NativeState}) {
+  const supported=page==="dashboard"||page==="disques"||page==="explorateur";
+  return <div className="flex-1 flex flex-col min-w-0">
+    <header className="h-14 px-gutter-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-gutter-md">
+      <div className="flex items-center gap-gutter-md min-w-0"><h1 className="font-headline text-headline-md">{labels[page]}</h1><span className={"inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-label-sm "+muted}>{supported?"Données natives":"Indisponible"}</span></div>
+      <div className="flex gap-gutter-sm items-center">
+        <button id="theme-toggle" type="button" aria-label="Basculer le thème clair ou sombre" className={secondary+" inline-flex items-center gap-gutter-xs"} onClick={toggleTheme}><Sun className="w-4 h-4 text-accent" aria-hidden="true"/>{theme==="dark"?"Mode clair":"Mode sombre"}</button>
+        {page==="disques"?<button type="button" className={button} disabled={state.volumeLoading} onClick={()=>void state.refresh()}><RefreshCw className="w-4 h-4" aria-hidden="true"/>Actualiser</button>:supported?<button type="button" className={button} disabled={state.active||state.choosing} onClick={()=>void state.choose()}><ScanLine className="w-4 h-4" aria-hidden="true"/>Analyser un dossier</button>:null}
+      </div>
+    </header>
+    <main className="flex-1 p-gutter-xl flex flex-col gap-gutter-xl">
+      {page==="dashboard"&&<><Capacity state={state}/>{state.volumeError&&<StatusError message={state.volumeError}/>}<ScanPanel state={state} explorer={false}/></>}
+      {page==="disques"&&<DrivePanel state={state}/>}
+      {page==="explorateur"&&<ScanPanel state={state} explorer/>}
+      {!supported&&<section className={surface+" p-gutter-xl flex flex-col gap-gutter-md items-center text-center"}><HardDrive className="w-10 h-10 text-accent" aria-hidden="true"/><h2 className="font-headline text-headline-md">Fonctionnalité native non disponible</h2><p className={"text-body-md "+muted}>Ce module est une maquette dans la version web. Aucun résultat fictif n’est affiché dans l’application native.</p><a className={button} href="#/explorateur">Revenir à l’explorateur</a></section>}
+    </main>
+  </div>;
+}

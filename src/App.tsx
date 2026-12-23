@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { detectNative, nativeApi, type NativeApi } from "./stitch/nativeApi";
+import { useNative } from "./stitch/useNative";
+import { NativeScreen } from "./stitch/NativeScreens";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import "./App.css";
@@ -42,14 +45,16 @@ function View({page,theme,toggleTheme}:{page:Page;theme:Theme;toggleTheme:()=>vo
     {message && <div role="status" className="fixed bottom-5 right-5 z-20 max-w-sm rounded-md p-gutter-lg shadow-xl border border-accent bg-light-surface-container dark:bg-dark-surface-container text-body-md"><button className="float-right ml-3" type="button" aria-label="Fermer la notification" onClick={()=>notify("")}>×</button>{message}</div>}
   </ViewContext.Provider>;
 }
-export default function App() {
+export default function App({adapter}: {adapter?: NativeApi | null} = {}) {
+  const [api] = useState(() => adapter === undefined ? (detectNative() ? nativeApi : null) : adapter);
+  const nativeState = useNative(api);
   const [page,setPage] = useState(currentPage);
   const [theme,setTheme] = useState(getTheme);
   const [expanded,setExpanded] = useState(true);
   useEffect(()=>{const update=()=>setPage(currentPage());window.addEventListener("hashchange",update);return ()=>window.removeEventListener("hashchange",update);},[]);
   useEffect(()=>{document.documentElement.classList.toggle("dark",theme==="dark");try{localStorage.setItem("diskforge-theme",theme);}catch{/* storage indisponible */}},[theme]);
   return <div className="min-h-screen flex w-full">
-    <Sidebar page={page} expanded={expanded} toggleSidebar={()=>setExpanded(v=>!v)}/>
-    <View key={page} page={page} theme={theme} toggleTheme={()=>setTheme(v=>v==="dark"?"light":"dark")}/>
+    <Sidebar native={api!==null} page={page} expanded={expanded} toggleSidebar={()=>setExpanded(v=>!v)}/>
+    {api===null ? <View key={page} page={page} theme={theme} toggleTheme={()=>setTheme(v=>v==="dark"?"light":"dark")}/> : <NativeScreen key={page} page={page} theme={theme} toggleTheme={()=>setTheme(v=>v==="dark"?"light":"dark")} state={nativeState}/>}
   </div>;
 }

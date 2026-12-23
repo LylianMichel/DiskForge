@@ -1,0 +1,16 @@
+[package]
+name = "diskforge-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+diskforge-domain = { path = "../diskforge-domain" }
+diskforge-scanner = { path = "../diskforge-scanner" }
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
+
+[target.'cfg(not(windows))'.dependencies]
+sysinfo = { version = "0.40", default-features = false, features = ["disk"] }

@@ -1,0 +1,475 @@
+//! Native scan sessions. The renderer never supplies a filesystem path.
+mod volume;
+use diskforge_domain::{EntryKind, ScanStatus};
+use diskforge_scanner::{
+    start_scan, validate_selected_directory, CancellationToken, ScanLimits, ScanReport,
+};
+use serde::Serialize;
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+    thread::JoinHandle,
+};
+pub use volume::{list_native_volumes, NativeVolume};
+
+const SAMPLE_LIMIT: usize = 100;
+const JS_MAX: u64 = 9_007_199_254_740_991;
+
+fn js_number(value: u64) -> Option<u64> {
+    (value <= JS_MAX).then_some(value)
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ScanStart {
+    pub scan_id: u64,
+    pub root: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SnapshotEntry {
+    pub path: String,
+    pub kind: String,
+    pub size: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SnapshotIssue {
+    pub path: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ScanSnapshot {
+    pub scan_id: u64,
+    pub root: String,
+    pub status: &'static str,
+    pub complete: bool,
+    pub entry_count: usize,
+    pub file_count: usize,
+    pub logical_bytes: Option<u64>,
+    pub allocated_bytes: Option<u64>,
+    pub issue_count: usize,
+    pub entries: Vec<SnapshotEntry>,
+    pub issues: Vec<SnapshotIssue>,
+}
+
+impl ScanSnapshot {
+    fn running(id: u64, root: String) -> Self {
+        Self {
+            scan_id: id,
+            root,
+            status: "running",
+            complete: false,
+            entry_count: 0,
+            file_count: 0,
+            logical_bytes: None,
+            allocated_bytes: None,
+            issue_count: 0,
+            entries: Vec::new(),
+            issues: Vec::new(),
+        }
+    }
+
+    fn issue(&mut self, path: String, kind: &str) {
+        self.complete = false;
+        self.issue_count += 1;
+        if self.issues.len() < SAMPLE_LIMIT {
+            self.issues.push(SnapshotIssue {
+                path,
+                kind: kind.into(),
+            });
+        }
+    }
+
+    fn from_report(id: u64, root: String, report: ScanReport) -> Self {
+        let sizes = report.sizes();
+        let mut snapshot = Self::running(id, root);
+        snapshot.status = match report.status {
+            ScanStatus::Completed => "completed",
+            ScanStatus::Cancelled => "cancelled",
+            ScanStatus::Failed => "failed",
+            // Unexpected non-terminal report is not represented as a live worker.
+            ScanStatus::Pending | ScanStatus::Running => "failed",
+        };
+        snapshot.complete = report.complete && snapshot.status == "completed";
+        snapshot.entry_count = report.entries.len();
+        snapshot.file_count = report
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == EntryKind::File)
+            .count();
+        for issue in report.issues {
+            snapshot.issue(
+                issue.path.to_string_lossy().into_owned(),
+                &format!("{:?}", issue.kind),
+            );
+        }
+        // Totals describe the observed entries; complete distinguishes a partial scan.
+        // On failed scans, do not show zero as a measured result.
+        if snapshot.status != "failed" {
+            snapshot.logical_bytes = sizes.observed_logical_bytes.and_then(js_number);
+            snapshot.allocated_bytes = sizes.observed_allocated_bytes.and_then(js_number);
+            if sizes.observed_logical_bytes.is_none() {
+                snapshot.issue(snapshot.root.clone(), "SizeUnknownOrOverflow");
+            }
+            if sizes
+                .observed_logical_bytes
+                .is_some_and(|size| js_number(size).is_none())
+                || sizes
+                    .observed_allocated_bytes
+                    .is_some_and(|size| js_number(size).is_none())
+            {
+                snapshot.issue(snapshot.root.clone(), "UnsafeInteger");
+            }
+        }
+        for (index, entry) in report.entries.into_iter().enumerate() {
+            let size = entry.size.and_then(js_number);
+            if entry.size.is_some() && size.is_none() {
+                snapshot.issue(entry.path.clone(), "UnsafeInteger");
+            }
+            if index < SAMPLE_LIMIT {
+                snapshot.entries.push(SnapshotEntry {
+                    path: entry.path,
+                    kind: match entry.kind {
+                        EntryKind::File => "file",
+                        EntryKind::Directory => "directory",
+                        EntryKind::Symlink => "symlink",
+                        EntryKind::Unknown => "unknown",
+                    }
+                    .into(),
+                    size,
+                });
+            }
+        }
+        snapshot
+    }
+}
+
+struct ActiveScan {
+    id: u64,
+    root: String,
+    cancel: CancellationToken,
+    worker: JoinHandle<ScanReport>,
+}
+
+#[derive(Default)]
+struct Inner {
+    selecting: bool,
+    last_id: u64,
+    active: Option<ActiveScan>,
+    latest: Option<ScanSnapshot>,
+}
+
+impl Inner {
+    fn refresh(&mut self) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.worker.is_finished())
+        {
+            if let Some(active) = self.active.take() {
+                self.latest = Some(match active.worker.join() {
+                    Ok(report) => ScanSnapshot::from_report(active.id, active.root, report),
+                    Err(_) => {
+                        let mut failed = ScanSnapshot::running(active.id, active.root);
+                        failed.status = "failed";
+                        failed.issue(failed.root.clone(), "WorkerFailed");
+                        failed
+                    }
+                });
+            }
+        }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if let Some(active) = &self.active {
+            active.cancel.cancel();
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct NativeScanState(Arc<Mutex<Inner>>);
+
+impl NativeScanState {
+    fn lock(&self) -> Result<MutexGuard<'_, Inner>, String> {
+        self.0
+            .lock()
+            .map_err(|_| "État du scanner indisponible.".into())
+    }
+
+    /// Reserve the picker slot before opening the native dialog.
+    pub fn begin_selection(&self) -> Result<SelectionPermit, String> {
+        let mut inner = self.lock()?;
+        inner.refresh();
+        if inner.selecting || inner.active.is_some() {
+            return Err("Un scan ou une sélection est déjà en cours.".into());
+        }
+        inner.selecting = true;
+        Ok(SelectionPermit {
+            state: self.clone(),
+            started: false,
+        })
+    }
+
+    pub fn snapshot(&self, id: u64) -> Result<ScanSnapshot, String> {
+        let mut inner = self.lock()?;
+        inner.refresh();
+        if let Some(active) = &inner.active {
+            if active.id == id {
+                return Ok(ScanSnapshot::running(id, active.root.clone()));
+            }
+        }
+        inner
+            .latest
+            .as_ref()
+            .filter(|snapshot| snapshot.scan_id == id)
+            .cloned()
+            .ok_or_else(|| "Identifiant de scan inconnu.".into())
+    }
+
+    pub fn cancel(&self, id: u64) -> Result<(), String> {
+        let mut inner = self.lock()?;
+        inner.refresh();
+        if let Some(active) = &inner.active {
+            if active.id == id {
+                active.cancel.cancel();
+                return Ok(());
+            }
+        }
+        if inner
+            .latest
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.scan_id == id)
+        {
+            return Ok(()); // Idempotent cancellation of the last finished scan.
+        }
+        Err("Identifiant de scan inconnu.".into())
+    }
+}
+
+/// A permit is only consumed after the native folder picker returns a path.
+/// Dropping it releases the selection on cancellation, validation failure or error.
+pub struct SelectionPermit {
+    state: NativeScanState,
+    started: bool,
+}
+
+impl SelectionPermit {
+    pub fn start(mut self, selected_root: PathBuf) -> Result<ScanStart, String> {
+        validate_selection(&selected_root)?;
+        let root = selected_root
+            .to_str()
+            .ok_or("Chemin non pris en charge.")?
+            .to_owned();
+        let mut inner = self.state.lock()?;
+        if !inner.selecting || inner.active.is_some() {
+            return Err("La sélection n'est plus disponible.".into());
+        }
+        let id = inner
+            .last_id
+            .checked_add(1)
+            .and_then(js_number)
+            .ok_or("Nombre maximal de scans atteint.")?;
+        let cancel = CancellationToken::default();
+        let worker = start_scan(selected_root, ScanLimits::default(), cancel.clone())
+            .map_err(|_| "Impossible de démarrer le scan.")?;
+        inner.last_id = id;
+        inner.latest = None; // Never keep previous result paths alongside a new scan.
+        inner.active = Some(ActiveScan {
+            id,
+            root: root.clone(),
+            cancel,
+            worker,
+        });
+        inner.selecting = false;
+        self.started = true;
+        Ok(ScanStart { scan_id: id, root })
+    }
+}
+
+impl Drop for SelectionPermit {
+    fn drop(&mut self) {
+        if !self.started {
+            if let Ok(mut inner) = self.state.lock() {
+                inner.selecting = false;
+            }
+        }
+    }
+}
+
+fn validate_selection(path: &Path) -> Result<(), String> {
+    if !path.is_absolute()
+        || !path
+            .components()
+            .any(|component| matches!(component, Component::Normal(_)))
+        || path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+        || path.to_str().is_none()
+    {
+        return Err("Choisissez un dossier local, pas une racine de disque.".into());
+    }
+    volume::validate_local_folder(path)?;
+    // The scanner independently revalidates the selected root (no-follow handles).
+    validate_selected_directory(path).map_err(|kind| format!("Dossier refusé : {kind:?}."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diskforge_domain::Entry;
+    use diskforge_scanner::{ScanIssue, ScanIssueKind};
+    use std::{
+        fs,
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    };
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let uid = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root =
+                std::env::temp_dir().join(format!("diskforge-native-{uid}-{}", std::process::id()));
+            fs::create_dir(&root).unwrap();
+            fs::write(root.join("a.txt"), b"abc").unwrap();
+            // The test alone canonicalizes its own synthetic directory.
+            Self(root.canonicalize().unwrap())
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    fn wait_finished(state: &NativeScanState, id: u64) -> ScanSnapshot {
+        let start = Instant::now();
+        loop {
+            let snapshot = state.snapshot(id).unwrap();
+            if snapshot.status != "running" {
+                return snapshot;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn exclusive_selection_releases_on_cancel_and_refuses_unknown_ids() {
+        let state = NativeScanState::default();
+        let permit = state.begin_selection().unwrap();
+        assert!(state.begin_selection().is_err());
+        assert!(state.snapshot(999).is_err());
+        assert!(state.cancel(999).is_err());
+        drop(permit); // Picker cancellation
+        assert!(state.begin_selection().is_ok());
+    }
+
+    #[test]
+    fn rejected_selection_releases_slot() {
+        let state = NativeScanState::default();
+        assert!(state
+            .begin_selection()
+            .unwrap()
+            .start(PathBuf::from("relative"))
+            .is_err());
+        assert!(state.begin_selection().is_ok());
+        #[cfg(windows)]
+        {
+            assert!(validate_selection(Path::new(r"C:\")).is_err());
+            assert!(validate_selection(Path::new(r"\\server\share\folder")).is_err());
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(validate_selection(Path::new("/")).is_err());
+            assert!(validate_selection(Path::new("/etc")).is_err());
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn synthetic_scan_uses_real_engine_and_discards_old_result() {
+        let fixture = Fixture::new();
+        let state = NativeScanState::default();
+        let first = state
+            .begin_selection()
+            .unwrap()
+            .start(fixture.0.clone())
+            .unwrap();
+        let result = wait_finished(&state, first.scan_id);
+        assert_eq!(result.status, "completed");
+        assert!(result.complete);
+        assert_eq!(result.logical_bytes, Some(3));
+        assert_eq!(result.entry_count, 1);
+        assert_eq!(result.file_count, 1);
+        assert_eq!(result.entries[0].kind, "file");
+        assert_eq!(fs::read(fixture.0.join("a.txt")).unwrap(), b"abc");
+        state.cancel(first.scan_id).unwrap(); // idempotent on completed scan
+        let next = state
+            .begin_selection()
+            .unwrap()
+            .start(fixture.0.clone())
+            .unwrap();
+        assert_ne!(first.scan_id, next.scan_id);
+        assert!(state.snapshot(first.scan_id).is_err());
+        let _ = wait_finished(&state, next.scan_id);
+    }
+
+    #[test]
+    fn pending_empty_and_snapshot_samples_bounded_and_safe() {
+        let running = ScanSnapshot::running(1, "demo".into());
+        assert_eq!(running.logical_bytes, None);
+        assert_eq!(running.entry_count, 0);
+        let entries = (0..110)
+            .map(|i| Entry {
+                path: format!("demo/{i}"),
+                kind: EntryKind::File,
+                mtime: None,
+                size: Some(if i == 0 { JS_MAX + 1 } else { 1 }),
+            })
+            .collect();
+        let issues = (0..115)
+            .map(|i| ScanIssue {
+                path: format!("demo/denied-{i}").into(),
+                kind: ScanIssueKind::PermissionDenied,
+            })
+            .collect();
+        let report = ScanReport {
+            root: "demo".into(),
+            status: ScanStatus::Completed,
+            complete: false,
+            entries,
+            issues,
+            allocations: Vec::new(),
+        };
+        let snapshot = ScanSnapshot::from_report(1, "demo".into(), report);
+        assert_eq!(snapshot.entry_count, 110);
+        assert_eq!(snapshot.file_count, 110);
+        assert_eq!(snapshot.entries.len(), 100);
+        assert_eq!(snapshot.issues.len(), 100);
+        assert_eq!(snapshot.issue_count, 117);
+        assert!(!snapshot.complete);
+        assert_eq!(snapshot.logical_bytes, None);
+        assert_eq!(snapshot.entries[0].size, None);
+        assert_eq!(js_number(JS_MAX), Some(JS_MAX));
+    }
+
+    #[test]
+    fn poisoned_mutex_fails_closed() {
+        let state = NativeScanState::default();
+        let other = state.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = other.0.lock().unwrap();
+            panic!("intentional test poison");
+        })
+        .join();
+        assert!(state.begin_selection().is_err());
+        assert!(state.snapshot(1).is_err());
+        assert!(state.cancel(1).is_err());
+    }
+}
