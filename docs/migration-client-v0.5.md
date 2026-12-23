@@ -62,3 +62,58 @@ produit de commande ou d'écriture. Tests du parcours réel Windows, du detector
 
 Résultat observé en préparation : Linux x86_64, rustc 1.100.1, 6/6 tests
 isolés réussis et rustfmt --check OK (270 combinaisons contrôlées).
+
+## Wiring concret après fusion de #30
+
+Dans la crate native, exposer `pub mod migration_policy;` une seule fois.
+Une fonction d'intégration prend une **référence issue du rapport natif**
+(et jamais une structure transmise par React), puis adapte le type client :
+
+```rust
+use crate::games::{GameClient, GameEntry};
+use crate::migration_policy::*;
+
+fn policy_from_detected_game(game: &GameEntry) -> MigrationPlan {
+    let client = match &game.client {
+        GameClient::Steam => MigrationClient::Steam,
+        GameClient::EpicGames => MigrationClient::EpicGames,
+        GameClient::BattleNet => MigrationClient::BattleNet,
+        GameClient::Xbox => MigrationClient::Xbox,
+        GameClient::Riot => MigrationClient::Riot,
+        GameClient::Unknown => MigrationClient::Unknown,
+    };
+    // #30 Steam installed=true implique une corroboration de présence
+    // dans son périmètre, pas une preuve d'accès ni de protection.
+    let installation = if game.installed && client == MigrationClient::Steam {
+        InstallationEvidence::VerifiedClientManifest
+    } else {
+        InstallationEvidence::Unknown
+    };
+    propose_client_migration(MigrationEvidence {
+        client,
+        installation,
+        source: SourceAssessment::Unknown,
+        protection: ProtectionAssessment::Unknown,
+    })
+}
+```
+
+Les valeurs `Unknown` sont obligatoires pour les constats que #30 ne fournit
+pas. Ne les remplacer par des valeurs positives qu'à partir d'une validation
+native indépendante et documentée, pas de l'état d'un filtre ou d'un bouton.
+L'identité du jeu doit également provenir de la liste détectée par le backend.
+Pour l'IPC, préférer joindre la projection du plan à la réponse de détection
+existante, ou rechercher un identifiant dans un rapport détenu côté natif ;
+ne jamais accepter un chemin, un manifeste, un client ou un état de sécurité
+choisi par le renderer pour produire le plan. La projection sérialisable ne
+contient que `decision` (via `code()`), `explanation`, `support_url`
+optionnel, `steps` (liste de chaînes statiques, vide en cas de refus).
+React rend « Refusé » et l'explication en cas de garde inconnue ; un lien
+documentaire fixe reste possible, mais aucun bouton « Confirmer le déplacement ».
+Un éventuel guide Steam est un panneau de consultation : aucune commande IPC
+pour déplacer un jeu ; l'utilisateur ouvre Steam lui-même et gère le résultat.
+Les plans de test artificiels ne sont pas mélangés aux résultats de la détection.
+Après câblage, exécuter `cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml migration_policy`,
+les tests frontend natif/démo existants et la CI ARM64. Examiner notamment le
+cas Steam détecté sans preuve d'absence de DRM : la sortie doit être un refus,
+sans liste d'étapes opérationnelles.
