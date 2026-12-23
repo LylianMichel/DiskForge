@@ -10,7 +10,7 @@
     "tauri": "tauri",
     "check:rust": "cargo fmt --manifest-path exercises/size-demo/Cargo.toml -- --check && cargo fmt --manifest-path crates/diskforge-domain/Cargo.toml -- --check && cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check && cargo test --locked --manifest-path exercises/size-demo/Cargo.toml && cargo test --locked --manifest-path crates/diskforge-domain/Cargo.toml",
     "check": "npm run build && npm run check:rust",
-    "test:frontend": "node --test tests/frontend/stitch.test.mjs"
+    "test:frontend": "node --test --test-concurrency=1 tests/frontend/stitch.test.mjs tests/frontend/directory-comparison.test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",

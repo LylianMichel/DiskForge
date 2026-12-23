@@ -1,4 +1,6 @@
 //! Copie native par blocs. Le partiel n'est jamais publié par ce module.
+pub mod directory_compare;
+pub mod directory_verify;
 mod journal;
 mod session;
 pub use journal::TransferRecord;

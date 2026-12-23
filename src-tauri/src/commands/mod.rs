@@ -1,4 +1,5 @@
 //! Native IPC: no renderer-supplied path, no filesystem plugin permissions.
+pub mod directory_compare;
 use diskforge_native::{
     FileFilters, FilePage, NativeScanState, NativeVolume, ScanSnapshot, ScanStart,
 };

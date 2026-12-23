@@ -1,6 +1,8 @@
 import {useEffect,useRef,useState} from "react";
 import {ArrowRight,ShieldCheck,FolderSync,Loader2,RefreshCw} from "lucide-react";
 import {bytes,errorText,type NativeApi,type TransferRecord} from "./nativeApi";
+import {NativeDirectoryComparison} from "./NativeDirectoryComparison";
+import {directoryComparisonApiFor} from "./directoryComparisonApi";
 const surface="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 const button="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-lg disabled:opacity-40";
@@ -18,23 +20,24 @@ function TransferDetails({job}:{job:TransferRecord}) {
   </article>;
 }
 export function NativeTransfer({api}:{api:NativeApi|null}) {
-  const [job,setJob]=useState<TransferRecord|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[retry,setRetry]=useState(0);
+  const [job,setJob]=useState<TransferRecord|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[retry,setRetry]=useState(0),[directoryBusy,setDirectoryBusy]=useState(false);
   const alive=useRef(false), lock=useRef(false); const active=job?.status==="copying";
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   useEffect(()=>{if(!api?.transferStatus)return;let stopped=false;let timer:number|undefined;
     const poll=async()=>{try{const current=await api.transferStatus();if(stopped)return;setJob(current);if(current?.status==="copying")timer=window.setTimeout(poll,400);}catch(e){if(!stopped)setError(errorText(e));}};
     void poll();return()=>{stopped=true;window.clearTimeout(timer);};},[api,retry]);
-  const choose=async()=>{if(!api?.chooseTransfer||lock.current||active)return;lock.current=true;setBusy(true);setError("");
+  const choose=async()=>{if(!api?.chooseTransfer||lock.current||active||directoryBusy)return;lock.current=true;setBusy(true);setError("");
     try{const current=await api.chooseTransfer();if(alive.current&&current){setJob(current);setRetry(v=>v+1);}}
     catch(e){if(alive.current)setError(errorText(e));}finally{lock.current=false;if(alive.current)setBusy(false);}};
   const cancel=async()=>{if(!api?.cancelTransfer||!job||!active)return;try{await api.cancelTransfer(job.id);setRetry(v=>v+1);}catch(e){setError(errorText(e));}};
   return <section aria-label="Transfert natif" className="flex flex-col gap-gutter-lg">
     <article className={surface+" p-gutter-lg flex flex-col gap-gutter-md"}><div className="flex items-start gap-gutter-md"><ShieldCheck className="w-8 h-8 text-accent shrink-0"/><div><h2 className="font-headline text-headline-md">Copie sécurisée V0.4</h2><p className={muted+" text-body-md"}>Un fichier ordinaire à la fois, entre dossiers NTFS locaux sur Windows. Sélection puis confirmation dans les fenêtres natives. L’original est toujours conservé ; aucune substitution d’un fichier existant. Les ACL, flux secondaires et métadonnées étendues ne sont pas copiés.</p></div></div>
-    <div className="flex flex-wrap gap-gutter-sm"><button type="button" className={button} disabled={!api?.chooseTransfer||busy||active} onClick={()=>void choose()}><FolderSync className="w-4 h-4"/>Choisir un fichier et sa destination</button>{active&&<button type="button" className={secondary} onClick={()=>void cancel()}>Annuler la copie</button>}<button type="button" className={secondary} onClick={()=>{setError("");setRetry(v=>v+1);}}>Actualiser le transfert</button><a href="#/historique" className={secondary}>Journal des transferts</a></div>
+    <div className="flex flex-wrap gap-gutter-sm"><button type="button" className={button} disabled={!api?.chooseTransfer||busy||active||directoryBusy} onClick={()=>void choose()}><FolderSync className="w-4 h-4"/>Choisir un fichier et sa destination</button>{active&&<button type="button" className={secondary} onClick={()=>void cancel()}>Annuler la copie</button>}<button type="button" className={secondary} onClick={()=>{setError("");setRetry(v=>v+1);}}>Actualiser le transfert</button><a href="#/historique" className={secondary}>Journal des transferts</a></div>
     {busy&&<p role="status" className="flex gap-gutter-sm"><Loader2 className="w-4 h-4 animate-spin"/>Sélection ou confirmation native…</p>}
     {active&&<p role="status" className={muted}>Lecture, écriture et vérification. La progression à 100 % ne signifie pas encore que la publication est terminée.</p>}
     {error&&<p role="alert" className="text-light-error dark:text-dark-error">{error}</p>}</article>
     {job&&<TransferDetails job={job}/>}
+    <NativeDirectoryComparison api={directoryComparisonApiFor(api)} disabled={busy||active} onBusyChange={setDirectoryBusy}/>
   </section>;
 }
 export function NativeTransferHistory({api}:{api:NativeApi|null}) {
