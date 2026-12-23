@@ -29,12 +29,20 @@ pub struct DuplicateSummary {
     pub issue_count: usize,
     pub issues: Vec<String>,
 }
+/// In-memory review only; never authorizes or schedules filesystem operations.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GroupDecision {
+    pub group_index: usize,
+    /// None means explicitly retain all paths; Some selects a preferred copy.
+    pub keep_index: Option<usize>,
+}
 #[derive(Clone, Debug, Serialize)]
 pub struct GroupItem {
     pub group_index: usize,
     pub size: Option<u64>,
     pub sha256: String,
     pub path_count: usize,
+    pub decision: Option<GroupDecision>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct DuplicatePage {
@@ -140,6 +148,7 @@ impl NativeScanState {
             .map_err(|_| "Impossible de démarrer la vérification.")?;
         inner.last_duplicate_id = job_id;
         inner.duplicate_result = None;
+        inner.duplicate_decisions.clear();
         inner.duplicate_active = Some(ActiveDuplicates {
             id: job_id,
             scan_id,
@@ -209,9 +218,47 @@ impl NativeScanState {
                     size: js_number(group.size),
                     sha256: group.sha256.clone(),
                     path_count: group.paths.len(),
+                    decision: inner.duplicate_decisions.get(&index).cloned(),
                 })
                 .collect(),
         })
+    }
+
+    /// Confirm only a decision in the current complete report. No path supplied
+    /// by the renderer and no modification of the filesystem, now or later.
+    pub fn review_duplicate_group(
+        &self,
+        job_id: u64,
+        group_index: usize,
+        keep_index: Option<usize>,
+        confirmed: bool,
+    ) -> Result<GroupDecision, String> {
+        if !confirmed {
+            return Err("Confirmez explicitement la décision de ce groupe.".into());
+        }
+        let mut inner = self.lock()?;
+        inner.refresh();
+        let (_, _, report) = inner
+            .duplicate_result
+            .as_ref()
+            .filter(|(id, _, _)| *id == job_id)
+            .ok_or("Vérification obsolète.")?;
+        let report = report.as_ref().map_err(|_| "Vérification interrompue.")?;
+        if !report.complete {
+            return Err("Une vérification complète est requise pour valider un groupe.".into());
+        }
+        let group = report.groups.get(group_index).ok_or("Groupe inconnu.")?;
+        if group.paths.len() < 2 || keep_index.is_some_and(|index| index >= group.paths.len()) {
+            return Err("Copie à conserver invalide.".into());
+        }
+        let decision = GroupDecision {
+            group_index,
+            keep_index,
+        };
+        inner
+            .duplicate_decisions
+            .insert(group_index, decision.clone());
+        Ok(decision)
     }
 
     pub fn duplicate_paths(

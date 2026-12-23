@@ -1,7 +1,7 @@
 //! Native scan sessions. The renderer never supplies a filesystem path.
 mod cache;
 mod duplicates;
-pub use duplicates::{DuplicatePage, DuplicatePaths, DuplicateSummary};
+pub use duplicates::{DuplicatePage, DuplicatePaths, DuplicateSummary, GroupDecision};
 mod visualization;
 mod volume;
 use diskforge_domain::{EntryKind, ScanStatus};
@@ -185,6 +185,7 @@ struct Inner {
     last_duplicate_id: u64,
     duplicate_active: Option<duplicates::ActiveDuplicates>,
     duplicate_result: Option<(u64, u64, Result<diskforge_scanner::DuplicateReport, ()>)>,
+    duplicate_decisions: std::collections::BTreeMap<usize, GroupDecision>,
 }
 
 impl Inner {
@@ -363,6 +364,7 @@ impl NativeScanState {
         inner.latest_dirs = data.directories;
         inner.latest = Some(snapshot.clone());
         inner.duplicate_result = None;
+        inner.duplicate_decisions.clear();
         Ok(Some(snapshot))
     }
 
@@ -420,6 +422,7 @@ impl SelectionPermit {
         inner.last_id = id;
         inner.latest = None; // Never keep previous result paths alongside a new scan.
         inner.duplicate_result = None;
+        inner.duplicate_decisions.clear();
         inner.latest_files.clear();
         inner.latest_dirs.clear();
         inner.active = Some(ActiveScan {
@@ -543,6 +546,30 @@ mod tests {
         assert!(paths.paths.iter().all(|p| !p.ends_with("different.txt")));
         assert!(state.duplicate_paths(job.job_id, 99, 0).is_err());
         assert!(state.duplicate_groups(job.job_id, usize::MAX).is_err());
+        assert_eq!(page.groups[0].decision, None);
+        assert!(state
+            .review_duplicate_group(job.job_id, 0, Some(0), false)
+            .is_err());
+        assert!(state
+            .review_duplicate_group(job.job_id, 0, Some(2), true)
+            .is_err());
+        assert!(state
+            .review_duplicate_group(job.job_id, 99, None, true)
+            .is_err());
+        let chosen = state
+            .review_duplicate_group(job.job_id, 0, Some(0), true)
+            .unwrap();
+        assert_eq!(chosen.keep_index, Some(0));
+        assert_eq!(
+            state.duplicate_groups(job.job_id, 0).unwrap().groups[0].decision,
+            Some(chosen)
+        );
+        let all = state
+            .review_duplicate_group(job.job_id, 0, None, true)
+            .unwrap();
+        assert_eq!(all.keep_index, None);
+        assert_eq!(fs::read(fixture.0.join("copy.txt")).unwrap(), b"abc");
+
         let next = state
             .begin_selection()
             .unwrap()
@@ -550,7 +577,42 @@ mod tests {
             .unwrap();
         wait_finished(&state, next.scan_id);
         assert!(state.duplicate_summary(job.job_id).is_err());
+        assert!(state
+            .review_duplicate_group(job.job_id, 0, None, true)
+            .is_err());
         assert!(state.start_duplicates(start.scan_id).is_err());
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn duplicate_review_rejects_partial_results() {
+        let fixture = Fixture::new();
+        fs::write(fixture.0.join("copy.txt"), b"abc").unwrap();
+        fs::write(fixture.0.join("third.txt"), b"abc").unwrap();
+        let state = NativeScanState::default();
+        let scan = state
+            .begin_selection()
+            .unwrap()
+            .start(fixture.0.clone())
+            .unwrap();
+        assert!(wait_finished(&state, scan.scan_id).complete);
+        fs::write(fixture.0.join("third.txt"), b"modified").unwrap();
+        let job = state.start_duplicates(scan.scan_id).unwrap();
+        let start = Instant::now();
+        let summary = loop {
+            let result = state.duplicate_summary(job.job_id).unwrap();
+            if result.status != "running" {
+                break result;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(!summary.complete);
+        assert_eq!(summary.group_count, 1);
+        assert!(state
+            .review_duplicate_group(job.job_id, 0, Some(0), true)
+            .is_err());
+        assert_eq!(fs::read(fixture.0.join("third.txt")).unwrap(), b"modified");
     }
 
     #[test]

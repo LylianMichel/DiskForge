@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { CheckCircle2, ChevronDown, ChevronRight, Fingerprint, Loader2 } from "lucide-react";
-import { bytes, errorText, type DuplicateGroup, type DuplicatePage, type DuplicatePaths } from "./nativeApi";
+import { bytes, errorText, type DuplicateGroup, type DuplicatePage, type DuplicatePaths, type GroupDecision } from "./nativeApi";
 import type { NativeState } from "./useNative";
 const surface="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
@@ -9,19 +9,25 @@ const secondary="px-gutter-md py-gutter-xs rounded bg-light-surface-container-hi
 function Pagination({page,total,size,onChange}:{page:number;total:number;size:number;onChange:(next:number)=>void}){
   return <div className="flex items-center justify-between gap-gutter-md flex-wrap" aria-label="Pagination"><button type="button" className={secondary} disabled={page===0} onClick={()=>onChange(page-1)}>Précédent</button><span className={muted+" text-label-sm"}>Page {page+1} / {Math.max(1,Math.ceil(total/size))}</span><button type="button" className={secondary} disabled={(page+1)*size>=total} onClick={()=>onChange(page+1)}>Suivant</button></div>;
 }
-function GroupCard({group,jobId,state}:{group:DuplicateGroup;jobId:number;state:NativeState}) {
+function GroupCard({group,jobId,state,reviewable}:{group:DuplicateGroup;jobId:number;state:NativeState;reviewable:boolean}) {
   const [expanded,setExpanded]=useState(false);const [page,setPage]=useState(0);const [paths,setPaths]=useState<DuplicatePaths|null>(null);const [error,setError]=useState("");
+  const [decision,setDecision]=useState<GroupDecision|null>(group.decision??null);
+  const [choice,setChoice]=useState<number|"all"|null>(null);const [confirmed,setConfirmed]=useState(false);const [busy,setBusy]=useState(false);const [reviewError,setReviewError]=useState("");
+  const choose=(value:number|"all")=>{setChoice(value);setConfirmed(false);setReviewError("");};
+  const review=async()=>{if(!reviewable||choice===null||!confirmed||busy)return;setBusy(true);setReviewError("");try{const next=await state.reviewGroup(jobId,group.group_index,choice==="all"?null:choice,true);if(next.group_index!==group.group_index)throw Error("Décision obsolète.");setDecision(next);setChoice(null);setConfirmed(false);}catch(e){setReviewError(errorText(e));}finally{setBusy(false);}};
   const load=state.duplicatePaths;
   useEffect(()=>{if(!expanded)return;let cancelled=false;setPaths(null);setError("");load(jobId,group.group_index,page).then(result=>{if(!cancelled){if(result.job_id!==jobId||result.group_index!==group.group_index||result.page!==page)throw Error("Résultat obsolète.");setPaths(result);}}).catch(e=>{if(!cancelled)setError(errorText(e));});return()=>{cancelled=true;};},[expanded,jobId,group.group_index,page,load]);
   return <article className={surface+" overflow-hidden"}>
     <header className="px-gutter-lg py-gutter-md bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-gutter-md">
       <button type="button" aria-expanded={expanded} className="inline-flex items-center gap-gutter-sm font-title text-title-md" onClick={()=>setExpanded(v=>!v)}>{expanded?<ChevronDown className="w-4 h-4"/>:<ChevronRight className="w-4 h-4"/>}Groupe {group.group_index+1} • {group.path_count} fichiers</button><span className="font-mono text-mono-md text-accent">{bytes(group.size)} par fichier</span>
       <p className={muted+" font-mono text-mono-sm break-all w-full"}>SHA-256 : {group.sha256}</p>
+      {decision&&<span className="text-light-success dark:text-dark-success text-label-sm">Groupe validé : {decision.keep_index===null?"tout conserver":`copie ${decision.keep_index+1} préférée`}</span>}
     </header>
     {expanded&&<div className="p-gutter-md flex flex-col gap-gutter-md">
       {error&&<p role="alert" className="text-light-error dark:text-dark-error">{error}</p>}
       {!error&&!paths&&<p role="status" className={muted}>Lecture des chemins…</p>}
-      {paths&&<><ul className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">{paths.paths.map(path=><li key={path} className="py-gutter-md font-mono text-mono-sm break-all">{path}</li>)}</ul><Pagination page={page} total={paths.total} size={paths.page_size} onChange={setPage}/></>}
+      {paths&&<><ul className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">{paths.paths.map((path,i)=>{const index=page*paths.page_size+i;return <li key={path} className="py-gutter-md font-mono text-mono-sm break-all">{reviewable?<label className="flex gap-gutter-sm items-start cursor-pointer"><input type="radio" name={`keep-${jobId}-${group.group_index}`} checked={choice===index} disabled={busy} onChange={()=>choose(index)} className="text-accent mt-1 shrink-0"/><span>{path}{decision?.keep_index===index&&<span className="block text-light-success dark:text-dark-success">Copie préférée validée</span>}</span></label>:path}</li>;})}</ul><Pagination page={page} total={paths.total} size={paths.page_size} onChange={setPage}/></>}
+      {reviewable&&<fieldset className="border-t border-light-outline-variant dark:border-dark-outline-variant pt-gutter-md flex flex-col gap-gutter-sm"><legend className="font-title text-title-md">Décision du groupe</legend><label className="flex items-center gap-gutter-sm"><input type="radio" name={`keep-${jobId}-${group.group_index}`} checked={choice==="all"} disabled={busy} onChange={()=>choose("all")}/>Tout conserver</label><p className={muted+" text-body-sm"}>{choice===null?"Choisissez une copie préférée ou conservez tout.":choice==="all"?"Tous les chemins seront conservés.":`Copie ${choice+1} préférée ; les autres restent présentes.`}</p><label className="flex items-center gap-gutter-sm"><input type="checkbox" checked={confirmed} disabled={choice===null||busy} onChange={e=>setConfirmed(e.target.checked)}/>Je confirme cette décision, sans supprimer aucun fichier.</label><button type="button" className={button+" self-start"} disabled={choice===null||!confirmed||busy} onClick={()=>void review()}>Valider le groupe</button>{reviewError&&<p role="alert" className="text-light-error dark:text-dark-error">{reviewError}</p>}</fieldset>}
     </div>}
   </article>;
 }
@@ -43,7 +49,7 @@ export function NativeDuplicates({state}:{state:NativeState}){
       {result.group_count===0&&<div className={surface+" p-gutter-xl flex flex-col items-center gap-gutter-md text-center"}><CheckCircle2 className="w-10 h-10 text-accent"/><h3 className="font-headline text-headline-md">{result.complete?"Aucun doublon détecté":"Aucun groupe confirmé dans les résultats partiels"}</h3><p className={muted}>Uniquement les fichiers du dossier analysé.</p></div>}
       {error&&<p role="alert" className="text-light-error dark:text-dark-error">{error}</p>}
       {result.group_count>0&&!groups&&!error&&<p role="status">Chargement des groupes…</p>}
-      {groups&&groups.groups.map(group=><GroupCard key={`${jobId}-${group.group_index}`} group={group} jobId={jobId!} state={state}/>)}
+      {groups&&groups.groups.map(group=><GroupCard key={`${jobId}-${group.group_index}`} group={group} jobId={jobId!} state={state} reviewable={result.complete}/>)}
       {groups&&groups.total>0&&<Pagination page={page} total={groups.total} size={groups.page_size} onChange={setPage}/>}
       <p className={muted+" text-body-sm"}>Égalité de taille et d’empreinte au moment de la lecture : l’espace récupérable n’est pas estimé.</p>
     </>}
