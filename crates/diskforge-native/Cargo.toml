@@ -11,6 +11,7 @@ sha2 = "0.11.3"
 diskforge-domain = { path = "../diskforge-domain" }
 diskforge-scanner = { path = "../diskforge-scanner" }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
