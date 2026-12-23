@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+cap-std = "4.0.3"
 diskforge-domain = { path = "../diskforge-domain" }
 diskforge-scanner = { path = "../diskforge-scanner" }
 serde = { version = "1", features = ["derive"] }
