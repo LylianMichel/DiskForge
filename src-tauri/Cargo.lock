@@ -619,6 +619,7 @@ dependencies = [
  "diskforge-scanner",
  "rusqlite",
  "serde",
+ "sha2",
  "sysinfo",
  "windows-sys 0.61.2",
 ]

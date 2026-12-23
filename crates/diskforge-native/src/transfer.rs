@@ -1,6 +1,7 @@
 //! Copie native par blocs. Le partiel n'est jamais publié par ce module.
 use cap_std::fs::{Dir, File, OpenOptions};
 use diskforge_scanner::CancellationToken;
+use sha2::{Digest, Sha256};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 pub const BLOCK_BYTES: usize = 64 * 1024;
@@ -211,6 +212,105 @@ fn copy_stream(
         ));
     }
     destination.flush()
+}
+
+/// Résultat de vérification du contenu sur les deux handles ouverts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerificationReport {
+    pub bytes: u64,
+    pub sha256: [u8; 32],
+}
+
+/// Le fichier partiel est conservé en cas de refus. Aucun changement de nom.
+/// La preuve ne vaut que pour les handles ouverts et l'instant de la relecture.
+/// Elle ne donne pas le droit de publier, supprimer ou écraser un fichier.
+pub fn verify_partial(
+    source: &mut File,
+    partial: &mut PartialCopy,
+    cancel: &CancellationToken,
+) -> io::Result<VerificationReport> {
+    cancelled(cancel)?;
+    let expected = partial.bytes;
+    let source_before = source.metadata()?;
+    let partial_before = partial.file.metadata()?;
+    if !source_before.is_file()
+        || !partial_before.is_file()
+        || source_before.len() != expected
+        || partial_before.len() != expected
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Taille ou type de fichier incohérent",
+        ));
+    }
+    let source_modified = source_before.modified()?;
+    let partial_modified = partial_before.modified()?;
+    source.seek(SeekFrom::Start(0))?;
+    partial.file.seek(SeekFrom::Start(0))?;
+    let source_hash = hash_exact(source, expected, cancel)?;
+    let partial_hash = hash_exact(&mut partial.file, expected, cancel)?;
+    cancelled(cancel)?;
+    let source_after = source.metadata()?;
+    let partial_after = partial.file.metadata()?;
+    if !source_after.is_file()
+        || !partial_after.is_file()
+        || source_after.len() != expected
+        || partial_after.len() != expected
+        || source_after.modified()? != source_modified
+        || partial_after.modified()? != partial_modified
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Fichier modifié pendant la vérification",
+        ));
+    }
+    if source_hash != partial_hash {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Empreintes SHA-256 différentes",
+        ));
+    }
+    source.seek(SeekFrom::Start(0))?;
+    partial.file.seek(SeekFrom::Start(0))?;
+    cancelled(cancel)?;
+    Ok(VerificationReport {
+        bytes: expected,
+        sha256: source_hash,
+    })
+}
+
+/// Ne lit jamais plus que la taille attendue et un octet de contrôle.
+/// Réutilise les frontières d'annulation et le traitement des interruptions.
+fn hash_exact(
+    source: &mut impl Read,
+    expected: u64,
+    cancel: &CancellationToken,
+) -> io::Result<[u8; 32]> {
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0; BLOCK_BYTES];
+    let mut remaining = expected;
+    while remaining > 0 {
+        let count = remaining.min(BLOCK_BYTES as u64) as usize;
+        let read = read_block(source, &mut buffer[..count], cancel)?;
+        if read == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Fichier raccourci pendant la vérification",
+            ));
+        }
+        digest.update(&buffer[..read]);
+        remaining -= read as u64;
+    }
+    if read_block(source, &mut buffer[..1], cancel)? != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Fichier agrandi pendant la vérification",
+        ));
+    }
+    cancelled(cancel)?;
+    let mut result = [0; 32];
+    result.copy_from_slice(&digest.finalize());
+    Ok(result)
 }
 
 #[cfg(test)]

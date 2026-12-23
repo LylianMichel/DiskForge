@@ -231,3 +231,97 @@ fn stream_refuses_short_and_grown_source_without_writing_extra_bytes() {
         assert_eq!(writer, b"abc");
     }
 }
+
+#[test]
+fn verification_reads_both_handles_and_matches_known_sha256() {
+    let mut f = Fixture::new(b"abc");
+    let cancel = CancellationToken::default();
+    let mut partial =
+        copy_to_partial(&mut f.source, &f.dest, 8, 3, SPACE, &cancel, |_| {}).unwrap();
+    let report = verify_partial(&mut f.source, &mut partial, &cancel).unwrap();
+    assert_eq!(report.bytes, 3);
+    // SHA-256("abc"), standard test vector, not computed by implementation under test.
+    let actual = report
+        .sha256
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    assert_eq!(
+        actual,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(f.source_bytes(), b"abc");
+    assert_eq!(f.dest.read(&partial.name).unwrap(), b"abc");
+}
+
+#[test]
+fn verification_refuses_same_size_different_bytes_and_keeps_source() {
+    let data = vec![3; BLOCK_BYTES * 2 + 19];
+    let mut f = Fixture::new(&data);
+    let token = CancellationToken::default();
+    let mut partial = copy_to_partial(
+        &mut f.source,
+        &f.dest,
+        9,
+        data.len() as u64,
+        SPACE,
+        &token,
+        |_| {},
+    )
+    .unwrap();
+    partial
+        .file
+        .seek(SeekFrom::Start(BLOCK_BYTES as u64 + 1))
+        .unwrap();
+    partial.file.write_all(&[7]).unwrap();
+    partial.file.sync_all().unwrap();
+    let error = verify_partial(&mut f.source, &mut partial, &token).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(f.source_bytes(), data);
+    assert_eq!(f.dest_names(), vec![partial.name]);
+}
+
+#[test]
+fn verification_refuses_wrong_size_and_cancelled_job() {
+    let mut f = Fixture::new(b"abcd");
+    let token = CancellationToken::default();
+    let mut partial =
+        copy_to_partial(&mut f.source, &f.dest, 10, 4, SPACE, &token, |_| {}).unwrap();
+    partial.file.set_len(3).unwrap();
+    assert_eq!(
+        verify_partial(&mut f.source, &mut partial, &token)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    token.cancel();
+    assert_eq!(
+        verify_partial(&mut f.source, &mut partial, &token)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Interrupted
+    );
+    assert_eq!(f.dest.read(&partial.name).unwrap(), b"abc");
+    assert_eq!(f.source_bytes(), b"abcd");
+}
+
+#[test]
+fn verification_accepts_empty_file_and_rewinds_handles() {
+    let mut f = Fixture::new(b"");
+    let token = CancellationToken::default();
+    let mut partial =
+        copy_to_partial(&mut f.source, &f.dest, 11, 0, SPACE, &token, |_| {}).unwrap();
+    let report = verify_partial(&mut f.source, &mut partial, &token).unwrap();
+    assert_eq!(report.bytes, 0);
+    let actual = report
+        .sha256
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    assert_eq!(
+        actual,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(f.source.stream_position().unwrap(), 0);
+    assert_eq!(partial.file.stream_position().unwrap(), 0);
+}
