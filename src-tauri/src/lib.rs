@@ -28,6 +28,7 @@ pub fn run() {
             commands::transfer_status,
             commands::cancel_transfer,
             commands::transfer_history,
+            commands::choose_game_library,
         ])
         .run(tauri::generate_context!())
         .expect("Impossible de lancer DiskForge");

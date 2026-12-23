@@ -82,17 +82,27 @@ impl MigrationDecision {
 
     pub fn explanation(self) -> &'static str {
         match self {
-            Self::OfficialClientGuide => "Procédure assistée uniquement dans le client officiel. DiskForge ne déplace aucun fichier.",
-            Self::UnsupportedClient => "Aucune migration native validée pour ce client. Consulter son assistance officielle.",
+            Self::OfficialClientGuide => {
+                "Procédure assistée uniquement dans le client officiel. DiskForge ne déplace aucun fichier."
+            }
+            Self::UnsupportedClient => {
+                "Aucune migration native validée pour ce client. Consulter son assistance officielle."
+            }
             Self::UnknownClient => "Origine du jeu inconnue : déplacement refusé.",
-            Self::InstallationUnverified => "Installation non corroborée par le client : déplacement refusé.",
+            Self::InstallationUnverified => {
+                "Installation non corroborée par le client : déplacement refusé."
+            }
             Self::InstallationAbsent => "Installation absente : déplacement refusé.",
             Self::PermissionDenied => "Accès insuffisant : aucun contournement de permissions.",
             Self::ProtectedSystem => "Emplacement système ou protégé : déplacement refusé.",
             Self::LinkOrRemote => "Lien, jonction ou emplacement réseau : déplacement refusé.",
             Self::SourceUnverified => "Le dossier local n'a pas été vérifié : déplacement refusé.",
-            Self::ProtectionRestricted => "DRM, anti-triche ou restriction détectée : déplacement refusé.",
-            Self::ProtectionUnverified => "Protection DRM/anti-triche inconnue : déplacement refusé.",
+            Self::ProtectionRestricted => {
+                "DRM, anti-triche ou restriction détectée : déplacement refusé."
+            }
+            Self::ProtectionUnverified => {
+                "Protection DRM/anti-triche inconnue : déplacement refusé."
+            }
         }
     }
 }

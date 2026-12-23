@@ -33,18 +33,31 @@ Sources officielles consultées le 23/12/2026 :
 - [Steam : déplacer une installation de jeu via Stockage](https://help.steampowered.com/en/faqs/view/4BD4-4528-6B2E-8327)
 - [Epic : déplacer une installation selon la version du lanceur](https://www.epicgames.com/help/c-32735058/c-36403860/a12469649?lang=fr)
 
-## Intégration prévue après #30
+## Intégration native après #30
 
-La branche de préparation n'ajoute pas de route IPC ni de modification des
-fichiers centraux. L'intégrateur importe le module dans la crate native,
-mappe exhaustivement le type `GameClient` et le manifeste authentifié de #30,
-et utilise les refus par défaut. Ne pas faire confiance à un champ
-`is_safe` ou équivalent envoyé par React. Les constats de sécurité non
-collectés doivent être `Unknown`. Le renderer affiche uniquement l'état et
-les indications du backend, distincts des données fictives de maquette. Les
-liens documentaires sont fixes, ouverts manuellement ; ne pas lancer de
-commande ou d'URI propriétaire via le plan. La sélection du jeu et les
-informations d'installation restent locales.
+La décision est jointe à chaque entrée du rapport de manifestes natifs,
+sans ajouter de commande IPC de migration. La projection sérialisée
+`migration_plan` contient uniquement `decision`, `explanation`,
+`support_url` optionnel et `steps`. Le code `migration_plan_from_detection`
+mappe le client exhaustivement à partir du constat natif. Le test #30
+Steam (dossier observé) corrobore la présence, pas les droits de migration
+ni l'absence de DRM/anti-triche : ces derniers restent `Unknown`. Epic
+déclaré et autres clients non prouvés gardent également des constats inconnus.
+
+Le panneau « Assistant de migration sécurisé » affiche cette décision
+native et une adresse documentaire officielle fixe pour Steam/Epic.
+La valeur n'est ni un lien navigable ni une commande : ouvrir la documentation
+manuellement si nécessaire. L'interface refuse une décision absente ou
+incohérente, affiche un guide seulement pour le client Steam si les futurs
+constats natifs sont suffisants, et ne déclenche jamais une action système.
+Les fixtures de démonstration restent explicitement fictives. Le bouton
+de déplacement est toujours désactivé.
+
+Cette version ne produit pas de guide opérationnel pour un jeu détecté :
+#30 ne fournit pas les preuves nécessaires. Aucun succès de migration n'est
+déduit ni annoncé. Le cas guide est testé seulement sur des valeurs
+artificielles dans le module pur et le test DOM ; une preuve ultérieure
+requiert un vrai contrôle natif, pas une option du renderer.
 
 ## Tests reproductibles du module isolé
 
@@ -57,63 +70,22 @@ Les fixtures sont des enums/valeurs artificielles : branches d'échec explicites
 tous les clients, absence de preuve, DRM/anti-triche inconnu, permission refusée,
 système, lien ou réseau et toutes les 270 combinaisons. Seule la combinaison
 Steam intégralement vérifiée peut produire un guide statique ; aucun cas ne
-produit de commande ou d'écriture. Tests du parcours réel Windows, du detector
-#30 et de l'IPC à rejouer après intégration ; aucun mouvement de jeu réel effectué.
+produit de commande ou d'écriture. Le parcours réel Windows et la CI du candidat restent à vérifier ; aucun mouvement de jeu réel effectué.
 
 Résultat observé en préparation : Linux x86_64, rustc 1.100.1, 6/6 tests
 isolés réussis et rustfmt --check OK (270 combinaisons contrôlées).
 
-## Wiring concret après fusion de #30
+## Validation intégrée
 
-Dans la crate native, exposer `pub mod migration_policy;` une seule fois.
-Une fonction d'intégration prend une **référence issue du rapport natif**
-(et jamais une structure transmise par React), puis adapte le type client :
-
-```rust
-use crate::games::{GameClient, GameEntry};
-use crate::migration_policy::*;
-
-fn policy_from_detected_game(game: &GameEntry) -> MigrationPlan {
-    let client = match &game.client {
-        GameClient::Steam => MigrationClient::Steam,
-        GameClient::EpicGames => MigrationClient::EpicGames,
-        GameClient::BattleNet => MigrationClient::BattleNet,
-        GameClient::Xbox => MigrationClient::Xbox,
-        GameClient::Riot => MigrationClient::Riot,
-        GameClient::Unknown => MigrationClient::Unknown,
-    };
-    // #30 Steam installed=true implique une corroboration de présence
-    // dans son périmètre, pas une preuve d'accès ni de protection.
-    let installation = if game.installed && client == MigrationClient::Steam {
-        InstallationEvidence::VerifiedClientManifest
-    } else {
-        InstallationEvidence::Unknown
-    };
-    propose_client_migration(MigrationEvidence {
-        client,
-        installation,
-        source: SourceAssessment::Unknown,
-        protection: ProtectionAssessment::Unknown,
-    })
-}
+```sh
+cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml
+npm run build
+npm run test:frontend
 ```
 
-Les valeurs `Unknown` sont obligatoires pour les constats que #30 ne fournit
-pas. Ne les remplacer par des valeurs positives qu'à partir d'une validation
-native indépendante et documentée, pas de l'état d'un filtre ou d'un bouton.
-L'identité du jeu doit également provenir de la liste détectée par le backend.
-Pour l'IPC, préférer joindre la projection du plan à la réponse de détection
-existante, ou rechercher un identifiant dans un rapport détenu côté natif ;
-ne jamais accepter un chemin, un manifeste, un client ou un état de sécurité
-choisi par le renderer pour produire le plan. La projection sérialisable ne
-contient que `decision` (via `code()`), `explanation`, `support_url`
-optionnel, `steps` (liste de chaînes statiques, vide en cas de refus).
-React rend « Refusé » et l'explication en cas de garde inconnue ; un lien
-documentaire fixe reste possible, mais aucun bouton « Confirmer le déplacement ».
-Un éventuel guide Steam est un panneau de consultation : aucune commande IPC
-pour déplacer un jeu ; l'utilisateur ouvre Steam lui-même et gère le résultat.
-Les plans de test artificiels ne sont pas mélangés aux résultats de la détection.
-Après câblage, exécuter `cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml migration_policy`,
-les tests frontend natif/démo existants et la CI ARM64. Examiner notamment le
-cas Steam détecté sans preuve d'absence de DRM : la sortie doit être un refus,
-sans liste d'étapes opérationnelles.
+Les cas manifestes Steam/Epic vérifient que le champ natif ne contient
+aucune commande/path d'action et que tous les constats provenant de #30
+aboutissent à un refus. Le test DOM injecte aussi des réponses manquantes,
+un guide purement fictif de lecture et une URL non autorisée : aucun
+déplacement ni navigation externe ne doit être disponible. Les données
+fictives du navigateur restent séparées de la décision native.

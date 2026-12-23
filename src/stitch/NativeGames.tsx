@@ -1,0 +1,115 @@
+import { useEffect, useRef, useState } from "react";
+import { AlertOctagon, FlaskConical, FolderOpen, Gamepad2, ShieldCheck, Sun } from "lucide-react";
+import { bytes, errorText, type GameClient, type GameEntry, type GameMigrationPlan, type GameLibraryReport, type NativeApi } from "./nativeApi";
+import { useView } from "./viewState";
+
+const surface="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant";
+const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
+const secondary="px-gutter-md py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-label-lg disabled:opacity-40";
+const primary="px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-lg disabled:opacity-40";
+const clientNames:Record<GameClient,string>={steam:"Steam",epic_games:"Epic Games",battle_net:"Battle.net",xbox:"Xbox",riot:"Riot",unknown:"Inconnu"};
+const exampleGames:Omit<GameEntry,"migration_plan">[]=[
+  {id:"demo-steam:1",title:"Cyberpunk 2077",client:"steam",installation_path:"C:\\Exemples\\Cyberpunk 2077",size_bytes:108400000000,provenance:"Manifeste exemple",installed:true},
+  {id:"demo-steam:2",title:"Baldur’s Gate 3",client:"steam",installation_path:"D:\\Exemples\\Baldurs Gate 3",size_bytes:142800000000,provenance:"Manifeste exemple",installed:true},
+  {id:"demo-epic:1",title:"Alan Wake 2",client:"epic_games",installation_path:"C:\\Exemples\\Alan Wake 2",size_bytes:91200000000,provenance:"Manifeste exemple",installed:false},
+  {id:"demo-riot:1",title:"VALORANT",client:"riot",installation_path:"C:\\Exemples\\VALORANT",size_bytes:null,provenance:"Exemple non pris en charge",installed:false},
+  {id:"demo-battle:1",title:"Diablo IV",client:"battle_net",installation_path:"D:\\Exemples\\Diablo IV",size_bytes:null,provenance:"Exemple non pris en charge",installed:false},
+  {id:"demo-xbox:1",title:"Forza Horizon 5",client:"xbox",installation_path:"E:\\Exemples\\Forza Horizon 5",size_bytes:null,provenance:"Exemple non pris en charge",installed:false},
+];
+const fixtures:GameEntry[]=exampleGames.map(game=>({...game,migration_plan:{decision:"source_unverified",explanation:"Donnée fictive : aucune décision native.",support_url:null,steps:[]}}));
+const support:Partial<Record<GameClient,string>>={
+  steam:"https://help.steampowered.com/en/faqs/view/4BD4-4528-6B2E-8327",
+  epic_games:"https://www.epicgames.com/help/c-32735058/c-36403860/a12469649?lang=fr",
+};
+const knownDecisions=new Set(["official_client_guide","unsupported_client","unknown_client","installation_unverified","installation_absent","permission_denied","protected_system","link_or_remote","source_unverified","protection_restricted","protection_unverified"]);
+function readPlan(value:GameMigrationPlan|undefined):GameMigrationPlan|null {
+  // A stale/incomplete IPC response is not a valid native policy.
+  if(!value||!knownDecisions.has(value.decision)||typeof value.explanation!=="string"||!value.explanation.trim()||value.explanation.length>1024||!Array.isArray(value.steps)||value.steps.length>5||!value.steps.every(step=>typeof step==="string"&&step.length<=512))return null;
+  if(value.support_url!==null&&typeof value.support_url!=="string")return null;
+  if(value.decision!=="official_client_guide"&&value.steps.length!==0)return null;
+  return value;
+}
+function MigrationOverview({game,demo}:{game:GameEntry|undefined;demo:boolean}){
+  const plan=demo?null:readPlan(game?.migration_plan);
+  const expected=game?support[game.client]:undefined;
+  const supportAddress=plan&&expected&&plan.support_url===expected?expected:null;
+  // Only a native guide for the documented Steam UI is rendered as guidance.
+  // Never navigate to an IPC URL or turn a plan into an invocation.
+  const guide=!!(game?.client==="steam"&&plan?.decision==="official_client_guide"&&supportAddress&&plan.steps.length>0);
+  const malformedGuide=plan?.decision==="official_client_guide"&&!guide;
+  return <div className={surface+" p-gutter-md"}><p className={"uppercase text-label-sm "+muted}>Compatibilité / aperçu avant exécution</p>
+    {!game?<p className="text-body-sm mt-gutter-sm">Sélectionnez un titre pour consulter les métadonnées.</p>:demo?<p className="text-body-sm mt-gutter-sm">Géré par un client ou statut inconnu. Données fictives : aucune décision native.</p>:!plan||malformedGuide?<p role="status" className="text-body-sm mt-gutter-sm text-light-warning dark:text-dark-warning">Politique native indisponible : déplacement refusé.</p>:<>
+      <p data-game-migration-decision={plan.decision} className={"mt-gutter-sm text-label-lg "+(guide?"text-light-on-surface dark:text-dark-on-surface":"text-light-warning dark:text-dark-warning")}>{guide?"Guide officiel (lecture seule)":"Déplacement refusé"}</p>
+      <p className="text-body-sm mt-gutter-xs">{plan.explanation}</p>
+      {guide?<ol className="list-decimal pl-5 text-body-sm mt-gutter-sm space-y-gutter-xs">{plan.steps.map((step,i)=><li key={i}>{step}</li>)}</ol>:<p className={"text-body-sm mt-gutter-xs "+muted}>Géré par un client ou statut inconnu. DRM, intégrité, droits et espace cible ne sont pas prouvés.</p>}
+      {supportAddress&&<div className="mt-gutter-md"><p className={"uppercase text-label-sm "+muted}>Documentation officielle à consulter manuellement</p><p data-official-support-address className="font-mono text-mono-sm text-accent break-all select-text">{supportAddress}</p></div>}
+    </>}
+    <p className={"mt-gutter-sm text-body-sm "+muted}>Aucune jonction, suppression ou action native de déplacement n’est disponible dans cet inventaire.</p>
+  </div>;
+}
+function disk(path:string|null){return path?.match(/^[a-zA-Z]:[\\/]/)?.[0].toUpperCase().replace("/","\\")??"Inconnu";}
+function rowKey(g:GameEntry):string{return `${g.id}\u0000${g.installation_path??""}`;}
+function GameContent({games,clients,complete,demo}: {games:GameEntry[];clients:GameClient[];complete:boolean;demo:boolean}){
+  const [filter,setFilter]=useState<GameClient|"all">("all"); const [drive,setDrive]=useState("all");const [query,setQuery]=useState("");const [selected,setSelected]=useState<string|null>(null);const [page,setPage]=useState(0);
+  const drives=[...new Set(games.map(g=>disk(g.installation_path)))].sort();
+  const filtered=games.filter(g=>(filter==="all"||g.client===filter)&&(drive==="all"||disk(g.installation_path)===drive)&&g.title.toLocaleLowerCase("fr-FR").includes(query.trim().toLocaleLowerCase("fr-FR")));
+  const selectedGame=filtered.find(g=>rowKey(g)===selected)??filtered[0]; const count=games.filter(g=>g.size_bytes!==null).length;
+  const total=games.reduce((n,g)=>n+(g.size_bytes??0),0);const declared=count?bytes(Number.isSafeInteger(total)?total:null):games.length?"Indisponible":"—";
+  const cards=[ ["Jeux indexés",games.length.toLocaleString("fr-FR"),`${clients.length} client(s) identifié(s)`], ["Taille déclarée",declared,`${count}/${games.length} manifestes renseignés`], ["Dossiers présents",String(games.filter(g=>g.installed).length),"Présence observée, intégrité non vérifiée"], ["Présence non vérifiée",String(games.filter(g=>!g.installed).length),"Déplacement manuel bloqué"] ];
+  const safePage=Math.min(page,Math.max(0,Math.ceil(filtered.length/50)-1));const rows=filtered.slice(safePage*50,safePage*50+50);
+  return <>
+    <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-gutter-md" aria-label="Résumé des bibliothèques">
+      {cards.map(([label,value,note],i)=><article key={label} className={surface+" p-gutter-md flex flex-col gap-gutter-xs"}><p className={"uppercase text-label-sm "+muted}>{label}</p><p className={"font-display text-headline-lg tabular-nums "+(i===2?"text-light-success dark:text-dark-success":i===3?"text-light-warning dark:text-dark-warning":"")}>{value}</p><p className={"text-body-sm "+muted}>{note}</p></article>)}
+    </section>
+    {!complete&&<p role="status" className="text-light-warning dark:text-dark-warning text-body-sm">Résultats partiels : voir les incidents. Les tailles connues ne sont pas un total mesuré sur disque.</p>}
+    <div className={surface+" p-gutter-md flex flex-wrap items-center justify-between gap-gutter-md"}>
+      <div role="group" aria-label="Filtrer par client" className="flex flex-wrap gap-gutter-xs">
+        {(["all","steam","epic_games","battle_net","xbox","riot"] as const).map(f=><button type="button" className={filter===f?primary:secondary} aria-pressed={filter===f} key={f} onClick={()=>{setFilter(f);setPage(0);}}>{f==="all"?`Tous (${games.length})`:clientNames[f]}</button>)}
+      </div>
+      <div className="flex flex-wrap gap-gutter-sm">
+        <select className={secondary} aria-label="Filtrer par disque" value={drive} onChange={e=>{setDrive(e.target.value);setPage(0);}}><option value="all">Tous les disques</option>{drives.map(d=><option key={d}>{d}</option>)}</select>
+        <input className={secondary} aria-label="Filtrer un titre" placeholder="Filtrer un titre…" value={query} onChange={e=>{setQuery(e.target.value);setPage(0);}}/>
+      </div>
+    </div>
+    <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-gutter-lg items-start">
+      <section className={surface+" overflow-auto"} aria-label="Liste des jeux détectés">
+        <table className="w-full text-left text-body-sm"><thead className="bg-light-surface-container-low dark:bg-dark-surface-container-low"><tr className={"uppercase text-label-sm "+muted}><th className="p-gutter-md">Jeu &amp; client</th><th className="p-gutter-md">Disque</th><th className="p-gutter-md">Taille déclarée</th><th className="p-gutter-md">Statut</th><th className="p-gutter-md">Action</th></tr></thead>
+          <tbody>{rows.map(g=><tr data-game-id={g.id} key={rowKey(g)} className={"border-t border-light-outline-variant dark:border-dark-outline-variant "+(selectedGame===g?"bg-light-surface-container-high dark:bg-dark-surface-container-high":"")}><td className="p-gutter-md"><p className="font-title text-title-md break-words">{g.title}</p><p className={"font-mono text-mono-sm break-all "+muted}>{clientNames[g.client]} • {g.id}</p></td><td className="p-gutter-md font-mono whitespace-nowrap">{disk(g.installation_path)}</td><td className="p-gutter-md font-mono">{bytes(g.size_bytes)}</td><td className="p-gutter-md"><span className={"inline-block p-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low font-mono text-mono-sm "+(g.installed?"text-light-success dark:text-dark-success":"text-light-warning dark:text-dark-warning")}>{g.installed?"Dossier présent":"Non vérifié"}</span></td><td className="p-gutter-md"><button type="button" className={selectedGame===g?primary:secondary} aria-pressed={selectedGame===g} onClick={()=>setSelected(rowKey(g))}>{selectedGame===g?"Sélectionné":"Inspecter"}</button></td></tr>)}</tbody>
+        </table>{rows.length===0&&<p className={"p-gutter-lg "+muted}>Aucun jeu correspondant. {demo?"Changez le filtre.":"Choisissez une bibliothèque de manifestes."}</p>}
+        {filtered.length>50&&<nav aria-label="Pages des jeux" className="p-gutter-md flex justify-between"><button type="button" className={secondary} disabled={safePage===0} onClick={()=>setPage(safePage-1)}>Précédent</button><span>Page {safePage+1}/{Math.ceil(filtered.length/50)}</span><button type="button" className={secondary} disabled={(safePage+1)*50>=filtered.length} onClick={()=>setPage(safePage+1)}>Suivant</button></nav>}
+      </section>
+      <aside className={surface+" p-gutter-lg flex flex-col gap-gutter-md"} aria-label="Assistant de migration sécurisé">
+        <header className="flex flex-wrap items-center justify-between gap-gutter-sm"><h2 className="font-title text-title-md flex items-center gap-gutter-sm"><ShieldCheck className="w-5 h-5 text-accent" aria-hidden="true"/>Assistant de migration sécurisé</h2><span className="font-mono text-mono-sm text-light-warning dark:text-dark-warning">Lecture seule</span></header>
+        <div className="border-t border-light-outline-variant dark:border-dark-outline-variant pt-gutter-md">
+          <p className={"uppercase text-label-sm "+muted}>Titre sélectionné</p>
+          <div className={surface+" bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-md mt-gutter-xs"}><p className="font-title text-title-md">{selectedGame?.title??"Aucun jeu sélectionné"}</p>{selectedGame&&<><p className="font-mono text-mono-sm break-all">{selectedGame.installed?"Chemin observé : ":"Chemin déclaré (non vérifié) : "}{selectedGame.installation_path??"Chemin indisponible"}</p><p className={"font-mono text-mono-sm break-all "+muted}>{selectedGame.provenance}</p></>}</div>
+        </div>
+        <MigrationOverview game={selectedGame} demo={demo}/>
+        <button type="button" disabled className={primary+" self-end"}>Migration assistée indisponible</button>
+      </aside>
+    </div>
+  </>;
+}
+export function NativeGames({api}:{api:NativeApi|null}) {
+  const [reports,setReports]=useState<GameLibraryReport[]>([]);const [pending,setPending]=useState(false);const [error,setError]=useState("");
+  const alive=useRef(false);const lock=useRef(false);useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
+  const choose=async(client:GameClient)=>{
+    if(!api?.chooseGameLibrary||lock.current)return;
+    lock.current=true;setPending(true);setError("");try {
+      const report=await api.chooseGameLibrary(client);
+      if(alive.current&&report!==null)setReports(current=>[...current.filter(r=>r.source!==report.source),report].slice(-16));
+    }catch(e){if(alive.current)setError(errorText(e));}finally{lock.current=false;if(alive.current)setPending(false);}
+  };
+  const map=new Map<string,GameEntry>();for(const report of reports)for(const game of report.games)map.set(rowKey(game),game);const games=[...map.values()];
+  const clients=[...new Set(reports.flatMap(r=>r.clients))];
+  return <>
+    <section className={surface+" p-gutter-lg flex flex-col gap-gutter-sm"}><header className="flex justify-between gap-gutter-md flex-wrap"><div><h2 className="font-title text-title-md flex gap-gutter-sm items-center"><Gamepad2 className="w-5 h-5 text-accent"/>Inventaire local des bibliothèques</h2><p className={"text-body-sm "+muted}>Sélectionnez le dossier de manifestes de chaque bibliothèque. Aucun contenu de jeu n’est lu ni déplacé.</p></div><div className="flex gap-gutter-sm flex-wrap"><button type="button" className={primary+" flex items-center gap-gutter-xs"} disabled={pending||!api?.chooseGameLibrary} onClick={()=>void choose("steam")}><FolderOpen className="w-4 h-4"/>Steam : steamapps</button><button type="button" className={secondary} disabled={pending||!api?.chooseGameLibrary} onClick={()=>void choose("epic_games")}>Epic : Manifests</button></div></header>
+      <p className={"text-body-sm "+muted}>Steam/Epic uniquement. Battle.net, Xbox et Riot : adaptateurs indisponibles, jamais supposés détectés. Un manifeste ne prouve ni installation complète ni droit de déplacement.</p>
+      {pending&&<p role="status">Sélection et lecture des manifestes…</p>}{error&&<p role="alert" className="text-light-error dark:text-dark-error flex gap-gutter-xs"><AlertOctagon className="w-4 h-4 shrink-0"/>{error}</p>}
+      {reports.length>0&&<p className={"text-mono-sm "+muted}>{reports.length} dossier(s) consulté(s) dans cette session (16 maximum) ; données non actualisées automatiquement.</p>}
+    </section>
+    <GameContent games={games} clients={clients} demo={false} complete={reports.every(r=>r.complete)}/>
+    {reports.some(r=>r.diagnostics.length>0)&&<section className={surface+" p-gutter-md"}><h2 className="font-title text-title-md">Incidents de lecture</h2>{reports.flatMap(r=>r.diagnostics).slice(0,128).map((d,i)=><p key={i} className="text-body-sm break-all text-light-warning dark:text-dark-warning">{clientNames[d.client]} {d.manifest??""} : {d.message}</p>)}</section>}
+  </>;
+}
+export function GamesDemo(){const {state,setState,theme,toggleTheme}=useView();return <div className="flex-1 flex flex-col min-w-0"><header className="h-14 px-gutter-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-gutter-md"><div className="flex gap-gutter-sm items-center"><h1 className="font-headline text-headline-md">Bibliothèques de jeux</h1><span className={"inline-flex items-center gap-gutter-xs text-label-sm "+muted}><FlaskConical className="w-4 h-4 text-accent"/>Données fictives • Aperçu</span></div><div className="flex gap-gutter-xs items-center flex-wrap" role="group" aria-label="États de démonstration">{([['normal','Normal'],['loading','Chargement'],['error','Erreur IPC'],['unavailable','Indisponible']] as const).map(([id,label])=><button key={id} type="button" className={state===id?primary:secondary} data-state-btn={id} onClick={()=>setState(id)}>{label}</button>)}<button id="theme-toggle" className={secondary+" inline-flex items-center gap-gutter-xs"} onClick={toggleTheme}><Sun className="w-4 h-4 text-accent"/>{theme==="dark"?"Mode clair":"Mode sombre"}</button></div></header><main className="p-gutter-xl flex flex-col gap-gutter-lg">{state==="normal"?<GameContent games={fixtures} clients={["steam","epic_games"]} complete={true} demo/>:<section className={surface+" p-gutter-lg"} role={state==="error"?"alert":"status"}>{state==="loading"?"Lecture simulée…":state==="error"?"Erreur IPC simulée.":"Bibliothèque indisponible (simulation)."} <button type="button" className={secondary} onClick={()=>setState("normal")}>Revenir à la démo</button></section>}</main></div>;}
