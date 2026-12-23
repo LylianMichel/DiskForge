@@ -36,7 +36,16 @@ export interface GroupDecision { group_index:number; keep_index:number|null }
 export interface DuplicateGroup { group_index:number; size:number|null; sha256:string; path_count:number; decision:GroupDecision|null }
 export interface DuplicatePage { job_id:number; total:number; page:number; page_size:number; groups:DuplicateGroup[] }
 export interface DuplicatePaths { job_id:number; group_index:number; total:number; page:number; page_size:number; paths:string[] }
+export interface TransferRecord {
+  id:number; source:string; destination:string; total_bytes:number; copied_bytes:number;
+  status:"planned"|"copying"|"verified"|"published"|"interrupted"|"failed"|"verified_unpublished";
+  partial_name:string|null; sha256:string|null; error:string|null; updated_at:number;
+}
 export interface NativeApi {
+  chooseTransfer():Promise<TransferRecord|null>;
+  transferStatus():Promise<TransferRecord|null>;
+  cancelTransfer(id:number):Promise<void>;
+  transferHistory():Promise<TransferRecord[]>;
   reviewGroup(jobId:number,groupIndex:number,keepIndex:number|null,confirmed:boolean):Promise<GroupDecision>;
   startDuplicates(scanId:number):Promise<DuplicateSummary>;
   duplicateSummary(jobId:number):Promise<DuplicateSummary>;
@@ -53,6 +62,10 @@ export interface NativeApi {
   files(scanId: number, sort: FileSort, page: number, largeOnly: boolean, filters?: FileFilters): Promise<FilePage>;
 }
 export const nativeApi: NativeApi = {
+  chooseTransfer:()=>invoke("choose_and_start_transfer"),
+  transferStatus:()=>invoke("transfer_status"),
+  cancelTransfer:id=>invoke("cancel_transfer",{id}),
+  transferHistory:()=>invoke("transfer_history"),
   reviewGroup:(jobId,groupIndex,keepIndex,confirmed)=>invoke("review_duplicate_group",{jobId,groupIndex,keepIndex,confirmed}),
   startDuplicates:scanId=>invoke("start_duplicates",{scanId}),
   duplicateSummary:jobId=>invoke("duplicate_summary",{jobId}),
