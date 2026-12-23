@@ -42,3 +42,13 @@ npm run tauri build -- --no-bundle
 `npm run dev` ouvre uniquement l’aperçu web (à l’adresse http://localhost:1420). `npm run tauri dev` démarre l’application desktop. Les versions exactes des dépendances sont verrouillées dans package-lock.json et src-tauri/Cargo.lock.
 
 Vérifié en Linux x86_64 : Node 24.24.0, npm 11.21.3, Rust stable 1.100.1 ; npm ci et npm run build réussis. L’application native nécessite WebKitGTK côté Linux (absent de l’environnement cloud) et reste à ouvrir et valider sur Windows. Aucun scan ni transfert réel.
+
+## Vérifier avant une pull request
+
+```sh
+npm run check
+git diff --check
+git status
+```
+
+La commande vérifie la compilation React/TypeScript, le formatage Rust des trois crates et les tests Rust verrouillés. La compilation desktop complète doit être exécutée sur l’OS cible avec les prérequis Tauri installés. Voir [preuves de vérification](docs/verification-sprint0.md).
