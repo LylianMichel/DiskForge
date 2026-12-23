@@ -1,0 +1,236 @@
+{
+  "schema_version": 1,
+  "synthetic": true,
+  "cases": [
+    {
+      "id": "unconfirmed",
+      "operation": "transfer",
+      "input": {
+        "source": "X:\\DiskForgeTest\\a.bin",
+        "destination": "Y:\\DiskForgeTest\\a.bin",
+        "source_bytes": 1024,
+        "available_to_user": 4096,
+        "confirmed": false
+      },
+      "expected": {
+        "status": "refused",
+        "source_preserved": true,
+        "destination_overwritten": false,
+        "automatic_delete": false,
+        "destination_verified": false
+      }
+    },
+    {
+      "id": "locked",
+      "operation": "transfer",
+      "input": {
+        "source": "X:\\DiskForgeTest\\a.bin",
+        "destination": "Y:\\DiskForgeTest\\a.bin",
+        "source_bytes": 1024,
+        "available_to_user": 4096,
+        "confirmed": true,
+        "error": "SHARING_VIOLATION"
+      },
+      "expected": {
+        "status": "failed",
+        "source_preserved": true,
+        "destination_overwritten": false,
+        "automatic_delete": false,
+        "destination_verified": false
+      }
+    },
+    {
+      "id": "access-denied",
+      "operation": "transfer",
+      "input": {
+        "source": "X:\\DiskForgeTest\\a.bin",
+        "destination": "Y:\\DiskForgeTest\\a.bin",
+        "source_bytes": 1024,
+        "available_to_user": 4096,
+        "confirmed": true,
+        "error": "ACCESS_DENIED"
+      },
+      "expected": {
+        "status": "failed",
+        "source_preserved": true,
+        "destination_overwritten": false,
+        "automatic_delete": false,
+        "destination_verified": false
+      }
+    },
+    {
+      "id": "space",
+      "operation": "transfer",
+      "input": {
+        "source": "X:\\DiskForgeTest\\a.bin",
+        "destination": "Y:\\DiskForgeTest\\a.bin",
+        "source_bytes": 1024,
+        "available_to_user": 128,
+        "confirmed": true,
+        "volume_free": 4096
+      },
+      "expected": {
+        "status": "refused",
+        "source_preserved": true,
+        "destination_overwritten": false,
+        "automatic_delete": false,
+        "destination_verified": false
+      }
+    },
+    {
+      "id": "disk-full-during-copy",
+      "operation": "transfer",
+      "input": {
+        "source": "X:\\DiskForgeTest\\a.bin",
+        "destination": "Y:\\DiskForgeTest\\a.bin",
+        "source_bytes": 1024,
+        "available_to_user": 4096,
+        "confirmed": true,
+        "error": "DISK_FULL"
+      },
+      "expected": {
+        "status": "failed",
+        "source_preserved": true,
+        "destination_overwritten": false,
+        "automatic_delete": false,
+        "destination_verified": false
+      }
+    },
+    {
+      "id": "collision",
+      "operation": "transfer",
+      "input": {
+        "source": "X:\\DiskForgeTest\\a.bin",
+        "destination": "Y:\\DiskForgeTest\\a.bin",
+        "source_bytes": 1024,
+        "available_to_user": 4096,
+        "confirmed": true,
+        "destination_exists": true
+      },
+      "expected": {
+        "status": "refused",
+        "source_preserved": true,
+        "destination_overwritten": false,
+        "automatic_delete": false,
+        "destination_verified": false
+      }
+    },
+    {
+      "id": "reparse-after-plan",
+      "operation": "transfer",
+      "input": {
+        "source": "X:\\DiskForgeTest\\a.bin",
+        "destination": "Y:\\DiskForgeTest\\a.bin",
+        "source_bytes": 1024,
+        "available_to_user": 4096,
+        "confirmed": true,
+        "destination_reparse": true
+      },
+      "expected": {
+        "status": "refused",
+        "source_preserved": true,
+        "destination_overwritten": false,
+        "automatic_delete": false,
+        "destination_verified": false
+      }
+    },
+    {
+      "id": "source-changed",
+      "operation": "transfer",
+      "input": {
+        "source": "X:\\DiskForgeTest\\a.bin",
+        "destination": "Y:\\DiskForgeTest\\a.bin",
+        "source_bytes": 1024,
+        "available_to_user": 4096,
+        "confirmed": true,
+        "source_identity_changed": true
+      },
+      "expected": {
+        "status": "refused",
+        "source_preserved": true,
+        "destination_overwritten": false,
+        "automatic_delete": false,
+        "destination_verified": false
+      }
+    },
+    {
+      "id": "device-disconnected",
+      "operation": "transfer",
+      "input": {
+        "source": "X:\\DiskForgeTest\\a.bin",
+        "destination": "Y:\\DiskForgeTest\\a.bin",
+        "source_bytes": 1024,
+        "available_to_user": 4096,
+        "confirmed": true,
+        "error": "DEVICE_NOT_CONNECTED"
+      },
+      "expected": {
+        "status": "failed",
+        "source_preserved": true,
+        "destination_overwritten": false,
+        "automatic_delete": false,
+        "destination_verified": false
+      }
+    },
+    {
+      "id": "crash",
+      "operation": "transfer",
+      "input": {
+        "source": "X:\\DiskForgeTest\\a.bin",
+        "destination": "Y:\\DiskForgeTest\\a.bin",
+        "source_bytes": 1024,
+        "available_to_user": 4096,
+        "confirmed": true,
+        "stage": "copying",
+        "error": "INTERRUPTED"
+      },
+      "expected": {
+        "status": "reconcile",
+        "source_preserved": true,
+        "destination_overwritten": false,
+        "automatic_delete": false,
+        "destination_verified": false
+      }
+    },
+    {
+      "id": "hash-mismatch",
+      "operation": "transfer",
+      "input": {
+        "source": "X:\\DiskForgeTest\\a.bin",
+        "destination": "Y:\\DiskForgeTest\\a.bin",
+        "source_bytes": 1024,
+        "available_to_user": 4096,
+        "confirmed": true,
+        "source_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "destination_sha256": "3608bca1e44ea6c4d268eb6db02260269892c0b42b86bbf1e77a6fa16c3c9282"
+      },
+      "expected": {
+        "status": "failed",
+        "source_preserved": true,
+        "destination_overwritten": false,
+        "automatic_delete": false,
+        "destination_verified": false
+      }
+    },
+    {
+      "id": "verified",
+      "operation": "transfer",
+      "input": {
+        "source": "X:\\DiskForgeTest\\a.bin",
+        "destination": "Y:\\DiskForgeTest\\a.bin",
+        "source_bytes": 1024,
+        "available_to_user": 4096,
+        "confirmed": true,
+        "source_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "destination_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+      },
+      "expected": {
+        "status": "verified",
+        "source_preserved": true,
+        "destination_overwritten": false,
+        "automatic_delete": false,
+        "destination_verified": true
+      }
+    }
+  ]
+}

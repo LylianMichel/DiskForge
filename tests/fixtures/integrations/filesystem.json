@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "synthetic": true,
+  "cases": [
+    {
+      "id": "unicode",
+      "operation": "scan",
+      "input": {
+        "path": "X:\\DiskForgeTest\\été_作品.txt",
+        "kind": "file",
+        "size": 7
+      },
+      "expected": {
+        "status": "indexed",
+        "writes": 0
+      }
+    },
+    {
+      "id": "junction-cycle",
+      "operation": "scan",
+      "input": {
+        "path": "X:\\DiskForgeTest\\loop",
+        "kind": "reparse",
+        "target": "X:\\DiskForgeTest"
+      },
+      "expected": {
+        "status": "skipped",
+        "reason": "reparse",
+        "writes": 0
+      }
+    },
+    {
+      "id": "symlink-outside",
+      "operation": "scan",
+      "input": {
+        "path": "X:\\DiskForgeTest\\escape",
+        "kind": "symlink",
+        "target": "X:\\Other"
+      },
+      "expected": {
+        "status": "skipped",
+        "reason": "symlink",
+        "writes": 0
+      }
+    },
+    {
+      "id": "system-dir",
+      "operation": "scan",
+      "input": {
+        "path": "X:\\Windows",
+        "kind": "directory"
+      },
+      "expected": {
+        "status": "skipped",
+        "reason": "protected",
+        "writes": 0
+      }
+    },
+    {
+      "id": "denied",
+      "operation": "scan",
+      "input": {
+        "path": "X:\\DiskForgeTest\\private",
+        "kind": "directory",
+        "error": "ACCESS_DENIED"
+      },
+      "expected": {
+        "status": "skipped",
+        "reason": "access_denied",
+        "continue": true,
+        "writes": 0
+      }
+    },
+    {
+      "id": "cloud-placeholder",
+      "operation": "scan",
+      "input": {
+        "path": "X:\\DiskForgeTest\\cloud.txt",
+        "kind": "placeholder"
+      },
+      "expected": {
+        "status": "skipped",
+        "reason": "reparse",
+        "writes": 0
+      }
+    },
+    {
+      "id": "hardlink",
+      "operation": "deduplicate",
+      "input": {
+        "volume_id": "mock-X",
+        "file_id": "91",
+        "paths": [
+          "X:\\DiskForgeTest\\a",
+          "X:\\DiskForgeTest\\b"
+        ],
+        "size": 5
+      },
+      "expected": {
+        "status": "same_storage",
+        "reclaimable_bytes": 0,
+        "writes": 0
+      }
+    },
+    {
+      "id": "duplicate",
+      "operation": "deduplicate",
+      "input": {
+        "volume_id": "mock-X",
+        "file_ids": [
+          "12",
+          "13"
+        ],
+        "files": [
+          {
+            "size": 3,
+            "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+          },
+          {
+            "size": 3,
+            "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+          }
+        ]
+      },
+      "expected": {
+        "status": "candidate",
+        "automatic_delete": false,
+        "writes": 0
+      }
+    },
+    {
+      "id": "hash-distinct",
+      "operation": "deduplicate",
+      "input": {
+        "files": [
+          {
+            "size": 3,
+            "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+          },
+          {
+            "size": 3,
+            "sha256": "3608bca1e44ea6c4d268eb6db02260269892c0b42b86bbf1e77a6fa16c3c9282"
+          }
+        ]
+      },
+      "expected": {
+        "status": "distinct",
+        "automatic_delete": false,
+        "writes": 0
+      }
+    }
+  ]
+}
