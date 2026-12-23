@@ -11,6 +11,11 @@ export interface NativeVolume {
   removable: boolean | null;
 }
 export interface ScanStart { scan_id: number; root: string }
+export interface VisualBlock { label: string; path: string | null; file_count: number; logical_bytes: number | null }
+export interface Visualization { folders: VisualBlock[]; types: VisualBlock[] }
+export type FileSort = "size-desc" | "size-asc" | "path-asc" | "path-desc";
+export interface IndexedFile { path: string; size: number | null; mtime: number | null }
+export interface FilePage { scan_id: number; total: number; page: number; page_size: number; files: IndexedFile[] }
 export interface ScanSnapshot extends ScanStart {
   status: "running" | "completed" | "cancelled" | "failed";
   complete: boolean;
@@ -21,18 +26,21 @@ export interface ScanSnapshot extends ScanStart {
   issue_count: number;
   entries: Array<{ path: string; kind: string; size: number | null }>;
   issues: Array<{ path: string; kind: string }>;
+  visualization?: Visualization | null;
 }
 export interface NativeApi {
   listVolumes(): Promise<NativeVolume[]>;
   chooseAndStart(): Promise<ScanStart | null>;
   snapshot(scanId: number): Promise<ScanSnapshot>;
   cancel(scanId: number): Promise<void>;
+  files(scanId: number, sort: FileSort, page: number, largeOnly: boolean): Promise<FilePage>;
 }
 export const nativeApi: NativeApi = {
   listVolumes: () => invoke("list_native_volumes"),
   chooseAndStart: () => invoke("choose_and_start_scan"),
   snapshot: scanId => invoke("scan_snapshot", { scanId }),
   cancel: scanId => invoke("cancel_native_scan", { scanId }),
+  files: (scanId, sort, page, largeOnly) => invoke("scan_files", {scanId, sort, page, largeOnly}),
 };
 export function detectNative(): boolean { return isTauri(); }
 export function bytes(value: number | null): string {
