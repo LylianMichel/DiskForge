@@ -1,0 +1,605 @@
+//! Reports expose a deliberately minimal, path-free view of the local journal.
+//! Recovery creates a verified new copy only; it never replaces the original.
+use super::{journal::Journal, TransferRecord};
+use serde::Serialize;
+use std::path::Path;
+
+pub const MAX_RESTORE_BYTES: u64 = 1024 * 1024 * 1024;
+const INVALID: &str = "Rapport absent, ancien ou invalide.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportStatus {
+    Planned,
+    Copying,
+    Verified,
+    Published,
+    Interrupted,
+    Failed,
+    VerifiedUnpublished,
+}
+
+impl ReportStatus {
+    fn from_record(status: &str) -> Result<Self, String> {
+        Ok(match status {
+            "planned" => Self::Planned,
+            "copying" => Self::Copying,
+            "verified" => Self::Verified,
+            "published" => Self::Published,
+            "interrupted" => Self::Interrupted,
+            "failed" => Self::Failed,
+            "verified_unpublished" => Self::VerifiedUnpublished,
+            _ => return Err(INVALID.into()),
+        })
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::Copying => "copying",
+            Self::Verified => "verified",
+            Self::Published => "published",
+            Self::Interrupted => "interrupted",
+            Self::Failed => "failed",
+            Self::VerifiedUnpublished => "verified_unpublished",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ReportRow {
+    pub id: u64,
+    pub total_bytes: u64,
+    pub copied_bytes: u64,
+    pub status: ReportStatus,
+    pub updated_at: i64,
+    /// Historical eligibility only. The backup has not yet been read.
+    pub restore_candidate: bool,
+}
+
+fn journal_digest(record: &TransferRecord) -> Option<[u8; 32]> {
+    let digest = record.sha256.as_ref()?;
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut bytes = [0; 32];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(bytes)
+}
+
+impl TryFrom<&TransferRecord> for ReportRow {
+    type Error = String;
+
+    fn try_from(record: &TransferRecord) -> Result<Self, Self::Error> {
+        if record.id == 0
+            || record.id > crate::JS_MAX
+            || record.total_bytes > crate::JS_MAX
+            || record.copied_bytes > record.total_bytes
+            || record.updated_at < 0
+            || record.updated_at as u64 > crate::JS_MAX
+        {
+            return Err(INVALID.into());
+        }
+        let status = ReportStatus::from_record(&record.status)?;
+        let restore_candidate = status == ReportStatus::Published
+            && record.copied_bytes == record.total_bytes
+            && record.total_bytes <= MAX_RESTORE_BYTES
+            && record.partial_name.is_none()
+            && record.error.is_none()
+            && journal_digest(record).is_some();
+        Ok(Self {
+            id: record.id,
+            total_bytes: record.total_bytes,
+            copied_bytes: record.copied_bytes,
+            status,
+            updated_at: record.updated_at,
+            restore_candidate,
+        })
+    }
+}
+
+/// Always reads the fixed app-owned journal selected by native code.
+/// Paths, filenames, hashes and raw error strings never reach this report.
+pub fn recent_reports(journal_path: &Path) -> Result<Vec<ReportRow>, String> {
+    Journal::open(journal_path)?
+        .recent()?
+        .iter()
+        .map(ReportRow::try_from)
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReportFormat {
+    Json,
+    Csv,
+}
+impl TryFrom<&str> for ReportFormat {
+    type Error = String;
+    fn try_from(format: &str) -> Result<Self, Self::Error> {
+        match format {
+            "json" => Ok(Self::Json),
+            "csv" => Ok(Self::Csv),
+            _ => Err("Format de rapport refusé.".into()),
+        }
+    }
+}
+#[cfg(windows)]
+impl ReportFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Csv => "csv",
+        }
+    }
+}
+
+/// Fixed schema, numeric fields and a strict enum only. No user-derived string
+/// can become a JSON escape or spreadsheet formula. SHA-256 values are not
+/// exported: even a digest may disclose the identity of sensitive content.
+pub fn encode_report(row: &ReportRow, format: ReportFormat) -> Vec<u8> {
+    match format {
+        ReportFormat::Json => format!(
+            "{{\"schema\":1,\"id\":{},\"operation\":\"copy\",\"total_bytes\":{},\"copied_bytes\":{},\"status\":\"{}\",\"updated_at_unix\":{},\"restore_candidate\":{}}}\n",
+            row.id,
+            row.total_bytes,
+            row.copied_bytes,
+            row.status.as_str(),
+            row.updated_at,
+            row.restore_candidate
+        ),
+        ReportFormat::Csv => format!(
+            "schema,id,operation,total_bytes,copied_bytes,status,updated_at_unix,restore_candidate\r\n1,{},copy,{},{},{},{},{}\r\n",
+            row.id,
+            row.total_bytes,
+            row.copied_bytes,
+            row.status.as_str(),
+            row.updated_at,
+            row.restore_candidate
+        ),
+    }
+    .into_bytes()
+}
+
+#[cfg(windows)]
+mod native {
+    use super::*;
+    use crate::transfer::{
+        self, journal, windows, CancellationToken, Dir, File, OpenOptions, PartialCopy, Seek,
+        SeekFrom, Sha256, Write,
+    };
+    use cap_std::fs::OpenOptionsExt;
+    use sha2::Digest;
+    use std::{io, path::PathBuf};
+    use windows_sys::Win32::{
+        Foundation::{GENERIC_READ, GENERIC_WRITE},
+        Storage::FileSystem::{DELETE, FILE_SHARE_READ},
+    };
+
+    // Only the most recent 100 records are eligible; a stale selection is
+    // refused rather than silently exporting a different row.
+    fn get_record(journal_path: &Path, id: u64) -> Result<TransferRecord, String> {
+        Journal::open(journal_path)?
+            .recent()?
+            .into_iter()
+            .find(|row| row.id == id)
+            .ok_or_else(|| INVALID.into())
+    }
+
+    pub struct PreparedExport {
+        dir: Dir,
+        destination: PathBuf,
+        filename: String,
+        partial: String,
+        content: Vec<u8>,
+    }
+    impl PreparedExport {
+        pub fn preview(&self) -> String {
+            format!(
+                "Exporter un rapport sans chemin, nom de fichier, empreinte ou erreur brute :\n{}\n\nAucun fichier existant ne sera remplacé. Confirmer l’export ?",
+                self.destination.join(&self.filename).display()
+            )
+        }
+
+        /// Called only following a native confirmation. Exclusive part +
+        /// verified bytes + same-directory rename without replacement.
+        pub fn publish(self) -> Result<String, String> {
+            journal::require_absent(&self.dir, &self.filename)
+                .map_err(|_| "Rapport cible déjà présent ou inaccessible.".to_owned())?;
+            let free = windows::available(&self.dir, &self.destination)?;
+            if free < self.content.len() as u64 + transfer::SPACE_MARGIN {
+                return Err("Espace disponible insuffisant.".into());
+            }
+            let mut opts = OpenOptions::new();
+            opts.read(true)
+                .write(true)
+                .create_new(true)
+                .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
+                .share_mode(FILE_SHARE_READ);
+            let mut file = self.dir.open_with(&self.partial, &opts).map_err(|_| {
+                "Partiel de rapport déjà présent ou inaccessible ; aucun remplacement.".to_owned()
+            })?;
+            let result = (|| -> io::Result<()> {
+                file.write_all(&self.content)?;
+                file.sync_all()?;
+                file.seek(SeekFrom::Start(0))?;
+                let expected = Sha256::digest(&self.content);
+                let actual = transfer::hash_exact(
+                    &mut file,
+                    self.content.len() as u64,
+                    &CancellationToken::default(),
+                )?;
+                if expected[..] != actual[..] {
+                    return Err(io::Error::other("Intégrité de l’export non confirmée"));
+                }
+                let mut part = PartialCopy {
+                    name: self.partial,
+                    bytes: self.content.len() as u64,
+                    file,
+                };
+                windows::publish(&mut part, &self.dir, &self.filename)
+            })();
+            result.map_err(|_| {
+                "Export non confirmé. Un partiel peut subsister ; vérifiez manuellement, sans écrasement.".to_owned()
+            })?;
+            Ok(self.filename)
+        }
+    }
+
+    pub fn prepare_export(
+        journal_path: &Path,
+        id: u64,
+        format: ReportFormat,
+        destination: PathBuf,
+    ) -> Result<PreparedExport, String> {
+        let row = ReportRow::try_from(&get_record(journal_path, id)?)?;
+        let dir = windows::open_destination(&destination)?;
+        let filename = format!("diskforge-rapport-{}.{}", id, format.extension());
+        journal::require_absent(&dir, &filename)
+            .map_err(|_| "Rapport cible déjà présent ou inaccessible.".to_owned())?;
+        let content = encode_report(&row, format);
+        Ok(PreparedExport {
+            dir,
+            destination,
+            filename,
+            partial: format!(".diskforge-report-{id:016x}-{}.part", format.extension()),
+            content,
+        })
+    }
+
+    pub struct PreparedRestore {
+        source: File,
+        backup: PathBuf,
+        dir: Dir,
+        destination: PathBuf,
+        name: String,
+        size: u64,
+        expected: [u8; 32],
+    }
+
+    fn empty_folder(dir: &Dir) -> Result<(), String> {
+        if dir.entries().map_err(|_| INVALID)?.next().is_some() {
+            return Err("Choisissez un dossier de restauration vide.".into());
+        }
+        Ok(())
+    }
+
+    fn check_backup(source: &mut File, size: u64, expected: &[u8; 32]) -> Result<(), String> {
+        if source.metadata().map_err(|_| INVALID)?.len() != size {
+            return Err("La taille de la sauvegarde ne correspond pas au rapport.".into());
+        }
+        source.seek(SeekFrom::Start(0)).map_err(|_| INVALID)?;
+        let actual = transfer::hash_exact(source, size, &CancellationToken::default())
+            .map_err(|_| "La sauvegarde n’a pas pu être vérifiée.")?;
+        if &actual != expected {
+            return Err("L’empreinte de la sauvegarde ne correspond pas au rapport.".into());
+        }
+        source.seek(SeekFrom::Start(0)).map_err(|_| INVALID)?;
+        Ok(())
+    }
+
+    impl PreparedRestore {
+        pub fn preview(&self) -> String {
+            format!(
+                "Créer une copie de restauration vérifiée :\n{}\n\nVers un dossier vide :\n{}\n\n{} octets. La sauvegarde correspond au SHA-256 du rapport. Aucun écrasement ni suppression ; ACL et flux secondaires non repris. Confirmer ?",
+                self.backup.display(),
+                self.destination.join(&self.name).display(),
+                self.size,
+            )
+        }
+
+        /// The confirmation holds the same read-only backup handle. The
+        /// journal and final publisher perform their own checks. No imported
+        /// report, renderer-supplied path, or automatic original path restore.
+        pub fn publish(mut self, journal_path: &Path) -> Result<ReportRow, String> {
+            windows::revalidate_source(&self.source, &self.backup, self.size)?;
+            empty_folder(&self.dir)?;
+            journal::require_absent(&self.dir, &self.name)
+                .map_err(|_| "Le fichier cible existe déjà.".to_owned())?;
+            let available = windows::available(&self.dir, &self.destination)?;
+            if available < self.size + transfer::SPACE_MARGIN {
+                return Err("Espace disponible insuffisant.".into());
+            }
+            let journal = Journal::open(journal_path)?;
+            let target = self.destination.join(&self.name);
+            let record = journal.plan(
+                self.backup.to_str().ok_or(INVALID)?,
+                target.to_str().ok_or(INVALID)?,
+                self.size,
+            )?;
+            let expected = self.expected;
+            let size = self.size;
+            let cancel = CancellationToken::default();
+            let record = journal::execute_with_publisher(
+                &journal,
+                record,
+                &mut self.source,
+                &self.dir,
+                &self.name,
+                available,
+                &cancel,
+                |_| {},
+                |partial, dir, name| {
+                    partial.file.seek(SeekFrom::Start(0))?;
+                    let actual = transfer::hash_exact(&mut partial.file, size, &cancel)?;
+                    if actual != expected {
+                        return Err(io::Error::other("Le SHA-256 diffère du rapport historique"));
+                    }
+                    windows::publish(partial, dir, name)
+                },
+            )?;
+            ReportRow::try_from(&record)
+        }
+    }
+
+    pub fn prepare_restore(
+        journal_path: &Path,
+        id: u64,
+        backup: PathBuf,
+        destination: PathBuf,
+    ) -> Result<PreparedRestore, String> {
+        let record = get_record(journal_path, id)?;
+        if !ReportRow::try_from(&record)?.restore_candidate {
+            return Err("Ce rapport n’autorise pas une restauration vérifiée.".into());
+        }
+        let expected = journal_digest(&record).ok_or(INVALID)?;
+        let name = Path::new(&record.destination)
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or(INVALID)?;
+        if !journal::safe_name(name) || backup.file_name().and_then(|n| n.to_str()) != Some(name) {
+            return Err("Choisissez le fichier de sauvegarde identifié par ce rapport.".into());
+        }
+        let mut source = windows::open_source(&backup)?;
+        let dir = windows::open_destination(&destination)?;
+        empty_folder(&dir)?;
+        journal::require_absent(&dir, name).map_err(|_| "Le fichier cible existe déjà.")?;
+        if windows::available(&dir, &destination)? < record.total_bytes + transfer::SPACE_MARGIN {
+            return Err("Espace disponible insuffisant.".into());
+        }
+        check_backup(&mut source, record.total_bytes, &expected)?;
+        Ok(PreparedRestore {
+            source,
+            backup,
+            dir,
+            destination,
+            name: name.into(),
+            size: record.total_bytes,
+            expected,
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::{
+            fs,
+            sync::atomic::{AtomicU64, Ordering},
+        };
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        const DATA: &[u8] = b"fixture rapport uniquement";
+
+        struct Fixture(PathBuf);
+        impl Fixture {
+            fn new() -> Self {
+                let root = std::env::temp_dir().join(format!(
+                    "diskforge-report-{}-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                fs::create_dir(&root).unwrap();
+                for name in ["source", "backup", "restore", "export", "wrong", "nonempty"] {
+                    fs::create_dir(root.join(name)).unwrap();
+                }
+                fs::write(root.join("source/demo.txt"), DATA).unwrap();
+                fs::write(root.join("wrong/demo.txt"), vec![b'x'; DATA.len()]).unwrap();
+                fs::write(root.join("nonempty/keep.txt"), b"keep").unwrap();
+                Self(root)
+            }
+
+            fn published(&self) -> u64 {
+                let source = self.0.join("source/demo.txt");
+                let target = self.0.join("backup/demo.txt");
+                let mut file = windows::open_source(&source).unwrap();
+                let dir = windows::open_destination(&self.0.join("backup")).unwrap();
+                let journal = Journal::open(&self.0.join("journal.sqlite3")).unwrap();
+                let plan = journal
+                    .plan(
+                        source.to_str().unwrap(),
+                        target.to_str().unwrap(),
+                        DATA.len() as u64,
+                    )
+                    .unwrap();
+                let published = journal::execute_with_publisher(
+                    &journal,
+                    plan,
+                    &mut file,
+                    &dir,
+                    "demo.txt",
+                    128 * 1024 * 1024,
+                    &CancellationToken::default(),
+                    |_| {},
+                    windows::publish,
+                )
+                .unwrap();
+                assert_eq!(published.status, "published");
+                published.id
+            }
+        }
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        #[test]
+        fn export_redacted_json_csv_refuses_collision() {
+            let f = Fixture::new();
+            let id = f.published();
+            let journal_path = f.0.join("journal.sqlite3");
+            for (format, extension) in [(ReportFormat::Json, "json"), (ReportFormat::Csv, "csv")] {
+                let plan = prepare_export(&journal_path, id, format, f.0.join("export")).unwrap();
+                let filename = plan.publish().unwrap();
+                assert_eq!(filename, format!("diskforge-rapport-{id}.{extension}"));
+                let encoded = fs::read_to_string(f.0.join("export").join(filename)).unwrap();
+                assert!(encoded.contains("published"));
+                assert!(!encoded.contains("demo.txt"));
+                assert!(!encoded.contains("diskforge-report-"));
+                assert!(prepare_export(&journal_path, id, format, f.0.join("export")).is_err());
+            }
+            assert_eq!(fs::read(f.0.join("source/demo.txt")).unwrap(), DATA);
+        }
+
+        #[test]
+        fn recovery_requires_matching_backup_and_empty_target() {
+            let f = Fixture::new();
+            let id = f.published();
+            let journal_path = f.0.join("journal.sqlite3");
+            let backup = f.0.join("backup/demo.txt");
+            let restore = f.0.join("restore");
+            assert!(prepare_restore(
+                &journal_path,
+                id,
+                f.0.join("wrong/demo.txt"),
+                restore.clone()
+            )
+            .is_err());
+            assert!(fs::read_dir(&restore).unwrap().next().is_none());
+            assert!(
+                prepare_restore(&journal_path, id, backup.clone(), f.0.join("nonempty")).is_err()
+            );
+            assert_eq!(fs::read(f.0.join("nonempty/keep.txt")).unwrap(), b"keep");
+            let plan = prepare_restore(&journal_path, id, backup.clone(), restore.clone()).unwrap();
+            let result = plan.publish(&journal_path).unwrap();
+            assert_eq!(result.status, ReportStatus::Published);
+            assert_ne!(result.id, id);
+            assert_eq!(fs::read(&backup).unwrap(), DATA);
+            assert_eq!(fs::read(f.0.join("source/demo.txt")).unwrap(), DATA);
+            assert_eq!(fs::read(restore.join("demo.txt")).unwrap(), DATA);
+            assert!(prepare_restore(&journal_path, id, backup, restore).is_err());
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use native::{prepare_export, prepare_restore};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record() -> TransferRecord {
+        TransferRecord {
+            id: 8,
+            source: "C:\\Users\\alice\\private-token.txt".into(),
+            destination: "D:\\secret\\private-token.txt".into(),
+            total_bytes: 65,
+            copied_bytes: 65,
+            status: "published".into(),
+            partial_name: None,
+            sha256: Some("af".repeat(32)),
+            error: None,
+            updated_at: 1700000000,
+        }
+    }
+
+    #[test]
+    fn report_payloads_allowlist_no_paths_hashes_or_injection() {
+        let original = record();
+        let row = ReportRow::try_from(&original).unwrap();
+        assert!(row.restore_candidate);
+        for format in [ReportFormat::Json, ReportFormat::Csv] {
+            let encoded = String::from_utf8(encode_report(&row, format)).unwrap();
+            assert!(encoded.contains("65"));
+            assert!(encoded.contains("published"));
+            assert!(!encoded.contains("alice"));
+            assert!(!encoded.contains("private-token"));
+            assert!(!encoded.contains("secret"));
+            assert!(!encoded.contains(&"af".repeat(32)));
+        }
+        assert!(ReportFormat::try_from("../../x").is_err());
+        let mut invalid = record();
+        invalid.status = "=HYPERLINK(\"file://secret\")".into();
+        assert!(ReportRow::try_from(&invalid).is_err());
+    }
+
+    #[test]
+    fn read_actual_journal_returns_minimal_rows() {
+        let root = std::env::temp_dir().join(format!(
+            "diskforge-report-read-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("journal.sqlite3");
+        let journal = Journal::open(&path).unwrap();
+        let plan = journal
+            .plan("synthetic-private-src.txt", "synthetic-private-dst.txt", 42)
+            .unwrap();
+        drop(journal);
+        let rows = recent_reports(&path).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, plan.id);
+        assert_eq!(rows[0].status, ReportStatus::Planned);
+        assert!(!rows[0].restore_candidate);
+        let json = String::from_utf8(encode_report(&rows[0], ReportFormat::Json)).unwrap();
+        assert!(!json.contains("synthetic-private"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn restoration_is_only_historical_candidate_for_published_integral_rows() {
+        for status in [
+            "planned",
+            "copying",
+            "verified",
+            "interrupted",
+            "failed",
+            "verified_unpublished",
+        ] {
+            let mut source = record();
+            source.status = status.into();
+            assert!(!ReportRow::try_from(&source).unwrap().restore_candidate);
+        }
+        let mut source = record();
+        source.sha256 = Some("not a hash".into());
+        assert!(!ReportRow::try_from(&source).unwrap().restore_candidate);
+        source.sha256 = Some("af".repeat(32));
+        source.total_bytes = MAX_RESTORE_BYTES + 1;
+        source.copied_bytes = source.total_bytes;
+        assert!(!ReportRow::try_from(&source).unwrap().restore_candidate);
+        source.copied_bytes += 1;
+        assert!(ReportRow::try_from(&source).is_err());
+        let mut source = record();
+        source.error = Some("=secret".into());
+        assert!(!ReportRow::try_from(&source).unwrap().restore_candidate);
+    }
+}
