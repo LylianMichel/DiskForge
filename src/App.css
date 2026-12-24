@@ -25,7 +25,7 @@
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }
 @media (max-width: 1000px) {
-  #root > div > div > header { height:auto; min-height:56px; padding-block:8px; flex-wrap:wrap; }
+  .app-workspace > div > header { height:auto; min-height:56px; padding-block:8px; flex-wrap:wrap; }
 }
 nav a[aria-current="page"] svg { color: rgb(var(--forge-accent)); }
 #app-sidebar.w-16 > div > div:first-child { padding-inline: 8px; }
