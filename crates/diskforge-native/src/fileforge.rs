@@ -6,6 +6,8 @@ use crate::path_policy::forbidden_content_attributes;
 use crate::path_policy::{conservative_subfolder_syntax, unsafe_confirmation_char};
 use cap_fs_ext::DirExt;
 #[cfg(windows)]
+pub(crate) mod edits;
+#[cfg(windows)]
 use cap_fs_ext::OsMetadataExt;
 use cap_std::fs::{Dir, Metadata};
 use diskforge_domain::{
@@ -38,6 +40,8 @@ struct Observed {
     parent: Option<String>,
     name: String,
     directory: Option<Identity>,
+    #[cfg(windows)]
+    file_identity: Option<Identity>,
 }
 #[derive(Default)]
 struct Observations {
@@ -362,13 +366,24 @@ impl FileCatalog for NativeCatalog {
                 } else {
                     None
                 };
-                candidates.push((name, text, kind, size, directory));
+                // A Windows mutation may later identify an ordinary file only
+                // if its metadata-only no-follow handle was observed here.
+                // No file content is read; an unavailable identity disables edits.
+                #[cfg(windows)]
+                let file_identity = if kind == EntryKind::File {
+                    edits::observe_file(&dir, &name, meta.len())
+                } else {
+                    None
+                };
+                #[cfg(not(windows))]
+                let file_identity = ();
+                candidates.push((name, text, kind, size, directory, file_identity));
             }
             candidates.sort_by(|a, b| a.0.cmp(&b.0));
             let mut pending = Vec::with_capacity(candidates.len());
             let mut ids = Vec::with_capacity(candidates.len());
             let mut next = data.next;
-            for (name, text, kind, size, directory) in candidates {
+            for (name, text, kind, size, directory, _file_identity) in candidates {
                 next = next.checked_add(1).ok_or(FileError::Unavailable)?;
                 let id = format!("entry-{next}");
                 // Last modification deliberately unavailable until metadata
@@ -387,6 +402,8 @@ impl FileCatalog for NativeCatalog {
                         parent: key.clone(),
                         name,
                         directory,
+                        #[cfg(windows)]
+                        file_identity: _file_identity,
                     },
                 ));
                 ids.push(id);

@@ -1,3 +1,4 @@
+import { fileForgeEditApi, type FileForgeEditApi } from "./fileForgeEditApi";
 import { fileForgeNativeApi, type FileForgeNativeApi } from "./fileForgeNativeApi";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { reportsApi, type ReportsApi } from "./reportsApi";
@@ -53,6 +54,7 @@ export interface GameLibraryReport { games:GameEntry[]; clients:GameClient[]; di
 export interface NativeApi {
   reportsApi?: ReportsApi;
   fileForgeApi?: FileForgeNativeApi;
+  fileForgeEditApi?: FileForgeEditApi;
   chooseGameLibrary(client:GameClient):Promise<GameLibraryReport|null>;
   chooseTransfer():Promise<TransferRecord|null>;
   transferStatus():Promise<TransferRecord|null>;
@@ -76,6 +78,7 @@ export interface NativeApi {
 export const nativeApi: NativeApi = {
   reportsApi,
   fileForgeApi:fileForgeNativeApi,
+  fileForgeEditApi,
   chooseGameLibrary:client=>invoke("choose_game_library",{client}),
   chooseTransfer:()=>invoke("choose_and_start_transfer"),
   transferStatus:()=>invoke("transfer_status"),

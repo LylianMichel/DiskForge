@@ -44,6 +44,7 @@ pub fn run() {
             commands::fileforge::fileforge_inspect,
             commands::fileforge::fileforge_breadcrumb,
             commands::fileforge::fileforge_close,
+            commands::fileforge_edits::fileforge_edit_native,
         ])
         .run(tauri::generate_context!())
         .expect("Impossible de lancer DiskForge");

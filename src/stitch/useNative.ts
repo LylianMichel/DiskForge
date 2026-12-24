@@ -3,7 +3,7 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { errorText, type NativeApi, type NativeVolume, type ScanSnapshot, type ScanStart, type FileSort, type FileFilters, type DuplicateSummary } from "./nativeApi";
 
 export function useNative(api: NativeApi | null) {
-  const fileForge=useFileForge(api?.fileForgeApi && typeof api.fileForgeApi==="object"?api.fileForgeApi:null);
+  const fileForge=useFileForge(api?.fileForgeApi && typeof api.fileForgeApi==="object"?api.fileForgeApi:null,api?.fileForgeEditApi&&typeof api.fileForgeEditApi==="object"?api.fileForgeEditApi:null);
   const [volumes,setVolumes] = useState<NativeVolume[] | null>(null);
   const [volumeLoading,setVolumeLoading] = useState(false);
   const [volumeError,setVolumeError] = useState("");
