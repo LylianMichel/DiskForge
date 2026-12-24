@@ -319,7 +319,9 @@ fn epic_unusable_size_remains_unknown_without_losing_recognized_manifest() {
         ("large", r#","InstallSize":9007199254740992"#),
         ("zero", r#","InstallSize":0"#),
     ] {
-        let json = format!(r#"{{"AppName":"{id}","DisplayName":"Test","InstallLocation":"Z:\\Fake\\Game"{value}}}"#);
+        let json = format!(
+            r#"{{"AppName":"{id}","DisplayName":"Test","InstallLocation":"Z:\\Fake\\Game"{value}}}"#
+        );
         fixture.write(&format!("{id}.item"), &json);
     }
     let report = fixture.read(GameClient::EpicGames);
@@ -328,7 +330,11 @@ fn epic_unusable_size_remains_unknown_without_losing_recognized_manifest() {
     for game in report.games {
         assert_eq!(
             game.size_bytes,
-            if game.id == "epic:zero" { Some(0) } else { None }
+            if game.id == "epic:zero" {
+                Some(0)
+            } else {
+                None
+            }
         );
         assert!(!game.installed);
     }
