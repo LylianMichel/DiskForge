@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from "react";
+import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { File, Folder, LayoutGrid, List, Link2, FlaskConical } from "lucide-react";
 import type { EntryRef, FileItem } from "../fileForgeCatalog";
 
@@ -25,10 +25,10 @@ function modified(value:number|null){
   return Number.isFinite(date.getTime())?date.toLocaleString("fr-FR",{timeZone:"UTC"})+" UTC":"Date indisponible";
 }
 
-/** Presentation-only fixture. No route, native command, filesystem or
- * opening action. Later adapters must validate capability and provenance.
- * Mode is controlled so the same page can keep it across pagination/panes. */
-export function FileForgePresentation({state,mode,onModeChange,showModePicker=true,selectedRef,onSelect,onEnter,onInspect}:{
+/** Read-only projection of an explicitly supplied, already validated page.
+ * Defaults to prominently labelled fixtures. Native callers provide provenance,
+ * actions and capability gates; this renderer makes no additional list request. */
+export function FileForgePresentation({state,mode,onModeChange,showModePicker=true,selectedRef,onSelect,onEnter,onInspect,provenance="fixture",renderActions}:{
   state:FileForgePresentationState;
   mode:FileForgeViewMode;
   onModeChange:(mode:FileForgeViewMode)=>void;
@@ -37,7 +37,10 @@ export function FileForgePresentation({state,mode,onModeChange,showModePicker=tr
   onSelect?:(ref:EntryRef)=>void;
   onEnter?:(ref:EntryRef)=>void;
   onInspect?:(ref:EntryRef)=>void;
+  provenance?:"fixture"|"native";
+  renderActions?:(entry:FileForgePresentationEntry)=>ReactNode;
 }){
+  const native=provenance==="native";
   const [picked,setPicked]=useState<string|null>(null);
   const items=state.kind==="ready"?state.items:[];
   const controlled=selectedRef!==undefined;
@@ -57,7 +60,7 @@ export function FileForgePresentation({state,mode,onModeChange,showModePicker=tr
     const list=event.currentTarget.closest("ul");
     const next=list?.querySelectorAll<HTMLButtonElement>("[data-fileforge-item]")[target];
     if(next){
-      // Arrow navigation moves focus and selection only; no native action.
+      // Arrow navigation moves focus and selection; native callers may inspect metadata, never perform a file operation.
       select(items[target]);
       next.focus();
     }
@@ -66,18 +69,18 @@ export function FileForgePresentation({state,mode,onModeChange,showModePicker=tr
     <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
       <div>
         <h2 className="font-title text-title-md">Présentation des fichiers</h2>
-        <p className={muted+" text-body-sm flex items-center gap-gutter-xs"}><FlaskConical className="w-4 h-4 text-accent" aria-hidden="true"/>Maquette • données fictives</p>
+        <p className={muted+" text-body-sm flex items-center gap-gutter-xs"}>{native?"Catalogue local • métadonnées observées":<><FlaskConical className="w-4 h-4 text-accent" aria-hidden="true"/>Maquette • données fictives</>}</p>
       </div>
       {showModePicker&&<div role="group" aria-label="Mode d’affichage" className={surface+" p-gutter-xs flex gap-gutter-xs"}>
         <button type="button" className={button+(mode==="list"?active:" "+muted)} aria-pressed={mode==="list"} onClick={()=>onModeChange("list")}><List className="w-4 h-4" aria-hidden="true"/>Liste</button>
         <button type="button" className={button+(mode==="grid"?active:" "+muted)} aria-pressed={mode==="grid"} onClick={()=>onModeChange("grid")}><LayoutGrid className="w-4 h-4" aria-hidden="true"/>Grille</button>
       </div>}
     </div>
-    {state.kind==="loading"&&<p role="status" aria-busy="true" className={muted}>Lecture de la fixture…</p>}
+    {state.kind==="loading"&&<p role="status" aria-busy="true" className={muted}>{native?"Lecture du catalogue…":"Lecture de la fixture…"}</p>}
     {state.kind==="error"&&<p role="alert" className="text-light-error dark:text-dark-error">Erreur de lecture : aucun résultat disponible.</p>}
     {state.kind==="unavailable"&&<p role="status" className={muted}>Dossier indisponible. Aucune autre donnée ne le remplace.</p>}
-    {state.kind==="ready"&&items.length===0&&<p role="status" className={muted}>Ce dossier fictif est vide.</p>}
-    {state.kind==="ready"&&items.length>0&&<ul aria-label="Entrées fictives" data-fileforge-mode={mode} className={mode==="grid"?"grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-gutter-sm":"flex flex-col gap-gutter-xs"}>
+    {state.kind==="ready"&&items.length===0&&<p role="status" className={muted}>{native?"Aucune entrée disponible sur cette page.":"Ce dossier fictif est vide."}</p>}
+    {state.kind==="ready"&&items.length>0&&<ul aria-label={native?"Entrées locales observées":"Entrées fictives"} data-fileforge-mode={mode} className={mode==="grid"?"grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-gutter-sm":"flex flex-col gap-gutter-xs"}>
       {items.map((entry,index)=>{
         const Icon=entry.kind==="directory"?Folder:entry.kind==="symlink"?Link2:File;
         const isSelected=selected===entry;
@@ -91,13 +94,14 @@ export function FileForgePresentation({state,mode,onModeChange,showModePicker=tr
               <span className={muted+" text-body-sm block"}>{label[entry.kind]} • {size(entry.size_bytes)} • {modified(entry.modified_unix_seconds)}</span>
             </span>
           </button>
-          {(onEnter||onInspect)&&<div className="flex flex-wrap gap-gutter-xs">
+          {(onEnter||onInspect||renderActions)&&<div className="flex flex-wrap gap-gutter-xs">
             {entry.kind==="directory"&&onEnter&&<button type="button" className={button+" text-accent"} data-fileforge-enter={entry.entry_ref.id} aria-label={"Naviguer dans "+entry.display_path} onClick={()=>onEnter(entry.entry_ref)}>Ouvrir le dossier</button>}
             <button type="button" className={button+" "+muted+" disabled:opacity-40"} data-fileforge-details={entry.entry_ref.id} aria-label={"Métadonnées de l’entrée "+entry.entry_ref.id} disabled={!onInspect} onClick={()=>onInspect?.(entry.entry_ref)}>Détails</button>
+            {renderActions?.(entry)}
           </div>}
         </li>;
       })}
     </ul>}
-    <p className={muted+" text-body-sm"}>{selected?"Sélection fictive : "+selected.display_path:"Aucune action système. Sélection visuelle uniquement."}</p>
+    <p className={muted+" text-body-sm"}>{selected?(native?"Sélection observée : ":"Sélection fictive : ")+selected.display_path:"Aucune action système. Sélection visuelle uniquement."}</p>
   </section>;
 }
