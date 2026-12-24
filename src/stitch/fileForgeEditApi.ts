@@ -3,7 +3,8 @@ import type { EntryRef } from "./fileForgeCatalog";
 
 export type NativeEditRequest=
   | {kind:"create_directory";root_id:string;parent:EntryRef|null;name:string}
-  | {kind:"rename";root_id:string;entry:EntryRef;name:string};
+  | {kind:"rename";root_id:string;entry:EntryRef;name:string}
+  | {kind:"move_file";root_id:string;entry:EntryRef;destination_parent:EntryRef|null;name:string};
 export type NativeEditResult={root_id:string;status:"cancelled"|"applied"|"uncertain";selection_revoked:boolean;message:string};
 export interface FileForgeEditApi{edit(request:NativeEditRequest):Promise<NativeEditResult>}
 export const fileForgeEditApi:FileForgeEditApi={edit:request=>invoke("fileforge_edit_native",{request})};

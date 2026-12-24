@@ -488,7 +488,7 @@ impl NativeFileForgeState {
         #[cfg(not(windows))]
         {
             let _ = (name, confirm);
-            return Err("Création et renommage natifs réservés à Windows NTFS local.".into());
+            return Err("Opérations natives réservées à Windows NTFS local.".into());
         }
         #[cfg(windows)]
         {

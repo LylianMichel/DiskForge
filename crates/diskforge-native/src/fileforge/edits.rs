@@ -178,10 +178,37 @@ impl RenameSource {
         Ok(())
     }
 }
-pub(crate) struct EditPlan {
+struct LockedParent {
     ancestors: Vec<Dir>,
     ids: Vec<Identity>,
     selected_index: usize,
+    display: PathBuf,
+}
+impl LockedParent {
+    fn parent(&self) -> &Dir {
+        self.ancestors.last().expect("prepared parent")
+    }
+    fn parent_id(&self) -> Identity {
+        *self.ids.last().expect("prepared parent identity")
+    }
+    fn revalidate(&self, catalog: &NativeCatalog) -> Result<(), String> {
+        for (dir, expected) in self.ancestors.iter().skip(1).zip(&self.ids) {
+            if identity(dir).map_err(|_| "Dossier indisponible.")? != *expected
+                || expected.0 != catalog.root_identity.0
+            {
+                return Err("Identité de dossier modifiée ou hors volume.".into());
+            }
+        }
+        if self.ids[self.selected_index - 1] != catalog.root_identity {
+            return Err("Racine modifiée.".into());
+        }
+        require_ntfs(self.parent()).map_err(|_| "Volume non NTFS.")?;
+        Ok(())
+    }
+}
+pub(crate) struct EditPlan {
+    origin: LockedParent,
+    destination: Option<LockedParent>,
     source: Option<RenameSource>,
     new_name: String,
     preview: EditPreview,
@@ -190,43 +217,51 @@ impl EditPlan {
     pub(crate) fn preview(&self) -> &EditPreview {
         &self.preview
     }
-    fn parent(&self) -> &Dir {
-        self.ancestors.last().expect("prepared parent")
+    fn target(&self) -> &LockedParent {
+        self.destination.as_ref().unwrap_or(&self.origin)
     }
     pub(crate) fn revalidate(&self, catalog: &NativeCatalog) -> Result<(), String> {
         catalog
             .validate_root_binding()
             .map_err(|_| "Racine modifiée.")?;
-        for (dir, expected) in self.ancestors.iter().skip(1).zip(&self.ids) {
-            if identity(dir).map_err(|_| "Dossier indisponible.")? != *expected {
-                return Err("Identité de dossier modifiée.".into());
-            }
-        }
-        if self.ids[self.selected_index - 1] != catalog.root_identity {
-            return Err("Racine modifiée.".into());
-        }
-        require_ntfs(self.parent()).map_err(|_| "Volume non NTFS.")?;
-        require_absent(self.parent(), &self.new_name)
+        self.origin.revalidate(catalog)?;
+        self.target().revalidate(catalog)?;
+        require_absent(self.target().parent(), &self.new_name)
             .map_err(|_| "Destination déjà présente ou indisponible.")?;
         if let Some(source) = &self.source {
-            source.revalidate(self.parent()).map_err(refusal)?;
+            source.revalidate(self.origin.parent()).map_err(refusal)?;
+            if self.target().parent_id().0 != source.expected.0 {
+                return Err("Déplacement entre volumes refusé.".into());
+            }
         }
         Ok(())
     }
     pub(crate) fn apply(&self) -> io::Result<()> {
         if let Some(source) = &self.source {
-            crate::transfer::windows::rename_handle_no_replace(&source.handle, &self.new_name)?;
-            // No rollback by name: verify the exact renamed object, old name
+            if let Some(destination) = &self.destination {
+                crate::transfer::windows::move_handle_no_replace(
+                    &source.handle,
+                    destination.parent(),
+                    &self.new_name,
+                )?;
+            } else {
+                crate::transfer::windows::rename_handle_no_replace(&source.handle, &self.new_name)?;
+            }
+            // No rollback by name: verify the exact moved object, old name
             // absent; otherwise the caller revokes scope and reports uncertainty.
-            if opened_identity(self.parent(), &self.new_name, source.directory)? != source.expected
+            let current = info(&source.handle)?;
+            if check_info(&current, source.directory)? != source.expected
+                || source.size.is_some_and(|size| file_size(&current) != size)
+                || opened_identity(self.target().parent(), &self.new_name, source.directory)?
+                    != source.expected
             {
                 return Err(io::Error::other("Publication non confirmée."));
             }
-            require_absent(self.parent(), &source.name)?;
+            require_absent(self.origin.parent(), &source.name)?;
         } else {
-            let created = create_directory_relative(self.parent(), &self.new_name)?;
+            let created = create_directory_relative(self.origin.parent(), &self.new_name)?;
             let expected = check_info(&info(&created)?, true)?;
-            if opened_identity(self.parent(), &self.new_name, true)? != expected {
+            if opened_identity(self.origin.parent(), &self.new_name, true)? != expected {
                 return Err(io::Error::other("Création non confirmée."));
             }
         }
@@ -253,7 +288,7 @@ impl NativeCatalog {
                 .map(|r| EntryRef::new(&r.root_id, &r.id))
                 .transpose()
                 .map_err(|_| "Référence invalide.")?,
-            NativeEditRequest::Rename { entry, .. } => {
+            NativeEditRequest::Rename { entry, .. } | NativeEditRequest::MoveFile { entry, .. } => {
                 let reference =
                     EntryRef::new(&entry.root_id, &entry.id).map_err(|_| "Référence invalide.")?;
                 self.checked_ref(&reference)
@@ -275,71 +310,45 @@ impl NativeCatalog {
             self.checked_ref(reference)
                 .map_err(|_| "Parent étranger.")?;
         }
-        // Start from the chosen local drive. Lock each existing component
-        // using a *relative* no-follow open and compare selected root identity.
-        let chosen = Path::new(&self.display);
-        crate::volume::validate_local_folder(chosen)?;
-        let mut base = PathBuf::new();
-        let mut names = Vec::new();
-        for part in chosen.components() {
-            match part {
-                Component::Prefix(prefix) => base.push(prefix.as_os_str()),
-                Component::RootDir => base.push(part.as_os_str()),
-                Component::Normal(name) => names.push(name.to_str().ok_or("Nom invalide.")?),
-                _ => return Err("Racine invalide.".into()),
+        let origin = self.lock_edit_parent(&data, parent.as_ref())?;
+        let destination = if let NativeEditRequest::MoveFile {
+            destination_parent, ..
+        } = request
+        {
+            let reference = destination_parent
+                .as_ref()
+                .map(|r| EntryRef::new(&r.root_id, &r.id))
+                .transpose()
+                .map_err(|_| "Destination invalide.")?;
+            if let Some(reference) = &reference {
+                self.checked_ref(reference)
+                    .map_err(|_| "Destination étrangère.")?;
             }
-        }
-        if names.is_empty() {
-            return Err("Racine du disque refusée.".into());
-        }
-        let mut ancestors =
-            vec![Dir::open_ambient_dir(base, ambient_authority()).map_err(refusal)?];
-        let mut ids = Vec::new();
-        for component in names {
-            let dir = locked_directory(ancestors.last().unwrap(), component).map_err(refusal)?;
-            ids.push(identity(&dir).map_err(|_| "Identité de dossier inconnue.")?);
-            ancestors.push(dir);
-        }
-        let selected_index = ancestors.len() - 1;
-        if ids.last() != Some(&self.root_identity) {
-            return Err("Racine remplacée.".into());
-        }
-        require_ntfs(ancestors.last().unwrap()).map_err(|_| "Volume non NTFS.")?;
-        let mut parents = Vec::new();
-        let mut next = parent.as_ref().map(|reference| reference.id.as_str());
-        while let Some(id) = next {
-            if parents.len() >= MAX_DEPTH {
-                return Err("Profondeur maximale atteinte.".into());
+            let target = self.lock_edit_parent(&data, reference.as_ref())?;
+            if target.parent_id() == origin.parent_id() {
+                return Err(
+                    "Déplacement dans le même dossier refusé ; utiliser le renommage.".into(),
+                );
             }
-            let observed = data.entries.get(id).ok_or("Parent non observé.")?;
-            if observed.item.kind() != EntryKind::Directory {
-                return Err("Parent non ordinaire.".into());
-            }
-            parents.push(observed);
-            next = observed.parent.as_deref();
-        }
-        let mut display = PathBuf::from(&self.display);
-        for observed in parents.into_iter().rev() {
-            let expected = observed.directory.ok_or("Identité du parent inconnue.")?;
-            let dir =
-                locked_directory(ancestors.last().unwrap(), &observed.name).map_err(refusal)?;
-            if identity(&dir).map_err(|_| "Parent indisponible.")? != expected
-                || expected.0 != self.root_identity.0
-            {
-                return Err("Parent remplacé ou hors volume.".into());
-            }
-            ids.push(expected);
-            ancestors.push(dir);
-            display.push(&observed.name);
-        }
-        let parent = ancestors.last().unwrap();
+            Some(target)
+        } else {
+            None
+        };
+        let parent = origin.parent();
+        let target = destination.as_ref().unwrap_or(&origin);
         let new_name = name.as_str().to_owned();
-        require_absent(parent, &new_name)
+        require_absent(target.parent(), &new_name)
             .map_err(|_| "Destination déjà présente ou indisponible.")?;
         let source = if let Some(observed) = rename {
             ChildName::new(&observed.name).map_err(|_| "Nom de source ambigu.")?;
-            check_not_case_only(&observed.name, &new_name)
-                .map_err(|_| "Renommage identique ou uniquement de casse refusé.")?;
+            if destination.is_none() {
+                check_not_case_only(&observed.name, &new_name)
+                    .map_err(|_| "Renommage identique ou uniquement de casse refusé.")?;
+            } else if observed.item.kind() != EntryKind::File {
+                return Err(
+                    "Déplacement limité aux fichiers ordinaires ; dossiers refusés.".into(),
+                );
+            }
             let directory = observed.item.kind() == EntryKind::Directory;
             let expected = match observed.item.kind() {
                 EntryKind::Directory => observed.directory,
@@ -371,8 +380,8 @@ impl NativeCatalog {
         } else {
             None
         };
-        let destination = display.join(&new_name);
-        let source_display = source.as_ref().map(|s| display.join(&s.name));
+        let destination_display = target.display.join(&new_name);
+        let source_display = source.as_ref().map(|s| origin.display.join(&s.name));
         let preview = EditPreview {
             source: source_display
                 .map(|p| {
@@ -382,20 +391,91 @@ impl NativeCatalog {
                         .ok_or("Chemin de confirmation ambigu.")
                 })
                 .transpose()?,
-            destination: destination
+            moving: destination.is_some(),
+            destination: destination_display
                 .to_str()
                 .filter(|s| s.len() <= MAX_DISPLAY_BYTES)
                 .ok_or("Chemin de confirmation ambigu.")?
                 .to_owned(),
         };
         Ok(EditPlan {
-            ancestors,
-            ids,
-            selected_index,
+            origin,
+            destination,
             source,
             new_name,
             preview,
         })
+    }
+    fn lock_edit_parent(
+        &self,
+        data: &Observations,
+        parent: Option<&EntryRef>,
+    ) -> Result<LockedParent, String> {
+        // Start from the chosen local drive. Lock each existing component
+        // using a *relative* no-follow open and compare selected root identity.
+        let chosen = Path::new(&self.display);
+        crate::volume::validate_local_folder(chosen)?;
+        let mut base = PathBuf::new();
+        let mut names = Vec::new();
+        for part in chosen.components() {
+            match part {
+                Component::Prefix(prefix) => base.push(prefix.as_os_str()),
+                Component::RootDir => base.push(part.as_os_str()),
+                Component::Normal(name) => names.push(name.to_str().ok_or("Nom invalide.")?),
+                _ => return Err("Racine invalide.".into()),
+            }
+        }
+        if names.is_empty() {
+            return Err("Racine du disque refusée.".into());
+        }
+        let mut ancestors =
+            vec![Dir::open_ambient_dir(base, ambient_authority()).map_err(refusal)?];
+        let mut ids = Vec::new();
+        for component in names {
+            let dir = locked_directory(ancestors.last().unwrap(), component).map_err(refusal)?;
+            ids.push(identity(&dir).map_err(|_| "Identité de dossier inconnue.")?);
+            ancestors.push(dir);
+        }
+        let selected_index = ancestors.len() - 1;
+        if ids.last() != Some(&self.root_identity) {
+            return Err("Racine remplacée.".into());
+        }
+        require_ntfs(ancestors.last().unwrap()).map_err(|_| "Volume non NTFS.")?;
+        let mut parents = Vec::new();
+        let mut next = parent.map(|reference| reference.id.as_str());
+        while let Some(id) = next {
+            if parents.len() >= MAX_DEPTH {
+                return Err("Profondeur maximale atteinte.".into());
+            }
+            let observed = data.entries.get(id).ok_or("Parent non observé.")?;
+            if observed.item.kind() != EntryKind::Directory {
+                return Err("Parent non ordinaire.".into());
+            }
+            parents.push(observed);
+            next = observed.parent.as_deref();
+        }
+        let mut display = PathBuf::from(&self.display);
+        for observed in parents.into_iter().rev() {
+            let expected = observed.directory.ok_or("Identité du parent inconnue.")?;
+            let dir =
+                locked_directory(ancestors.last().unwrap(), &observed.name).map_err(refusal)?;
+            if identity(&dir).map_err(|_| "Parent indisponible.")? != expected
+                || expected.0 != self.root_identity.0
+            {
+                return Err("Parent remplacé ou hors volume.".into());
+            }
+            ids.push(expected);
+            ancestors.push(dir);
+            display.push(&observed.name);
+        }
+        let locked = LockedParent {
+            ancestors,
+            ids,
+            selected_index,
+            display,
+        };
+        locked.revalidate(self)?;
+        Ok(locked)
     }
 }
 
