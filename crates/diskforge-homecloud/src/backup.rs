@@ -11,6 +11,30 @@ use sha2::{Digest as _, Sha256};
 
 pub(crate) const MAX_DATABASE_BYTES: usize = 4 * 1024 * 1024;
 const MAGIC: &[u8; 8] = b"DFHCBK01";
+const PROJECTED_MAGIC: &[u8; 8] = b"DFHCBK02";
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ArchiveKind {
+    LegacyFixture,
+    CredentialFreeV5,
+}
+impl ArchiveKind {
+    fn magic(self) -> &'static [u8; 8] {
+        match self {
+            Self::LegacyFixture => MAGIC,
+            Self::CredentialFreeV5 => PROJECTED_MAGIC,
+        }
+    }
+
+    fn metadata_bytes(self, metadata: &mut MetadataStore) -> Result<Vec<u8>, BackupError> {
+        match self {
+            Self::LegacyFixture => metadata.backup_db_bytes().map_err(|_| BackupError::Limit),
+            Self::CredentialFreeV5 => metadata
+                .credential_free_backup_projection()
+                .map_err(|_| BackupError::Refused),
+        }
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct BlobRecord {
     pub id: BlobId,
@@ -87,6 +111,37 @@ pub(crate) fn capture(
     dest: &BlobStore,
     confirmed: bool,
 ) -> Result<BackupReceipt, BackupError> {
+    capture_kind(
+        metadata,
+        source,
+        dest,
+        confirmed,
+        ArchiveKind::LegacyFixture,
+    )
+}
+
+pub(crate) fn capture_projection(
+    metadata: &mut MetadataStore,
+    source: &BlobStore,
+    dest: &BlobStore,
+    confirmed: bool,
+) -> Result<BackupReceipt, BackupError> {
+    capture_kind(
+        metadata,
+        source,
+        dest,
+        confirmed,
+        ArchiveKind::CredentialFreeV5,
+    )
+}
+
+fn capture_kind(
+    metadata: &mut MetadataStore,
+    source: &BlobStore,
+    dest: &BlobStore,
+    confirmed: bool,
+    kind: ArchiveKind,
+) -> Result<BackupReceipt, BackupError> {
     if !confirmed
         || source.same_root(dest)
         || !dest.empty_root().map_err(|_| BackupError::Refused)?
@@ -104,9 +159,14 @@ pub(crate) fn capture(
     {
         return Err(BackupError::Refused);
     }
-    let db = metadata.backup_db_bytes().map_err(|_| BackupError::Limit)?;
+    let db = kind.metadata_bytes(metadata)?;
+    if kind == ArchiveKind::CredentialFreeV5 {
+        MetadataStore::from_backup_bytes(&db)
+            .and_then(|projected| projected.validate_credential_free_projection())
+            .map_err(|_| BackupError::Integrity)?;
+    }
     let mut archive = Vec::new();
-    push(&mut archive, MAGIC)?;
+    push(&mut archive, kind.magic())?;
     push(&mut archive, &(db.len() as u64).to_le_bytes())?;
     push(&mut archive, &db)?;
     push(&mut archive, &(inventory.len() as u64).to_le_bytes())?;
@@ -123,8 +183,8 @@ pub(crate) fn capture(
         .backup_inventory()
         .map_err(|_| BackupError::Refused)?
         != inventory
-        || metadata
-            .backup_db_bytes()
+        || kind
+            .metadata_bytes(metadata)
             .map_err(|_| BackupError::Refused)?
             != db
     {
@@ -163,12 +223,12 @@ fn read_u64(input: &mut &[u8]) -> Result<u64, BackupError> {
             .map_err(|_| BackupError::Integrity)?,
     ))
 }
-fn parse(archive: &[u8]) -> Result<VerifiedArchive, BackupError> {
+fn parse(archive: &[u8], kind: ArchiveKind) -> Result<VerifiedArchive, BackupError> {
     if archive.len() > MAX_BLOB_BYTES as usize {
         return Err(BackupError::Limit);
     }
     let mut input = archive;
-    if take(&mut input, 8)? != MAGIC {
+    if take(&mut input, 8)? != kind.magic() {
         return Err(BackupError::Integrity);
     }
     let db_len = usize::try_from(read_u64(&mut input)?).map_err(|_| BackupError::Limit)?;
@@ -212,6 +272,11 @@ fn parse(archive: &[u8]) -> Result<VerifiedArchive, BackupError> {
         return Err(BackupError::Integrity);
     }
     let metadata = MetadataStore::from_backup_bytes(db).map_err(|_| BackupError::Integrity)?;
+    if kind == ArchiveKind::CredentialFreeV5 {
+        metadata
+            .validate_credential_free_projection()
+            .map_err(|_| BackupError::Integrity)?;
+    }
     let inventory = metadata
         .backup_inventory()
         .map_err(|_| BackupError::Integrity)?;
@@ -225,13 +290,30 @@ pub(crate) fn verify(
     receipt: &BackupReceipt,
     confirmed: bool,
 ) -> Result<VerifiedArchive, BackupError> {
+    verify_kind(source, receipt, confirmed, ArchiveKind::LegacyFixture)
+}
+
+pub(crate) fn verify_projection(
+    source: &BlobStore,
+    receipt: &BackupReceipt,
+    confirmed: bool,
+) -> Result<VerifiedArchive, BackupError> {
+    verify_kind(source, receipt, confirmed, ArchiveKind::CredentialFreeV5)
+}
+
+fn verify_kind(
+    source: &BlobStore,
+    receipt: &BackupReceipt,
+    confirmed: bool,
+    kind: ArchiveKind,
+) -> Result<VerifiedArchive, BackupError> {
     if !confirmed {
         return Err(BackupError::Refused);
     }
     let archive = source
         .read_verified(&receipt.id, receipt.size, &receipt.hash)
         .map_err(|_| BackupError::Integrity)?;
-    parse(&archive)
+    parse(&archive, kind)
 }
 
 /// Write only verified archive to a newly supplied empty private root.
