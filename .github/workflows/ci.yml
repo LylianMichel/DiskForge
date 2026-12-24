@@ -71,6 +71,7 @@ jobs:
           cargo +stable test --locked --manifest-path exercises/size-demo/Cargo.toml
           cargo +stable test --locked --manifest-path crates/diskforge-domain/Cargo.toml
           cargo +stable test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml
+          cargo +stable test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features loopback-server
           cargo +stable run --locked --manifest-path crates/diskforge-domain/Cargo.toml --example fileforge_fixture
           cargo +stable test --locked --manifest-path crates/diskforge-scanner/Cargo.toml -- --nocapture
           cargo +stable test --locked --manifest-path crates/diskforge-native/Cargo.toml

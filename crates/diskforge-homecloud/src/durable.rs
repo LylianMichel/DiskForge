@@ -141,6 +141,33 @@ fn open_private(root: &Dir, name: &str, create: bool) -> Result<File, DurableErr
     Ok(file)
 }
 
+#[cfg(feature = "loopback-server")]
+pub(crate) fn read_transport_material(
+    path: &Path,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, DurableError> {
+    use std::io::Read;
+    let parent = path.parent().ok_or(DurableError::Refused)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or(DurableError::Refused)?;
+    let dir = open_root(parent)?;
+    if !supported_local_fs(&dir)? {
+        return Err(DurableError::Refused);
+    }
+    let file = open_private(&dir, name, false)?;
+    // Cert/key input must be an explicit regular private file, never a URL,
+    // a symlink, a device, stdin or a path supplied by a network client.
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    file.take(65_537)
+        .read_to_end(&mut bytes)
+        .map_err(|_| DurableError::Refused)?;
+    if bytes.is_empty() || bytes.len() > 65_536 {
+        return Err(DurableError::Refused);
+    }
+    Ok(bytes)
+}
+
 impl DurableService {
     /// Explicit initialization of an empty, already-created private directory.
     /// No default accounts or credentials; partial initialization is left intact.

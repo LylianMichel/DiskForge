@@ -28,3 +28,6 @@ pub mod rate_limit;
 
 #[cfg(target_os = "linux")]
 pub mod durable;
+
+#[cfg(all(target_os = "linux", feature = "loopback-server"))]
+pub mod loopback;
