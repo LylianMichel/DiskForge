@@ -1352,4 +1352,108 @@ pub(crate) mod tests {
             Err(StorageError::Limit)
         );
     }
+    #[test]
+    fn v03_gate_corrupted_trash_version_fails_closed_and_recovery_keeps_bytes() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, fb) = setup(&root);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        let foreign = service.login(&b, PASSWORD_B).unwrap();
+        let uploaded = service
+            .upload(
+                token.bearer(),
+                &fa,
+                "recover.txt",
+                6,
+                proof(b"sample").as_str(),
+                &mut &b"sample"[..],
+            )
+            .unwrap();
+        let before = service
+            .observe_file(token.bearer(), &uploaded.file)
+            .unwrap();
+        let version = service
+            .list_versions(token.bearer(), &uploaded.file)
+            .unwrap()[0]
+            .id
+            .clone();
+        let trashed = service
+            .trash_file(token.bearer(), &uploaded.file, before.revision, true)
+            .unwrap();
+        let rev = trashed.file.revision;
+        let path = std::fs::read_dir(&root.0)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(std::fs::read(&path).unwrap(), b"sample");
+        assert_eq!(
+            service.restore_trash(
+                token.bearer(),
+                &uploaded.file,
+                rev,
+                &version,
+                &fb,
+                "recover.txt",
+                true
+            ),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.restore_trash(
+                foreign.bearer(),
+                &uploaded.file,
+                rev,
+                &version,
+                &fa,
+                "recover.txt",
+                true
+            ),
+            Err(OrganizationError::Refused)
+        );
+        std::fs::write(&path, b"broken").unwrap();
+        assert_eq!(
+            service.restore_trash(
+                token.bearer(),
+                &uploaded.file,
+                rev,
+                &version,
+                &fa,
+                "recover.txt",
+                true
+            ),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.list_trash(token.bearer()).unwrap(),
+            vec![trashed.clone()]
+        );
+        let mut denied = Vec::new();
+        assert_eq!(
+            service.download(token.bearer(), &uploaded.file, &mut denied),
+            Err(StorageError::Refused)
+        );
+        assert!(denied.is_empty());
+        // Restore only the synthetic fixture's original bytes, not a user file.
+        std::fs::write(&path, b"sample").unwrap();
+        service
+            .restore_trash(
+                token.bearer(),
+                &uploaded.file,
+                rev,
+                &version,
+                &fa,
+                "recover.txt",
+                true,
+            )
+            .unwrap();
+        let mut payload = Vec::new();
+        service
+            .download(token.bearer(), &uploaded.file, &mut payload)
+            .unwrap();
+        assert_eq!(payload, b"sample");
+        assert_eq!(std::fs::read(&path).unwrap(), payload);
+        assert!(service.list_trash(token.bearer()).unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 1);
+    }
 }
