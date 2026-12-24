@@ -239,8 +239,15 @@ async fn download(
         store
             .download(&*key, &id, &mut output)
             .map_err(reject_storage)?;
-        // Never inject user labels into Content-Disposition or headers.
-        Ok(([(header::CONTENT_TYPE, "application/octet-stream")], output).into_response())
+        // Store already verified the committed blob. Bind the exact response
+        // bytes to a trusted TLS response digest, not a user-provided label.
+        let digest = hex(&Sha256::digest(&output));
+        let value =
+            header::HeaderValue::from_str(&digest).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let mut response =
+            ([(header::CONTENT_TYPE, "application/octet-stream")], output).into_response();
+        response.headers_mut().insert("x-homecloud-sha256", value);
+        Ok(response)
     })
     .await
 }

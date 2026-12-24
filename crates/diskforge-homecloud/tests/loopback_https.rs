@@ -605,3 +605,148 @@ async fn actual_service_binary_tls_and_explicit_private_key() {
     }
     assert!(DurableService::reopen(&root).is_ok());
 }
+
+#[cfg(feature = "loopback-client")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typed_client_real_tls_scope_quota_logout_offline_readonly() {
+    use diskforge_domain::homecloud::contract::{FileId, FolderId};
+    use diskforge_homecloud::remote_client::{ClientError, HomeCloudClient};
+    let fixture = Fixture::new();
+    let root = fixture.dir("store");
+    let certificates = certs(&fixture);
+    let unrelated = Fixture::new();
+    let wrong_certificates = certs(&unrelated);
+    let mut store = DurableService::initialize(&root).unwrap();
+    let a = AccountId::new("fixture-a").unwrap();
+    let b = AccountId::new("fixture-b").unwrap();
+    for (account, pw) in [(&a, PASSWORD_A), (&b, PASSWORD_B)] {
+        store
+            .provision_account(
+                account,
+                pw.as_bytes(),
+                &DisplayName::new(account.as_str()).unwrap(),
+                3,
+            )
+            .unwrap();
+    }
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let ca = fs::read(certificates.join("ca.pem")).unwrap();
+    let wrong_ca = fs::read(wrong_certificates.join("ca.pem")).unwrap();
+    let mut wrong = HomeCloudClient::new(address, &wrong_ca, true).unwrap();
+    assert_eq!(wrong.health().await, Err(ClientError::Trust));
+    assert!(!wrong.has_session());
+    assert!(matches!(
+        HomeCloudClient::new(address, &ca, false),
+        Err(ClientError::Refused)
+    ));
+    let mut client = HomeCloudClient::new(address, &ca, true).unwrap();
+    client.health().await.unwrap();
+    assert_eq!(
+        client.login(&a, PASSWORD_B.as_bytes()).await,
+        Err(ClientError::Refused)
+    );
+    assert!(!client.has_session());
+    client.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    let root_a = client.roots().await.unwrap()[0].id.clone();
+    assert!(client.files(&root_a).await.unwrap().is_empty());
+    assert_eq!(
+        client
+            .files(&FolderId::new("unknown-fixture").unwrap())
+            .await,
+        Err(ClientError::Refused)
+    );
+    assert!(FolderId::new("../private").is_err());
+    let mut client_b = HomeCloudClient::new(address, &ca, true).unwrap();
+    client_b.login(&b, PASSWORD_B.as_bytes()).await.unwrap();
+    let root_b = client_b.roots().await.unwrap()[0].id.clone();
+    assert_ne!(root_a, root_b);
+    assert_eq!(client_b.files(&root_a).await, Err(ClientError::Refused));
+    // Upload is deliberately NOT part of the read-only client API.
+    // The existing fixture transport provisions test content and tests server quota.
+    let trusted = connector(Some(&certificates.join("ca.pem")));
+    let auth = login(&trusted, address, a.as_str(), PASSWORD_A).await;
+    let data = b"abc";
+    let digest = hex(&Sha256::digest(data));
+    let ok = request(
+        &trusted,
+        address,
+        "POST",
+        "/v1/upload",
+        &[
+            ("Authorization", auth.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("X-HomeCloud-Folder", root_a.as_str()),
+            ("X-HomeCloud-Label", "document.txt"),
+            ("X-HomeCloud-SHA256", &digest),
+        ],
+        data,
+    )
+    .await;
+    assert_eq!(ok.status, 201);
+    let extra = hex(&Sha256::digest(b"x"));
+    let quota = request(
+        &trusted,
+        address,
+        "POST",
+        "/v1/upload",
+        &[
+            ("Authorization", auth.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("X-HomeCloud-Folder", root_a.as_str()),
+            ("X-HomeCloud-Label", "too-many.txt"),
+            ("X-HomeCloud-SHA256", &extra),
+        ],
+        b"x",
+    )
+    .await;
+    assert_eq!(quota.status, 413);
+    let raw: serde_json::Value = serde_json::from_slice(&ok.body).unwrap();
+    let id = FileId::new(raw["id"].as_str().unwrap()).unwrap();
+    let files = client.files(&root_a).await.unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].id, id);
+    assert_eq!(files[0].size_bytes, Some(3));
+    assert!(matches!(
+        client_b.download(&id).await,
+        Err(ClientError::Refused)
+    ));
+    let download = client.download(&id).await.unwrap();
+    assert_eq!(&download.bytes[..], data);
+    assert_eq!(download.digest.as_str(), digest);
+    client.disconnect().await.unwrap();
+    assert!(!client.has_session());
+    assert!(matches!(
+        client.download(&id).await,
+        Err(ClientError::Refused)
+    ));
+    // A disconnected client has no cached listing authority. Re-login explicit.
+    client.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    assert!(matches!(
+        client.download(&id).await,
+        Err(ClientError::Refused)
+    ));
+    client.roots().await.unwrap();
+    client.files(&root_a).await.unwrap();
+    // Server stops: the next real request fails offline and invalidates local state.
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert!(matches!(
+        client.download(&id).await,
+        Err(ClientError::Offline)
+    ));
+    assert!(!client.has_session());
+    assert!(matches!(
+        client_b.disconnect().await,
+        Err(ClientError::Offline)
+    ));
+    assert!(!client_b.has_session());
+}

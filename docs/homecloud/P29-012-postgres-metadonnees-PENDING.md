@@ -112,61 +112,49 @@ https://www.postgresql.org/docs/17/explicit-locking.html
 https://www.postgresql.org/docs/current/transaction-iso.html
 https://www.postgresql.org/docs/current/auth-pg-hba-conf.html
 
-## Intégration CI proposée (pas de workflow modifié sur cette branche)
+## Intégration CI proposée (merge serveur/client/PostgreSQL)
 
-Conserver exactement le CI optimisé V2 avec cache trusted/cleanup release,
-Linux feature HTTPS et Windows défaut. Un **job Linux PostgreSQL** distinct
-peut utiliser l'image officielle pin digest vérifié :
+Conserver exactement le CI optimisé V2, cache trusted/cleanup release,
+Linux feature HTTPS + client + PG, Windows client sans serveur/PG.
+Le script CI Docker séparé `scripts/test-postgres-docker-fixture.sh`
+n'accepte aucun argument ni daemon externe ; garde runner GitHub-hosted
+Linux éphémère, Docker daemon local explicitement via socket Unix. Il
+utilise l'image officielle pin digest vérifié, **pas** de Docker publish :
+le contrôle PostgreSQL existant exige que le serveur lui-même voie
+`inet_server_addr()=127.0.0.1` et le port exact. Le mapping bridge
+localhost:port→IP conteneur:5432 ne satisfait pas cela et ne doit pas
+conduire à affaiblir la validation.
+
+Sur ce runner isolé seulement, `--network host` et PostgreSQL
+`-h 127.0.0.1 -p <port éphémère>` ; le script contrôle réellement
+`SHOW listen_addresses` et `SHOW port` avant création du rôle de
+fixture. Aucun volume utilisateur ou hôte monté, aucune exposition
+réseau externe, stockage tmpfs, mots de passe aléatoires fichier 0600,
+pas de Docker inspect ni de log de secret, rôle NOSUPERUSER et DB unique,
+arrêt trap du seul conteneur créé. Source : documentation Docker
+https://docs.docker.com/engine/network/drivers/host/ et
+https://docs.docker.com/engine/network/port-publishing/.
 
 ```yaml
-# À intégrer uniquement au workflow courant recombiné, pas à l'ancienne base.
-# Checkout et actions restent les mêmes versions épinglées que le CI V2.
-postgres-homecloud:
-  name: PostgreSQL HomeCloud (fixture Linux)
-  runs-on: ubuntu-latest
-  timeout-minutes: 20
-  services:
-    postgres:
-      image: postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
-      env:
-        POSTGRES_USER: fixture_admin
-        POSTGRES_PASSWORD: fixture-only-ci-admin-not-a-real-secret
-        POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
-      ports:
-        - "127.0.0.1:35432:5432"
-      options: >-
-        --health-cmd "pg_isready -U fixture_admin -d postgres"
-        --health-interval 5s --health-timeout 5s --health-retries 12
-  steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      with:
-        persist-credentials: false
-    - name: Installer Rust stable/rustfmt
-      run: rustup toolchain install stable --profile minimal --component rustfmt
-    - name: Préparer rôle PostgreSQL de recette non-superuser
-      shell: bash
-      env:
-        FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
-      run: |
-        set -euo pipefail
-        password=$(openssl rand -hex 24)
-        echo "::add-mask::$password"
-        printf "CREATE ROLE df_homecloud_fixture LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '%s';\nCREATE DATABASE df_homecloud_fixture OWNER df_homecloud_fixture;\n" "$password" |
-          docker exec -i "$FIXTURE_CONTAINER" psql -X -U fixture_admin -d postgres -q -v ON_ERROR_STOP=1
-        printf 'DISKFORGE_PG_FIXTURE=1\nDISKFORGE_PG_FIXTURE_PORT=35432\nDISKFORGE_PG_FIXTURE_PASSWORD=%s\n' "$password" >> "$GITHUB_ENV"
-    - name: Tests PostgreSQL réels et HTTPS loopback
-      run: cargo +stable test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features postgres-metadata,loopback-server
-    - name: Lockfile inchangé
-      run: git diff --exit-code -- crates/diskforge-homecloud/Cargo.lock
+# Étape Linux uniquement, à intégrer au workflow courant sans modifier
+# les autres conditions, pins/permissions, checksums ni nettoyage cache.
+- name: Tester HomeCloud PostgreSQL + HTTPS + client (fixture)
+  shell: bash
+  run: |
+    cargo +stable fetch --locked --manifest-path crates/diskforge-homecloud/Cargo.toml
+    bash crates/diskforge-homecloud/scripts/test-postgres-docker-fixture.sh
 ```
 
-Docker Registry officiel, index tag vérifié SHA-256 du manifeste :
+Docker Registry officiel, tag `postgres:17.12-bookworm`, SHA-256 du
+manifest index vérifié :
 b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8 ;
 manifest Linux/amd64 c971265bf9c7e0a53d124a8d1d08ec8ced4d51476eba8ae119301a925f8b83f5.
-Ce job proposé n'est pas exécuté ici (Docker absent) ; la recette PostgreSQL
-locale réelle utilise les packages Debian officiels. Ne jamais substituer
-un faux résultat statique à la preuve DB réelle. Aucun secret utilisateur
-ni image privée nécessaire.
+Docker absent de l'environnement de recette locale : la syntaxe Bash a
+été validée, ce script Docker reste à exécuter sur CI, pas une preuve
+d'exécution. La recette PG réelle locale utilise PostgreSQL 17.12
+officiel Debian et le script local `test-postgres-fixture.sh` (désormais
+features PostgreSQL+HTTPS+client). Ne pas substituer un faux résultat
+statique au contrôle réel obligatoire.
 
 **Résultat observé final :** script de recette réellement exécuté deux
 fois sur de nouveaux clusters PostgreSQL 17.12 éphémères. Suite combinée

@@ -7,6 +7,46 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// Explicit, finite logical byte budget for one native backup. Not a
+/// persistent quota, reservation, retained bytes counter or volume limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackupQuota(u32);
+const QUOTA_ERROR: &str = "Quota de sauvegarde dépassé.";
+const CAPACITY_ERROR: &str = "Espace disponible insuffisant pour la sauvegarde (marge incluse).";
+impl BackupQuota {
+    pub fn from_mib(mib: u32) -> Result<Self, String> {
+        if [64, 256, 1024].contains(&mib) {
+            Ok(Self(mib))
+        } else {
+            Err("Quota de sauvegarde invalide.".into())
+        }
+    }
+    pub fn mib(self) -> u32 {
+        self.0
+    }
+    pub fn bytes(self) -> u64 {
+        u64::from(self.0) * 1024 * 1024
+    }
+    fn check(self, size: u64) -> Result<(), String> {
+        if size > self.bytes() || size > super::reports::MAX_RESTORE_BYTES {
+            Err(QUOTA_ERROR.into())
+        } else {
+            Ok(())
+        }
+    }
+    pub(super) fn check_capacity(self, size: u64, available: u64) -> Result<(), String> {
+        self.check(size)?;
+        if size
+            .checked_add(SPACE_MARGIN)
+            .is_none_or(|required| required > available)
+        {
+            Err(CAPACITY_ERROR.into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
 pub type TransferSnapshot = TransferRecord;
 
 pub struct PreparedTransfer {
@@ -19,6 +59,10 @@ pub struct PreparedTransfer {
     name: String,
     size: u64,
     available: u64,
+    #[cfg(windows)]
+    origin: TransferOrigin,
+    #[cfg(windows)]
+    backup_quota: Option<BackupQuota>,
 }
 impl PreparedTransfer {
     pub fn preview(&self) -> String {
@@ -26,23 +70,125 @@ impl PreparedTransfer {
     }
 }
 
+/// Generate exactly one confirmed, unused destination name before any write.
+/// Never use a renderer path/name, silently truncate, or retry after confirmation.
+#[cfg(any(windows, test))]
+pub(super) fn choose_distinct_name(dir: &Dir, original: &str) -> Result<String, String> {
+    if !journal::safe_name(original) {
+        return Err("Nom source non autorisé.".into());
+    }
+    let path = Path::new(original);
+    let stem = path
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .ok_or("Nom source invalide.")?;
+    let extension = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .map(|v| format!(".{v}"))
+        .unwrap_or_default();
+    for index in 1..=100 {
+        let candidate = format!("{stem} - copie distincte {index:03}{extension}");
+        if !journal::safe_name(&candidate) {
+            return Err("Nom de copie distincte trop long ou non autorisé.".into());
+        }
+        match journal::require_absent(dir, &candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Destination refusée : {e}")),
+        }
+    }
+    Err("Aucun nom distinct libre parmi les 100 candidats. Choisissez un autre dossier.".into())
+}
 /// Must be called only after native selection of one file and destination folder.
 pub fn prepare_transfer(source: PathBuf, dest: PathBuf) -> Result<PreparedTransfer, String> {
+    prepare_transfer_mode(source, dest, false, None)
+}
+/// Separate native-only mode for conserving conflicting versions. The chosen
+/// filename is fixed before the confirmation and the common worker rechecks it.
+pub fn prepare_distinct_transfer(
+    source: PathBuf,
+    dest: PathBuf,
+) -> Result<PreparedTransfer, String> {
+    prepare_transfer_mode(source, dest, true, None)
+}
+/// Single-file backup is the same distinct copy, but bounded by the
+/// existing restoration limit before any native confirmation/publication.
+pub fn prepare_sync_backup(source: PathBuf, dest: PathBuf) -> Result<PreparedTransfer, String> {
+    prepare_sync_backup_with_quota(source, dest, BackupQuota::from_mib(1024)?)
+}
+pub fn prepare_sync_backup_with_quota(
+    source: PathBuf,
+    dest: PathBuf,
+    quota: BackupQuota,
+) -> Result<PreparedTransfer, String> {
+    prepare_transfer_mode(source, dest, true, Some(quota))
+}
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+    #[test]
+    fn backup_size_limits_match_recovery_and_capacity() {
+        for value in [64, 256, 1024] {
+            let quota = BackupQuota::from_mib(value).unwrap();
+            assert!(quota.check(0).is_ok());
+            assert!(quota.check(quota.bytes()).is_ok());
+            assert_eq!(quota.check(quota.bytes() + 1).unwrap_err(), QUOTA_ERROR);
+            assert!(quota
+                .check_capacity(quota.bytes(), quota.bytes() + SPACE_MARGIN)
+                .is_ok());
+            assert_eq!(
+                quota
+                    .check_capacity(quota.bytes(), quota.bytes() + SPACE_MARGIN - 1)
+                    .unwrap_err(),
+                CAPACITY_ERROR
+            );
+        }
+        assert_eq!(
+            BackupQuota::from_mib(1024).unwrap().bytes(),
+            super::super::reports::MAX_RESTORE_BYTES
+        );
+        for value in [0, 1, 63, 65, 1025, u32::MAX] {
+            assert!(BackupQuota::from_mib(value).is_err());
+        }
+        assert!(BackupQuota::from_mib(1024)
+            .unwrap()
+            .check(u64::MAX)
+            .is_err());
+    }
+}
+fn prepare_transfer_mode(
+    source: PathBuf,
+    dest: PathBuf,
+    distinct: bool,
+    backup_quota: Option<BackupQuota>,
+) -> Result<PreparedTransfer, String> {
     #[cfg(windows)]
     {
         if !journal::safe_display_path(&source) || !journal::safe_display_path(&dest) {
             return Err("Chemin de confirmation ambigu ou non représentable.".into());
         }
         let file = windows::open_source(&source)?;
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        if let Some(quota) = backup_quota {
+            quota.check(size)?;
+        }
         let dir = windows::open_destination(&dest)?;
         let name = source
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or("Nom source invalide")?
             .to_owned();
+        let name = if distinct {
+            choose_distinct_name(&dir, &name)?
+        } else {
+            name
+        };
         journal::require_absent(&dir, &name).map_err(|e| format!("Destination refusée : {e}"))?;
-        let size = file.metadata().map_err(|e| e.to_string())?.len();
         let available = windows::available(&dir, &dest)?;
+        if let Some(quota) = backup_quota {
+            quota.check_capacity(size, available)?;
+        }
         if size > crate::JS_MAX || size.checked_add(SPACE_MARGIN).is_none_or(|n| n > available) {
             return Err("Espace insuffisant ou taille hors limite.".into());
         }
@@ -54,11 +200,17 @@ pub fn prepare_transfer(source: PathBuf, dest: PathBuf) -> Result<PreparedTransf
             name,
             size,
             available,
+            origin: if distinct {
+                TransferOrigin::SyncForgeDistinct
+            } else {
+                TransferOrigin::Unknown
+            },
+            backup_quota,
         })
     }
     #[cfg(not(windows))]
     {
-        let _ = (source, dest);
+        let _ = (source, dest, distinct, backup_quota);
         Err("Transfert natif V0.4 réservé à Windows NTFS local.".into())
     }
 }
@@ -138,6 +290,9 @@ impl SelectionPermit {
             let available = windows::available(&plan.destination, &plan.dest_path)?;
             journal::require_absent(&plan.destination, &plan.name)
                 .map_err(|e| format!("Destination refusée : {e}"))?;
+            if let Some(quota) = plan.backup_quota {
+                quota.check_capacity(plan.size, available)?;
+            }
             if plan
                 .size
                 .checked_add(SPACE_MARGIN)
@@ -146,13 +301,14 @@ impl SelectionPermit {
                 return Err("Espace disponible insuffisant.".into());
             }
             let journal = Journal::open(journal_path)?;
-            let record = journal.plan(
+            let record = journal.plan_with_origin(
                 plan.source_path.to_str().ok_or("Chemin source invalide")?,
                 plan.dest_path
                     .join(&plan.name)
                     .to_str()
                     .ok_or("Chemin cible invalide")?,
                 plan.size,
+                plan.origin,
             )?;
             let mut active_record = record.clone();
             active_record.status = "copying".into();
@@ -168,7 +324,36 @@ impl SelectionPermit {
             inner.current = Some(active_record.clone());
             let job=thread::Builder::new().name("diskforge-transfer".into()).spawn(move|| {
                 let worker_state=state.clone();let id=record.id;let fallback=record.clone();
-                let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||journal::execute_with_publisher(&journal,record,&mut plan.source,&plan.destination,&plan.name,available,&cancel_worker,|p| {if let Ok(mut inner)=worker_state.0.lock(){if let Some(current)=inner.current.as_mut().filter(|r|r.id==id){current.copied_bytes=p.copied_bytes;}}},windows::publish)));
+                let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // For a budgeted backup, revalidate free space and both
+                    // selected identities again in the worker immediately
+                    // before any content write, never trust the earlier free
+                    // space snapshot. A refused preflight is journalled with
+                    // no part, no write, no new destination.
+                    let free=if let Some(quota)=plan.backup_quota{
+                        let check=windows::revalidate_source(&plan.source,&plan.source_path,plan.size)
+                            .and_then(|_|windows::available(&plan.destination,&plan.dest_path))
+                            .and_then(|fresh|quota.check_capacity(plan.size,fresh).map(|_|fresh));
+                        match check{
+                            Ok(fresh) if !cancel_worker.is_cancelled()=>fresh,
+                            Ok(_)=>return journal::fail_preflight(&journal,record,"Annulation avant écriture.",true),
+                            Err(_)=>return journal::fail_preflight(&journal,record,"Préflight sauvegarde refusé : capacité ou sélection modifiée.",cancel_worker.is_cancelled()),
+                        }
+                    }else{available};
+                    let dest_path=&plan.dest_path;
+                    let budgeted=plan.backup_quota.is_some();
+                    journal::execute_with_publisher(&journal,record,&mut plan.source,&plan.destination,&plan.name,free,&cancel_worker,|p| {if let Ok(mut inner)=worker_state.0.lock(){if let Some(current)=inner.current.as_mut().filter(|r|r.id==id){current.copied_bytes=p.copied_bytes;}}},|part,dir,name|{
+                        if budgeted{
+                            // Renaming the allocated part doesn't need another
+                            // full file's capacity, but require the margin and
+                            // identity to remain available before publication.
+                            let free=windows::available(dir,dest_path).map_err(io::Error::other)?;
+                            if free<SPACE_MARGIN{return Err(io::Error::new(io::ErrorKind::StorageFull,"Marge de sécurité indisponible avant publication."));}
+                            windows::revalidate_partial(dir,part)?;
+                        }
+                        windows::publish(part,dir,name)
+                    })
+                }));
                 let terminal=match result {Ok(Ok(record))=>record,other=>{let mut known=journal.get(id).unwrap_or(fallback);known.status="failed".into();known.error=Some(match other{Ok(Err(e))=>e,_=>"Transfert interrompu : résultat incertain, consulter le journal.".into()});known}};
                 if let Ok(mut inner)=state.0.lock(){inner.current=Some(terminal);inner.active=None;}
             });

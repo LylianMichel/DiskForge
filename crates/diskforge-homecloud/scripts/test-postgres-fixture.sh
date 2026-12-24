@@ -71,4 +71,4 @@ MANIFEST=$(realpath -- "$(dirname -- "${BASH_SOURCE[0]}")/../Cargo.toml")
 DISKFORGE_PG_FIXTURE=1 DISKFORGE_PG_FIXTURE_PORT="$PORT" \
 DISKFORGE_PG_FIXTURE_PASSWORD="$(cat "$RUN/fixture.secret")" \
 cargo test --release --locked --offline --manifest-path "$MANIFEST" \
-  --features postgres-metadata,loopback-server
+  --features postgres-metadata,loopback-server,loopback-client
