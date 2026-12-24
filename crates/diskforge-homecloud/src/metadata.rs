@@ -12,7 +12,9 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 const MIGRATION: &str = include_str!("../migrations/001_metadata_sqlite.sql");
 const QUOTA_MIGRATION: &str = include_str!("../migrations/002_upload_quota_sqlite.sql");
 const ORG_MIGRATION: &str = include_str!("../migrations/003_organization_sqlite.sql");
+mod catalog;
 mod organization;
+pub use catalog::{CatalogItem, CatalogPage, CatalogRef, CatalogRequest};
 pub use organization::{FileObservation, FolderObservation, OrganizationError};
 const MAX_ROWS: usize = 128;
 
