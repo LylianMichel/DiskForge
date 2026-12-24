@@ -70,6 +70,33 @@ pub fn prepare_distinct_transfer(
 ) -> Result<PreparedTransfer, String> {
     prepare_transfer_mode(source, dest, true)
 }
+/// Single-file backup is the same distinct copy, but bounded by the
+/// existing restoration limit before any native confirmation/publication.
+pub fn prepare_sync_backup(source: PathBuf, dest: PathBuf) -> Result<PreparedTransfer, String> {
+    let plan = prepare_distinct_transfer(source, dest)?;
+    check_backup_size(plan.size)?;
+    Ok(plan)
+}
+fn check_backup_size(size: u64) -> Result<(), String> {
+    if size > super::reports::MAX_RESTORE_BYTES {
+        Err(
+            "Sauvegarde mono-fichier limitée à 1 Gio pour permettre une récupération vérifiée."
+                .into(),
+        )
+    } else {
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+    #[test]
+    fn backup_size_limits_match_recovery() {
+        assert!(check_backup_size(0).is_ok());
+        assert!(check_backup_size(super::super::reports::MAX_RESTORE_BYTES).is_ok());
+        assert!(check_backup_size(super::super::reports::MAX_RESTORE_BYTES + 1).is_err());
+    }
+}
 fn prepare_transfer_mode(
     source: PathBuf,
     dest: PathBuf,

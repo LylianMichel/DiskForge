@@ -114,9 +114,27 @@ pub async fn restore_report(
     id: u64,
     state: State<'_, NativeTransferState>,
 ) -> Result<Option<reports::ReportRow>, String> {
+    run_restore(app, id, state, false).await
+}
+
+#[tauri::command]
+pub async fn restore_sync_backup(
+    app: AppHandle,
+    id: u64,
+    state: State<'_, NativeTransferState>,
+) -> Result<Option<reports::ReportRow>, String> {
+    run_restore(app, id, state, true).await
+}
+
+async fn run_restore(
+    app: AppHandle,
+    id: u64,
+    state: State<'_, NativeTransferState>,
+    sync_only: bool,
+) -> Result<Option<reports::ReportRow>, String> {
     #[cfg(not(windows))]
     {
-        let _ = (app, id, state);
+        let _ = (app, id, state, sync_only);
         Err("Restauration native disponible uniquement sur Windows NTFS.".into())
     }
     #[cfg(windows)]
@@ -126,6 +144,9 @@ pub async fn restore_report(
         let path = journal_path(&app)?;
         tauri::async_runtime::spawn_blocking(move || {
             let _permit = permit;
+            if sync_only {
+                reports::validate_sync_restore_id(&path, id)?;
+            }
             let backup = match app
                 .dialog()
                 .file()
@@ -147,11 +168,19 @@ pub async fn restore_report(
                 Some(FilePath::Path(p)) => p,
                 Some(_) => return Err("Chemin local requis.".into()),
             };
-            let plan = reports::prepare_restore(&path, id, backup, dest)?;
+            let plan = if sync_only {
+                reports::prepare_sync_restore(&path, id, backup, dest)?
+            } else {
+                reports::prepare_restore(&path, id, backup, dest)?
+            };
             if !app
                 .dialog()
                 .message(plan.preview())
-                .title("DiskForge — confirmer la copie de restauration")
+                .title(if sync_only {
+                    "SyncForge — confirmer la récupération mono-fichier"
+                } else {
+                    "DiskForge — confirmer la copie de restauration"
+                })
                 .buttons(MessageDialogButtons::OkCancel)
                 .blocking_show()
             {

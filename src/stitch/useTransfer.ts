@@ -10,6 +10,7 @@ export type TransferAttempt={kind:"started";id:number}|{kind:"cancelled"|"refuse
 export function useTransfer(api:NativeApi|null) {
   const available=typeof api?.chooseTransfer==="function";
   const distinctAvailable=typeof api?.chooseDistinctCopy==="function";
+  const backupAvailable=typeof api?.chooseSyncBackup==="function";
   const canCancel=typeof api?.cancelTransfer==="function";
   const [observing,setObserving]=useState(false);
   const [job,setJob]=useState<TransferRecord|null>(null);
@@ -48,14 +49,14 @@ export function useTransfer(api:NativeApi|null) {
     return()=>{stopped=true;window.clearTimeout(timer);};
   },[api,observing,busy,cancelling,retry]);
 
-  async function choose(distinct=false):Promise<TransferAttempt> {
-    if(!api||!(distinct?distinctAvailable:available)||lock.current||cancelLock.current||active||directoryLock.current||syncLock.current)return {kind:"blocked"};
+  async function choose(distinct=false,backup=false):Promise<TransferAttempt> {
+    if(!api||!(backup?backupAvailable:distinct?distinctAvailable:available)||lock.current||cancelLock.current||active||directoryLock.current||syncLock.current)return {kind:"blocked"};
     lock.current=true;generation.current++;setObserving(true);setBusy(true);
     setOperationError("");setStatusError("");setNotice("");setUnconfirmedAttempt(true);
     try{
       // Do not pass an EntryRef, search result, root, filename or confirmation
       // boolean. The backend must pick source and destination and confirm again.
-      const current=await (distinct?api.chooseDistinctCopy!():api.chooseTransfer());
+      const current=await (backup?api.chooseSyncBackup!():distinct?api.chooseDistinctCopy!():api.chooseTransfer());
       if(!alive.current)return {kind:"blocked"};
       if(current){
         if(!Number.isSafeInteger(current.id)||current.id<=0||current.id===job?.id){
@@ -91,6 +92,6 @@ export function useTransfer(api:NativeApi|null) {
     if(lock.current||cancelLock.current)return;
     generation.current++;setOperationError("");setStatusError("");setNotice("");setObserving(true);setRetry(v=>v+1);
   };
-  return {available,distinctAvailable,canCancel,job,busy,active,cancelling,directoryBusy,syncBusy,error:operationError||statusError,notice,unconfirmedAttempt,observe,choose,cancel,refresh,comparisonBusy,previewBusy};
+  return {available,distinctAvailable,backupAvailable,chooseBackup:()=>choose(true,true),canCancel,job,busy,active,cancelling,directoryBusy,syncBusy,error:operationError||statusError,notice,unconfirmedAttempt,observe,choose,cancel,refresh,comparisonBusy,previewBusy};
 }
 export type NativeTransferState=ReturnType<typeof useTransfer>;

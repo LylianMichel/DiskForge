@@ -45,6 +45,7 @@ export interface TransferRecord {
   id:number; source:string; destination:string; total_bytes:number; copied_bytes:number;
   status:"planned"|"copying"|"verified"|"published"|"interrupted"|"failed"|"verified_unpublished";
   partial_name:string|null; sha256:string|null; error:string|null; updated_at:number;
+  origin?:"unknown"|"sync_forge_distinct";
 }
 export type GameClient = "steam"|"epic_games"|"battle_net"|"xbox"|"riot"|"unknown";
 export type GameMigrationDecision = "official_client_guide"|"unsupported_client"|"unknown_client"|"installation_unverified"|"installation_absent"|"permission_denied"|"protected_system"|"link_or_remote"|"source_unverified"|"protection_restricted"|"protection_unverified";
@@ -65,6 +66,7 @@ export interface NativeApi {
   chooseGameLibrary(client:GameClient):Promise<GameLibraryReport|null>;
   chooseTransfer():Promise<TransferRecord|null>;
   chooseDistinctCopy?():Promise<TransferRecord|null>;
+  chooseSyncBackup?():Promise<TransferRecord|null>;
   transferStatus():Promise<TransferRecord|null>;
   cancelTransfer(id:number):Promise<void>;
   transferHistory():Promise<TransferRecord[]>;
@@ -93,6 +95,7 @@ export const nativeApi: NativeApi = {
   chooseGameLibrary:client=>invoke("choose_game_library",{client}),
   chooseTransfer:()=>invoke("choose_and_start_transfer"),
   chooseDistinctCopy:()=>invoke("choose_and_start_distinct_copy"),
+  chooseSyncBackup:()=>invoke("choose_and_start_sync_backup"),
   transferStatus:()=>invoke("transfer_status"),
   cancelTransfer:id=>invoke("cancel_transfer",{id}),
   transferHistory:()=>invoke("transfer_history"),
