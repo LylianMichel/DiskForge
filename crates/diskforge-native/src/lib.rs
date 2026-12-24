@@ -1,4 +1,6 @@
 //! Native scan sessions. The renderer never supplies a filesystem path.
+#[cfg(feature = "application-inventory")]
+pub mod application_inventory;
 mod cache;
 pub mod contracts;
 pub mod directory_classification;
@@ -7,10 +9,14 @@ pub mod games;
 pub mod migration_policy;
 pub mod path_policy;
 mod scan_index;
+// Option santé : compilée uniquement par les tests, jamais par le runtime.
+#[cfg(test)]
+mod storage_health_probe;
 pub mod transfer;
 pub use duplicates::{DuplicatePage, DuplicatePaths, DuplicateSummary, GroupDecision};
 mod visualization;
 mod volume;
+pub mod volume_browse;
 use diskforge_domain::{EntryKind, ScanStatus};
 use diskforge_scanner::{
     start_scan, validate_selected_directory, CancellationToken, ScanLimits, ScanReport,
@@ -366,12 +372,69 @@ pub struct SelectionPermit {
 }
 
 impl SelectionPermit {
-    pub fn start(mut self, selected_root: PathBuf) -> Result<ScanStart, String> {
+    pub fn start(self, selected_root: PathBuf) -> Result<ScanStart, String> {
         validate_selection(&selected_root)?;
         let root = selected_root
             .to_str()
             .ok_or("Chemin non pris en charge.")?
             .to_owned();
+        self.start_worker(root, move |cancel| {
+            start_scan(selected_root, ScanLimits::default(), cancel)
+        })
+    }
+    #[cfg(windows)]
+    pub(crate) fn start_volume(
+        self,
+        binding: volume_browse::VolumeBinding,
+        root: cap_std::fs::Dir,
+        scope: diskforge_scanner::volume_scope::VolumeScope,
+    ) -> Result<ScanStart, String> {
+        let display = binding
+            .root()
+            .to_str()
+            .ok_or("Lecteur non pris en charge.")?
+            .to_owned();
+        self.start_worker(display, move |cancel| {
+            std::thread::Builder::new()
+                .name("diskforge-scan".into())
+                .spawn(move || {
+                    use diskforge_scanner::{
+                        scan_opened_volume_metadata, ScanIssue, ScanIssueKind,
+                    };
+                    let selected = binding.root().to_owned();
+                    let failed = || ScanReport {
+                        root: selected.clone(),
+                        status: ScanStatus::Failed,
+                        complete: false,
+                        entries: vec![],
+                        allocations: vec![],
+                        issues: vec![ScanIssue {
+                            path: selected.clone(),
+                            kind: ScanIssueKind::VolumeIdentityChanged,
+                        }],
+                    };
+                    if binding.reopen().is_err() {
+                        return failed();
+                    }
+                    let result = scan_opened_volume_metadata(
+                        &selected,
+                        &root,
+                        ScanLimits::default(),
+                        &cancel,
+                        &scope,
+                    );
+                    if binding.reopen().is_err() {
+                        return failed();
+                    }
+                    result
+                })
+        })
+    }
+    fn start_worker(
+        mut self,
+        root: String,
+        launch: impl FnOnce(CancellationToken) -> std::io::Result<JoinHandle<ScanReport>>,
+    ) -> Result<ScanStart, String> {
         let mut inner = self.state.lock()?;
         if !inner.selecting || inner.active.is_some() {
             return Err("La sélection n'est plus disponible.".into());
@@ -382,8 +445,7 @@ impl SelectionPermit {
             .and_then(js_number)
             .ok_or("Nombre maximal de scans atteint.")?;
         let cancel = CancellationToken::default();
-        let worker = start_scan(selected_root, ScanLimits::default(), cancel.clone())
-            .map_err(|_| "Impossible de démarrer le scan.")?;
+        let worker = launch(cancel.clone()).map_err(|_| "Impossible de démarrer le scan.")?;
         inner.last_id = id;
         inner.latest = None; // Never keep previous result paths alongside a new scan.
         inner.duplicate_result = None;
@@ -770,4 +832,7 @@ mod tests {
 }
 
 pub mod fileforge;
+pub mod fileforge_edits;
+pub mod fileforge_live;
+pub mod fileforge_search;
 pub mod fileforge_session_fixture;

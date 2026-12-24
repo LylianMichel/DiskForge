@@ -71,3 +71,85 @@ Le ticket #190 prépare seulement le passage contrôlé au gestionnaire Windows.
 
 - 11/11 tests ciblés Rust Linux réussis sur observations synthétiques (24/12/2026).
 - Aucune collecte ni mesure Windows réellement exécutée.
+
+## Tranche native Windows — option toujours OFF
+
+Le statut d'origine ci-dessus décrit la préparation historique. Cette
+tranche ajoute le vrai adaptateur Rust `diskforge_native::application_inventory`
+derrière la feature Cargo **application-inventory** désactivée par défaut.
+Il n'est associé à aucune commande Tauri, aucun démarrage automatique ni
+aucun module PCForge/Store. Le futur hôte Rust doit obtenir le consentement
+natif explicite ; l'enum InventoryIntent n'est pas une preuve de consentement
+renderer et ne peut pas être désérialisé par IPC.
+
+- Sources physiques fixes : HKLM Uninstall Native64 et x86, HKCU Uninstall
+  partagé. La [table WOW64 Microsoft](https://learn.microsoft.com/windows/win32/winprog64/shared-registry-keys)
+  indique que HKCU\Software est partagé, hors sous-arbres redirigés
+  spécifiés. La vue HKCU x86 est donc marquée alias `SharedWithNative`
+  sans seconde collecte, ni duplication silencieuse. Les packages
+  utilisateur restent explicitement NotRequested ; inventaire partiel,
+  pas de revendication d'exhaustivité ARM32/MSIX.
+- [RegOpenKeyExW](https://learn.microsoft.com/windows/win32/api/winreg/nf-winreg-regopenkeyexw)
+  avec REG_OPTION_OPEN_LINK par **composant** et les mêmes flags WOW64,
+  uniquement KEY_QUERY_VALUE et KEY_ENUMERATE_SUB_KEYS. La présence d'un
+  SymbolicLinkValue ou toute erreur sur cette vérification refuse la
+  clé ; la cible n'est jamais lue. [Sémantique du lien MS-RRP](https://learn.microsoft.com/openspecs/windows_protocols/ms-rrp/d5ce9dcc-1f90-4f5a-b076-cc1d2c9b4195).
+  L'énumération [RegEnumKeyExW](https://learn.microsoft.com/windows/win32/api/winreg/nf-winreg-regenumkeyexw)
+  ne descend que d'un niveau, sans noms/path renderer ; handles fermés
+  en RAII. Pas de WMI Win32_Product, service, shell, commande ni élévation.
+- Cinq seules valeurs lues [RegQueryValueExW](https://learn.microsoft.com/windows/win32/api/winreg/nf-winreg-regqueryvalueexw) :
+  DisplayName, Publisher, DisplayVersion, WindowsInstaller, EstimatedSize.
+  Typage strict REG_SZ UTF-16 terminé et REG_DWORD 4 octets, aucune
+  expansion/résolution d'indirection. Taille bornée, pas de troncature,
+  NUL interne, Unicode invalide, chaîne vide ou chemin apparent refusés.
+  Pas UninstallString, QuietUninstallString, InstallLocation, noms
+  de comptes ou SID ; aucun chemin/identifiant de clé brut dans le DTO.
+- 10 000 **clés visitées** globalement même rejetées, durée coopérative
+  10 s et annulation avant racines/entre clés. Pas de thread forcé ni
+  garantie de timeout d'une API OS individuelle ; une annulation renvoie
+  aucun résultat courant. Horodatage/nombre d'entrées avant/après pour
+  signaler une modification ; ce n'est pas un snapshot atomique global.
+  Absence, accès refusé, lien, limite et erreur explicites ; observations
+  partielles non autorisantes. Champs optionnels incompatibles deviennent
+  inconnus et la qualité de collecte est partielle. Pas de journal/export.
+- Réutilisation du normaliseur original : GUID MSI exact même scope,
+  conflit conservateur, aucune fusion par nom. Non-MSI de vues ou scopes
+  distincts restent distincts et provenance explicite. Taille DWORD
+  EstimatedSize uniquement **estimation déclarée** en Kio, 0/invalide/
+  absent → inconnue, aucune mesure ni somme. Pas de scan de dossier.
+
+### Fixture native Windows autorisée et isolée
+
+L'adaptateur réel ne possède aucune fonction d'écriture. Les seules
+écritures se trouvent dans le module `#[cfg(test)]` et dans un test
+ignoré par défaut, lancé explicitement exclusivement sur runner GitHub
+hébergé Windows éphémère avec les quatre variables de garde. Ce test
+crée une clé volatile à GUID aléatoire **DiskForge-QA-…** sous HKCU Software,
+vérifie chemin physique exact et propriétaire token, ne touche jamais
+Uninstall réel. Une application, une cible sœur et un vrai lien limité à
+cette cible sont ajoutés uniquement dans la fixture. La même API de
+lecture et le refus OPEN_LINK sont ainsi testés sans scanner l'hôte.
+La commande sentinelle est un texte de fixture, jamais lue ni exécutée.
+Nettoyage par handles des seules clés nouvellement créées (pas de
+suppression récursive, pas de chemin externe, pas de fallback).
+Si la garde, le propriétaire, le lien ou le nettoyage échouent, la CI
+échoue : aucun succès silencieux. Le test ne doit jamais être lancé sur
+le PC utilisateur, ni dans un runner auto-hébergé. Les tests de domaine
+et décodeur mémoire sont indépendants du système.
+
+### Preuves de cette tranche (cloud)
+
+- 12/12 tests du domaine (11 historiques + alias/absence explicites),
+  puis 3/3 tests du crate natif (décodeur strict, estimation exacte,
+  projection sans ID brut, limites/annulation, partage sans double lecture)
+  exécutés réellement Linux avec Cargo locked/offline et CFLAGS=-O0.
+  Aucune API de registre sur Linux ; plateforme non Windows indisponible.
+- Typecheck **signatures uniquement** des fichiers Windows exacts et de
+  la fixture avec bindings windows-sys ARM64 MSVC et domaine réel ; seul
+  le type scanner CancellationToken était représenté par un stub de
+  signature pour éviter de dépendre d'un SDK C Windows sur le cloud.
+  Pas d'exécution ou compilation complète Windows revendiquée.
+- La CI Windows dédiée exige la présence exacte du test ignoré puis
+  l'exécution réussie d'un test réel. Registre Uninstall de l'utilisateur,
+  validation des vues x64/ARM64 et affichage dans une vraie fenêtre
+  restent à vérifier après consentement et gates. Pas de GO/activation.

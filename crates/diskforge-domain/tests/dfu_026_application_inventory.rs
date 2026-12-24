@@ -225,3 +225,39 @@ fn coverage_is_explicit_and_never_grants_exclusive_size() {
     assert_eq!(partial.sources[&USER64], SourceStatus::Partial);
     assert!(partial.partial());
 }
+
+#[test]
+fn shared_alias_and_absence_are_explicit_and_never_grant_bytes() {
+    let report = normalize_inventory(vec![
+        SourceBatch {
+            source: MACHINE64,
+            status: SourceStatus::NotPresent,
+            observations: vec![],
+        },
+        SourceBatch {
+            source: USER64,
+            status: SourceStatus::Observed,
+            observations: vec![],
+        },
+        SourceBatch {
+            source: InventorySource::UninstallRegistry(
+                RegistryScope::CurrentUser,
+                RegistryView::X86,
+            ),
+            status: SourceStatus::SharedWithNative,
+            observations: vec![],
+        },
+    ])
+    .unwrap();
+    assert_eq!(report.sources[&MACHINE64], SourceStatus::NotPresent);
+    assert!(report.partial()); // other sources not requested
+    assert_eq!(report.total_bytes(), None);
+    assert_eq!(
+        normalize_inventory(vec![SourceBatch {
+            source: MACHINE64,
+            status: SourceStatus::SharedWithNative,
+            observations: vec![]
+        }]),
+        Err(InventoryError::UnexpectedRecords)
+    );
+}

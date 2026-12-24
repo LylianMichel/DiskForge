@@ -1,6 +1,11 @@
 //! Native IPC: no renderer-supplied path, no filesystem plugin permissions.
 pub mod directory_compare;
+pub mod fileforge;
+pub mod fileforge_edits;
+pub mod fileforge_search;
+pub mod games_discovery;
 pub(crate) mod reports;
+pub mod volume_browse;
 use diskforge_native::{
     FileFilters, FilePage, NativeScanState, NativeVolume, ScanSnapshot, ScanStart,
 };
@@ -203,9 +208,41 @@ pub async fn choose_and_start_transfer(
     app: AppHandle,
     state: State<'_, diskforge_native::transfer::NativeTransferState>,
 ) -> Result<Option<diskforge_native::transfer::TransferSnapshot>, String> {
+    run_native_copy(app, state, CopyMode::Standard).await
+}
+
+#[tauri::command]
+pub async fn choose_and_start_distinct_copy(
+    app: AppHandle,
+    state: State<'_, diskforge_native::transfer::NativeTransferState>,
+) -> Result<Option<diskforge_native::transfer::TransferSnapshot>, String> {
+    run_native_copy(app, state, CopyMode::Distinct).await
+}
+
+#[tauri::command]
+pub async fn choose_and_start_sync_backup(
+    app: AppHandle,
+    state: State<'_, diskforge_native::transfer::NativeTransferState>,
+    quota_mib: u32,
+) -> Result<Option<diskforge_native::transfer::TransferSnapshot>, String> {
+    let quota = diskforge_native::transfer::BackupQuota::from_mib(quota_mib)?;
+    run_native_copy(app, state, CopyMode::Backup(quota)).await
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyMode {
+    Standard,
+    Distinct,
+    Backup(diskforge_native::transfer::BackupQuota),
+}
+
+async fn run_native_copy(
+    app: AppHandle,
+    state: State<'_, diskforge_native::transfer::NativeTransferState>,
+    mode: CopyMode,
+) -> Result<Option<diskforge_native::transfer::TransferSnapshot>, String> {
     #[cfg(not(windows))]
     {
-        let _ = (app, state);
+        let _ = (app, state, mode);
         return Err("Copie native V0.4 réservée à Windows NTFS local.".into());
     }
     #[cfg(windows)]
@@ -235,11 +272,20 @@ pub async fn choose_and_start_transfer(
                 Some(FilePath::Path(p)) => p,
                 Some(_) => return Err("Chemin local requis.".into()),
             };
-            let plan = diskforge_native::transfer::prepare_transfer(source, dest)?;
+            let plan=match mode{
+                CopyMode::Standard=>diskforge_native::transfer::prepare_transfer(source,dest)?,
+                CopyMode::Distinct=>diskforge_native::transfer::prepare_distinct_transfer(source,dest)?,
+                CopyMode::Backup(quota)=>diskforge_native::transfer::prepare_sync_backup_with_quota(source,dest,quota)?,
+            };
+            let (preview,title)=match mode{
+                CopyMode::Standard=>(plan.preview(),"DiskForge — confirmer la copie"),
+                CopyMode::Distinct=>(format!("Conserver une copie distincte : le nom proposé ci-dessous est figé. En cas de collision tardive la publication est refusée ; aucun remplacement ni changement de nom automatique.\n\n{}",plan.preview()),"SyncForge — confirmer la copie distincte"),
+                CopyMode::Backup(quota)=>(format!("Sauvegarder un seul fichier (quota choisi : {} Mio de données logiques, marge de sécurité : 64 Kio) en copie distincte vérifiée. Le nom est figé ; aucun remplacement, aucune suppression, aucune sauvegarde complète de dossier. Le journal local conservera la preuve de copie.\n\n{}",quota.mib(),plan.preview()),"SyncForge — confirmer la sauvegarde mono-fichier"),
+            };
             if !app
                 .dialog()
-                .message(plan.preview())
-                .title("DiskForge — confirmer la copie")
+                .message(preview)
+                .title(title)
                 .buttons(MessageDialogButtons::OkCancel)
                 .blocking_show()
             {
@@ -268,6 +314,15 @@ pub fn cancel_transfer(
 }
 
 #[tauri::command]
+pub fn set_transfer_paused(
+    id: u64,
+    paused: bool,
+    state: State<'_, diskforge_native::transfer::NativeTransferState>,
+) -> Result<(), String> {
+    state.set_paused(id, paused)
+}
+
+#[tauri::command]
 pub async fn transfer_history(
     app: AppHandle,
 ) -> Result<Vec<diskforge_native::transfer::TransferRecord>, String> {
@@ -293,8 +348,7 @@ pub async fn choose_game_library(
     {
         let folder = client.folder()?;
         tauri::async_runtime::spawn_blocking(move || {
-            static PICKER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            let _guard = PICKER
+            let _guard = games_discovery::LIBRARY_ACCESS
                 .try_lock()
                 .map_err(|_| "Une bibliothèque est déjà en cours de lecture.")?;
             let selection = app

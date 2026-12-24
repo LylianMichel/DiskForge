@@ -1,0 +1,13 @@
+# P29-015 (#328) – tranche de réouverture NTFS et refus ADS (fixture)
+
+Cette tranche étend uniquement la preuve Windows #440/#458, sans rendre le service disponible. Le stockage Linux reste inchangé. Aucun IPC Tauri, réseau, port, permission de production, installation, compte, chemin utilisateur ni suppression automatique.
+
+- Vérifier le flux NTFS par handle, avec `GetFileInformationByHandleEx(FileStreamInfo)`, tampon aligné et borné. Seul le flux canonique unique `::$DATA` de taille attendue est admis. Toute erreur d'énumération, entrée supplémentaire ou nom inattendu refuse l'opération. Vérifications pendant staging, avant et après publication, et réouverture de la preuve.
+- Réouverture lecture seule par composant dérivé de la preuve de publication, relatif au handle racine revalidé, volume/identité racine et fichier, DACL SID courant, absence de .part concurrent, longueur bornée et SHA-256 exact. Aucun octet n'est remis au test appelant avant toutes les vérifications. Aucune découverte par nom libre ni réparation, promotion ou suppression par nom.
+- Fixtures : fermeture/réouverture de la racine, payload exact, mauvaise racine, coexistence .part/.blob, altération même taille et absence ; ADS préexistant réellement créé sur le fichier synthétique, refus, données intactes. Les six régressions staging/publication restent obligatoires.
+
+## Limites / gates
+
+La preuve de publication conservée par le test n'est **pas** un journal crash persistant ; un couple .part/.blob incertain n'est jamais promu. Un vrai port exige un journal de transaction authentifié, pré-réservation quota puis publication puis commit des métadonnées, réconciliation des orphelins sans suppression implicite et tests de crash interprocessus aux frontières (flush, rename, commit), SID de service réellement distinct, racine privée durable et contrôle ACL explicite sur ancêtres. La tenue d'un handle protège les écritures/suppressions ordinaires, mais ne protège pas contre un acteur hostile du même SID ni contre un administrateur ; les vérifications ADS ne sont pas un verrou transactionnel des flux NTFS indépendants. DACL de fixture n'est pas service ACL. Aucune disponibilité serveur Windows, aucun GO production.
+
+Références : [FILE_STREAM_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_stream_info), [GetFileInformationByHandleEx](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getfileinformationbyhandleex), [FILE_STREAM_INFORMATION](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_stream_information).

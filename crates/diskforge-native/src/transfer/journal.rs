@@ -8,8 +8,28 @@ use std::path::Path;
 
 #[cfg(any(windows, test))]
 const MAX_JOURNAL_ROWS: i64 = 20_000;
-const SELECT: &str = "SELECT id, source, destination, total_bytes, copied_bytes, status, partial_name, sha256, error, updated_at FROM transfers";
+const SELECT: &str = "SELECT id, source, destination, total_bytes, copied_bytes, status, partial_name, sha256, error, updated_at, origin FROM transfers";
+const LEGACY_SQL: &str = "CREATE TABLE transfers (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, destination TEXT NOT NULL,
+                  total_bytes INTEGER NOT NULL CHECK(total_bytes>=0), copied_bytes INTEGER NOT NULL CHECK(copied_bytes>=0 AND copied_bytes<=total_bytes),
+                  status TEXT NOT NULL CHECK(status IN ('planned','copying','verified','published','interrupted','failed','verified_unpublished')),
+                  partial_name TEXT, sha256 TEXT, error TEXT, updated_at INTEGER NOT NULL);";
 const ERR: &str = "Journal local indisponible ou invalide.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferOrigin {
+    Unknown,
+    SyncForgeDistinct,
+}
+impl TransferOrigin {
+    #[cfg(any(windows, test))]
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::SyncForgeDistinct => "syncforge_distinct",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TransferRecord {
@@ -23,6 +43,10 @@ pub struct TransferRecord {
     pub sha256: Option<String>,
     pub error: Option<String>,
     pub updated_at: i64,
+    pub origin: TransferOrigin,
+    /// Ephemeral native worker observation; never persisted nor used as authorization.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<TransferPhase>,
 }
 
 #[cfg(any(windows, test))]
@@ -53,6 +77,12 @@ fn row_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<TransferRecord> {
         sha256: row.get(7)?,
         error: row.get(8)?,
         updated_at: row.get(9)?,
+        phase: None,
+        origin: match row.get::<_, String>(10)?.as_str() {
+            "unknown" => TransferOrigin::Unknown,
+            "syncforge_distinct" => TransferOrigin::SyncForgeDistinct,
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        },
     })
 }
 
@@ -63,6 +93,14 @@ impl Journal {
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(|_| ERR)?;
+        if version != 0 {
+            let objects: i64 = connection.query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND NOT (type='table' AND name='transfers')", [], |r| r.get(0)
+            ).map_err(|_| ERR)?;
+            if objects != 0 {
+                return Err(ERR.into());
+            }
+        }
         if version == 0 {
             let count: i64 = connection
                 .query_row(
@@ -78,9 +116,58 @@ impl Journal {
                 CREATE TABLE transfers (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, destination TEXT NOT NULL,
                   total_bytes INTEGER NOT NULL CHECK(total_bytes>=0), copied_bytes INTEGER NOT NULL CHECK(copied_bytes>=0 AND copied_bytes<=total_bytes),
                   status TEXT NOT NULL CHECK(status IN ('planned','copying','verified','published','interrupted','failed','verified_unpublished')),
-                  partial_name TEXT, sha256 TEXT, error TEXT, updated_at INTEGER NOT NULL);
-                PRAGMA user_version=1; COMMIT;").map_err(|_| ERR)?;
-        } else if version != 1 {
+                  partial_name TEXT, sha256 TEXT, error TEXT, updated_at INTEGER NOT NULL,
+                  origin TEXT NOT NULL DEFAULT 'unknown' CHECK(origin IN ('unknown','syncforge_distinct')));
+                PRAGMA user_version=2; COMMIT;").map_err(|_| ERR)?;
+        } else if version == 1 {
+            // Validate the legacy table layout before touching it. The ALTER is
+            // atomic, preserves all IDs, sqlite_sequence, historical bytes and
+            // status; old observations are deliberately unattributed.
+            let actual: String = connection
+                .query_row(
+                    "SELECT sql FROM sqlite_schema WHERE name='transfers' AND type='table'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|_| ERR)?;
+            if actual.split_whitespace().collect::<Vec<_>>().join(" ")
+                != LEGACY_SQL
+                    .trim_end_matches(';')
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            {
+                return Err(ERR.into());
+            }
+            let mut query = connection
+                .prepare("PRAGMA table_info(transfers)")
+                .map_err(|_| ERR)?;
+            let columns = query
+                .query_map([], |r| r.get::<_, String>(1))
+                .map_err(|_| ERR)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| ERR)?;
+            drop(query);
+            if columns
+                != [
+                    "id",
+                    "source",
+                    "destination",
+                    "total_bytes",
+                    "copied_bytes",
+                    "status",
+                    "partial_name",
+                    "sha256",
+                    "error",
+                    "updated_at",
+                ]
+            {
+                return Err(ERR.into());
+            }
+            connection.execute_batch("BEGIN IMMEDIATE;
+                ALTER TABLE transfers ADD COLUMN origin TEXT NOT NULL DEFAULT 'unknown' CHECK(origin IN ('unknown','syncforge_distinct'));
+                PRAGMA user_version=2; COMMIT;").map_err(|_| ERR)?;
+        } else if version != 2 {
             return Err(ERR.into());
         }
         Ok(Self(connection))
@@ -128,6 +215,17 @@ impl Journal {
         destination: &str,
         total: u64,
     ) -> Result<TransferRecord, String> {
+        self.plan_with_origin(source, destination, total, TransferOrigin::Unknown)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn plan_with_origin(
+        &self,
+        source: &str,
+        destination: &str,
+        total: u64,
+        origin: TransferOrigin,
+    ) -> Result<TransferRecord, String> {
         if source.is_empty()
             || destination.is_empty()
             || source.len() > 32768
@@ -143,7 +241,7 @@ impl Journal {
         if count >= MAX_JOURNAL_ROWS {
             return Err("Journal plein : archive manuelle nécessaire.".into());
         }
-        self.0.execute("INSERT INTO transfers(source,destination,total_bytes,copied_bytes,status,updated_at) VALUES(?1,?2,?3,0,'planned',?4)",params![source,destination,total as i64,now()]).map_err(|_| ERR)?;
+        self.0.execute("INSERT INTO transfers(source,destination,total_bytes,copied_bytes,status,updated_at,origin) VALUES(?1,?2,?3,0,'planned',?4,?5)",params![source,destination,total as i64,now(),origin.as_str()]).map_err(|_| ERR)?;
         self.get(self.0.last_insert_rowid() as u64)
     }
 
@@ -162,6 +260,17 @@ impl Journal {
         let mut stmt = self
             .0
             .prepare(&format!("{SELECT} ORDER BY id DESC LIMIT 100"))
+            .map_err(|_| ERR)?;
+        let rows = stmt.query_map([], row_record).map_err(|_| ERR)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|_| ERR.into())
+    }
+
+    pub(crate) fn recent_sync(&self) -> Result<Vec<TransferRecord>, String> {
+        let mut stmt = self
+            .0
+            .prepare(&format!(
+                "{SELECT} WHERE origin='syncforge_distinct' ORDER BY id DESC LIMIT 100"
+            ))
             .map_err(|_| ERR)?;
         let rows = stmt.query_map([], row_record).map_err(|_| ERR)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|_| ERR.into())
@@ -239,8 +348,55 @@ pub(crate) fn require_absent(dir: &Dir, name: &str) -> io::Result<()> {
     }
 }
 
+/// Explicit refusal before creating a partial. Same durable row/state machine.
+#[cfg(any(windows, test))]
+pub(crate) fn fail_preflight(
+    journal: &Journal,
+    mut record: TransferRecord,
+    error: &str,
+    cancelled: bool,
+) -> Result<TransferRecord, String> {
+    if record.status != "planned"
+        || record.copied_bytes != 0
+        || record.partial_name.is_some()
+        || record.sha256.is_some()
+    {
+        return Err("État préflight invalide.".into());
+    }
+    record.status = if cancelled { "interrupted" } else { "failed" }.into();
+    record.error = Some(error.into());
+    journal.save(&mut record)?;
+    Ok(record)
+}
 #[cfg(any(windows, test))]
 pub(crate) fn execute_with_publisher(
+    journal: &Journal,
+    record: TransferRecord,
+    source: &mut File,
+    destination: &Dir,
+    final_name: &str,
+    available: u64,
+    cancel: &CancellationToken,
+    progress: impl FnMut(CopyProgress),
+    publish: impl FnOnce(&mut PartialCopy, &Dir, &str) -> io::Result<()>,
+) -> Result<TransferRecord, String> {
+    execute_with_pause(
+        journal,
+        record,
+        source,
+        destination,
+        final_name,
+        available,
+        cancel,
+        None,
+        |_, _, _| Ok(()),
+        progress,
+        |_, _, _| Ok(()),
+        publish,
+    )
+}
+#[cfg(any(windows, test))]
+pub(super) fn execute_with_pause(
     journal: &Journal,
     mut record: TransferRecord,
     source: &mut File,
@@ -248,7 +404,10 @@ pub(crate) fn execute_with_publisher(
     final_name: &str,
     available: u64,
     cancel: &CancellationToken,
+    pause: Option<&super::pause::PauseControl>,
+    revalidate: impl FnMut(&File, &Dir, Option<(&File, &str, u64)>) -> io::Result<()>,
     progress: impl FnMut(CopyProgress),
+    pre_publish: impl FnOnce(&mut PartialCopy, &Dir, &str) -> io::Result<()>,
     publish: impl FnOnce(&mut PartialCopy, &Dir, &str) -> io::Result<()>,
 ) -> Result<TransferRecord, String> {
     if record.status != "planned" {
@@ -270,13 +429,15 @@ pub(crate) fn execute_with_publisher(
     record.status = "copying".into();
     record.partial_name = Some(format!(".diskforge-{:016x}.part", record.id));
     journal.save(&mut record)?;
-    let mut partial = match copy_to_partial(
+    let mut partial = match super::copy_to_partial_controlled(
         source,
         destination,
         record.id,
         record.total_bytes,
         available,
         cancel,
+        pause,
+        revalidate,
         progress,
     ) {
         Ok(p) => p,
@@ -316,8 +477,18 @@ pub(crate) fn execute_with_publisher(
     // Do not publish unless a durable verification record was written first.
     match cancelled(cancel)
         .and_then(|_| require_absent(destination, final_name))
-        .and_then(|_| publish(&mut partial, destination, final_name))
-    {
+        .and_then(|_| pre_publish(&mut partial, destination, final_name))
+        .and_then(|_| {
+            // Path/capacity/handle checks may take time. A cancellation
+            // accepted during them must never reach publication. The active
+            // pause gate serializes cancellation against the final rename.
+            if let Some(pause) = pause {
+                pause.begin_publication(cancel)?;
+            } else {
+                cancelled(cancel)?;
+            }
+            publish(&mut partial, destination, final_name)
+        }) {
         Ok(()) => {
             record.status = "published".into();
             record.partial_name = None;

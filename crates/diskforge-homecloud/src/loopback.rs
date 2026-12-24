@@ -1,0 +1,430 @@
+//! Optional, explicit TLS-only loopback prototype. No LAN/public binding,
+//! no desktop IPC, registration route, path access or request logging.
+use crate::{
+    durable::{read_transport_material, DurableService},
+    storage_service::{StorageError, StorageService},
+};
+use axum::{
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path as RoutePath, State},
+    http::{header, HeaderMap, Request, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use diskforge_domain::{
+    homecloud::contract::{AccountId, DisplayName, FileId, FolderId},
+    syncforge::sync_contract::Digest,
+};
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
+use rustls::{
+    pki_types::{CertificateDer, PrivateKeyDer},
+    ServerConfig,
+};
+use serde::Deserialize;
+use serde_json::json;
+use sha2::{Digest as _, Sha256};
+use std::{
+    io::Cursor,
+    net::{Ipv4Addr, SocketAddr},
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    net::TcpListener,
+    sync::{oneshot, Semaphore},
+    task::JoinSet,
+    time::timeout,
+};
+use tokio_rustls::TlsAcceptor;
+use zeroize::Zeroizing;
+
+const MAX_UPLOAD: usize = 1024 * 1024;
+const MAX_CONNECTIONS: usize = 4;
+const MAX_LOGIN_PER_MINUTE: usize = 12;
+const REQUEST_LIMIT: Duration = Duration::from_secs(15);
+const HEADER_LIMIT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LoopbackError {
+    Refused,
+    Unavailable,
+}
+
+#[derive(Clone)]
+struct Api {
+    store: Arc<Mutex<DurableService>>,
+    worker: Arc<Semaphore>,
+    logins: Arc<Mutex<(Instant, usize)>>,
+    address: SocketAddr,
+}
+type ApiResult = Result<Response, StatusCode>;
+
+impl Api {
+    async fn execute<F>(&self, action: F) -> ApiResult
+    where
+        F: FnOnce(&mut StorageService) -> ApiResult + Send + 'static,
+    {
+        // A dropped request cannot spawn further mutations while its one
+        // blocking operation still runs. No queued unbounded Argon2 jobs.
+        let permit = self
+            .worker
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut store = store.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            action(store.service())
+        })
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    }
+    fn login_budget(&self) -> Result<(), StatusCode> {
+        let mut budget = self
+            .logins
+            .lock()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if budget.0.elapsed() >= Duration::from_secs(60) {
+            *budget = (Instant::now(), 0);
+        }
+        if budget.1 >= MAX_LOGIN_PER_MINUTE {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        budget.1 += 1;
+        Ok(())
+    }
+}
+fn reject_storage(e: StorageError) -> StatusCode {
+    match e {
+        StorageError::Limit => StatusCode::PAYLOAD_TOO_LARGE,
+        StorageError::Refused => StatusCode::FORBIDDEN,
+        StorageError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        StorageError::Integrity | StorageError::Interrupted => StatusCode::CONFLICT,
+    }
+}
+fn json_response(value: serde_json::Value) -> Response {
+    Json(value).into_response()
+}
+fn exactly_one<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, StatusCode> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next().ok_or(StatusCode::BAD_REQUEST)?;
+    if values.next().is_some() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    value.to_str().map_err(|_| StatusCode::BAD_REQUEST)
+}
+fn hex(bytes: &[u8]) -> Zeroizing<String> {
+    use std::fmt::Write;
+    let mut text = Zeroizing::new(String::with_capacity(bytes.len() * 2));
+    for byte in bytes {
+        write!(&mut *text, "{byte:02x}").expect("String format");
+    }
+    text
+}
+fn bearer(headers: &HeaderMap) -> Result<Zeroizing<[u8; 32]>, StatusCode> {
+    let header = exactly_one(headers, "authorization").map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let raw = header
+        .strip_prefix("Bearer ")
+        .ok_or(StatusCode::UNAUTHORIZED)?
+        .as_bytes();
+    if raw.len() != 64 {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    fn nibble(b: u8) -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            _ => None,
+        }
+    }
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    for (i, pair) in raw.chunks_exact(2).enumerate() {
+        bytes[i] = (nibble(pair[0]).ok_or(StatusCode::UNAUTHORIZED)? << 4)
+            | nibble(pair[1]).ok_or(StatusCode::UNAUTHORIZED)?;
+    }
+    Ok(bytes)
+}
+async fn boundary(
+    State(api): State<Api>,
+    request: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    // Reject DNS-rebinding/browser requests, query secrets, cookies, and any
+    // supplied Host other than the exact loopback address that was bound.
+    let headers = request.headers();
+    let expected = api.address.to_string();
+    if request.uri().query().is_some()
+        || request.uri().authority().is_some()
+        || headers.contains_key("origin")
+        || headers.contains_key("cookie")
+        || exactly_one(headers, "host").ok() != Some(expected.as_str())
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response.headers_mut().insert(
+        "x-content-type-options",
+        header::HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Login {
+    account: String,
+    password: String,
+}
+async fn login(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> ApiResult {
+    api.login_budget()?;
+    if exactly_one(&headers, "content-type")? != "application/json" {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    // Parser failures are fixed status, never reflected input/error messages.
+    if body.len() > 512 {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let login: Login = serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let password = Zeroizing::new(login.password);
+    let account = AccountId::new(&login.account).map_err(|_| StatusCode::UNAUTHORIZED)?;
+    api.execute(move |store| {
+        let token = store
+            .login(&account, password.as_bytes())
+            .map_err(|_| StatusCode::UNAUTHORIZED)?;
+        let secret = hex(token.bearer());
+        Ok(json_response(json!({"token": &*secret})))
+    })
+    .await
+}
+async fn roots(State(api): State<Api>, headers: HeaderMap) -> ApiResult {
+    let key = bearer(&headers)?;
+    api.execute(move|store|{
+        let rows=store.roots(&*key).map_err(reject_storage)?;
+        Ok(json_response(json!({"roots":rows.iter().map(|r|json!({"id":r.id.as_str(),"label":r.label.as_str()})).collect::<Vec<_>>()})))
+    }).await
+}
+async fn files(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    RoutePath(raw): RoutePath<String>,
+) -> ApiResult {
+    let key = bearer(&headers)?;
+    let id = FolderId::new(&raw).map_err(|_| StatusCode::FORBIDDEN)?;
+    api.execute(move|store|{
+        let records=store.files(&*key,&id).map_err(reject_storage)?;
+        let rows=match records{crate::local_service::FolderView::Empty=>vec![],crate::local_service::FolderView::Ready(rows)=>rows};
+        Ok(json_response(json!({"files":rows.iter().map(|r|json!({"id":r.id.as_str(),"label":r.label.as_str(),"size":r.size_bytes})).collect::<Vec<_>>()})))
+    }).await
+}
+async fn download(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    RoutePath(raw): RoutePath<String>,
+) -> ApiResult {
+    let key = bearer(&headers)?;
+    let id = FileId::new(&raw).map_err(|_| StatusCode::FORBIDDEN)?;
+    api.execute(move |store| {
+        let mut output = Vec::new();
+        store
+            .download(&*key, &id, &mut output)
+            .map_err(reject_storage)?;
+        // Store already verified the committed blob. Bind the exact response
+        // bytes to a trusted TLS response digest, not a user-provided label.
+        let digest = hex(&Sha256::digest(&output));
+        let value =
+            header::HeaderValue::from_str(&digest).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let mut response =
+            ([(header::CONTENT_TYPE, "application/octet-stream")], output).into_response();
+        response.headers_mut().insert("x-homecloud-sha256", value);
+        Ok(response)
+    })
+    .await
+}
+async fn logout(State(api): State<Api>, headers: HeaderMap) -> ApiResult {
+    let key = bearer(&headers)?;
+    api.execute(move |store| {
+        store.logout(&*key).map_err(reject_storage)?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    })
+    .await
+}
+async fn upload(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> ApiResult {
+    let key = bearer(&headers)?;
+    if headers.contains_key("transfer-encoding") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if exactly_one(&headers, "content-type")? != "application/octet-stream" {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let expected_size = exactly_one(&headers, "content-length")?
+        .parse::<usize>()
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    if expected_size > MAX_UPLOAD || body.len() > MAX_UPLOAD {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    if expected_size != body.len() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let folder = FolderId::new(exactly_one(&headers, "x-homecloud-folder")?)
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let label = DisplayName::new(exactly_one(&headers, "x-homecloud-label")?)
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let digest = Digest::new(exactly_one(&headers, "x-homecloud-sha256")?)
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    // Do not reserve quota on malformed digest or bytes. The existing native
+    // service independently verifies the same hash again before commit.
+    if hex(&Sha256::digest(&body)).as_str() != digest.as_str() {
+        return Err(StatusCode::CONFLICT);
+    }
+    api.execute(move |store| {
+        let result = store
+            .upload(
+                &*key,
+                &folder,
+                label.as_str(),
+                expected_size as u64,
+                digest.as_str(),
+                &mut body.as_ref(),
+            )
+            .map_err(reject_storage)?;
+        Ok((
+            StatusCode::CREATED,
+            Json(json!({"id":result.file.as_str(),"size": result.size_bytes})),
+        )
+            .into_response())
+    })
+    .await
+}
+fn router(api: Api) -> Router {
+    Router::new()
+        .route("/v1/health", get(|| async { Json(json!({"status":"ok"})) }))
+        .route("/v1/login", post(login).layer(DefaultBodyLimit::max(512)))
+        .route("/v1/logout", post(logout))
+        .route("/v1/roots", get(roots))
+        .route("/v1/folders/{id}", get(files))
+        .route("/v1/files/{id}", get(download))
+        .route("/v1/upload", post(upload))
+        .layer(DefaultBodyLimit::max(MAX_UPLOAD))
+        .layer(middleware::from_fn_with_state(api.clone(), boundary))
+        .with_state(api)
+}
+fn tls_config(cert: &Path, key: &Path) -> Result<ServerConfig, LoopbackError> {
+    let cert = read_transport_material(cert).map_err(|_| LoopbackError::Refused)?;
+    let key = read_transport_material(key).map_err(|_| LoopbackError::Refused)?;
+    let mut certs = Vec::<CertificateDer<'static>>::new();
+    for item in rustls_pemfile::read_all(&mut Cursor::new(cert.as_slice())) {
+        match item.map_err(|_| LoopbackError::Refused)? {
+            rustls_pemfile::Item::X509Certificate(cert) => certs.push(cert),
+            _ => return Err(LoopbackError::Refused),
+        }
+        if certs.len() > 4 {
+            return Err(LoopbackError::Refused);
+        }
+    }
+    let mut private: Option<PrivateKeyDer<'static>> = None;
+    for item in rustls_pemfile::read_all(&mut Cursor::new(key.as_slice())) {
+        let k = match item.map_err(|_| LoopbackError::Refused)? {
+            rustls_pemfile::Item::Pkcs1Key(k) => PrivateKeyDer::Pkcs1(k),
+            rustls_pemfile::Item::Pkcs8Key(k) => PrivateKeyDer::Pkcs8(k),
+            rustls_pemfile::Item::Sec1Key(k) => PrivateKeyDer::Sec1(k),
+            _ => return Err(LoopbackError::Refused),
+        };
+        if private.replace(k).is_some() {
+            return Err(LoopbackError::Refused);
+        }
+    }
+    let mut config =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|_| LoopbackError::Refused)?
+            .with_no_client_auth()
+            .with_single_cert(certs, private.ok_or(LoopbackError::Refused)?)
+            .map_err(|_| LoopbackError::Refused)?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+/// An explicit listener from a private durable store and private PEM files.
+/// The caller cannot select a host or public port. Always bind IPv4 loopback
+/// with an OS-assigned ephemeral port, even outside the test harness.
+pub struct LoopbackServer {
+    listener: TcpListener,
+    acceptor: TlsAcceptor,
+    router: Router,
+    address: SocketAddr,
+}
+impl LoopbackServer {
+    pub async fn bind(
+        store: DurableService,
+        certificate: &Path,
+        private_key: &Path,
+    ) -> Result<Self, LoopbackError> {
+        let config = tls_config(certificate, private_key)?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|_| LoopbackError::Unavailable)?;
+        let address = listener
+            .local_addr()
+            .map_err(|_| LoopbackError::Unavailable)?;
+        if !address.ip().is_loopback() || address.port() == 0 {
+            return Err(LoopbackError::Refused);
+        }
+        let api = Api {
+            store: Arc::new(Mutex::new(store)),
+            worker: Arc::new(Semaphore::new(1)),
+            logins: Arc::new(Mutex::new((Instant::now(), 0))),
+            address,
+        };
+        Ok(Self {
+            listener,
+            acceptor: TlsAcceptor::from(Arc::new(config)),
+            router: router(api),
+            address,
+        })
+    }
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+    /// Bounded connections and handshake/headers/full request lifetime.
+    /// No TCP plaintext handling is ever registered.
+    pub async fn serve(self, mut shutdown: oneshot::Receiver<()>) -> Result<(), LoopbackError> {
+        let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        let mut tasks = JoinSet::new();
+        loop {
+            tokio::select! {
+                _=&mut shutdown=>break,
+                _=tasks.join_next(),if !tasks.is_empty()=>{},
+                incoming=self.listener.accept()=>{
+                    let (stream,peer)=incoming.map_err(|_|LoopbackError::Unavailable)?;
+                    if !peer.ip().is_loopback(){continue;}
+                    let Ok(permit)=permits.clone().try_acquire_owned() else{continue;};
+                    let acceptor=self.acceptor.clone();
+                    let router=self.router.clone();
+                    tasks.spawn(async move{
+                        let _permit=permit;
+                        if let Ok(Ok(stream))=timeout(HEADER_LIMIT,acceptor.accept(stream)).await{
+                            let mut builder=hyper::server::conn::http1::Builder::new();
+                            builder.keep_alive(false).max_headers(32).max_buf_size(16*1024).timer(TokioTimer::new()).header_read_timeout(HEADER_LIMIT);
+                            let _=timeout(REQUEST_LIMIT,builder.serve_connection(TokioIo::new(stream),TowerToHyperService::new(router))).await;
+                        }
+                    });
+                }
+            }
+        }
+        // Stop accepting first. Finish bounded accepted requests before
+        // dropping the store; do not pretend cancellation rolls back commits.
+        while tasks.join_next().await.is_some() {}
+        Ok(())
+    }
+}
