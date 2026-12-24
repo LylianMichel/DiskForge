@@ -1,0 +1,10 @@
+[package]
+name = "diskforge-homecloud"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+argon2 = { version = "=0.5.3", features = ["zeroize"] }
+rand_core = { version = "=0.6.4", features = ["getrandom"] }
+diskforge-domain = { path = "../diskforge-domain" }
