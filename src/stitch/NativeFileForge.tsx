@@ -2,7 +2,7 @@ import type { EditControls } from "./FileForgeEditControls";
 import { useEffect, useRef, useState, type PointerEvent, type MouseEvent } from "react";
 import { useCopyIntentPointer, type CopyPane } from "./fileForgeCopyIntent";
 import { FolderOpen, PanelLeft, Plus, X } from "lucide-react";
-import { FileForgePagination } from "./FileForgePagination";
+import { FileForgePagination, fileForgeScopeKey } from "./FileForgePagination";
 import type { EntryRef, FileDetailsCatalog } from "./fileForgeCatalog";
 import type { NativeFileForge as NativeFileForgeState } from "./useFileForge";
 
@@ -10,7 +10,14 @@ const surface="rounded-md border border-light-outline-variant dark:border-dark-o
 const button="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-md border border-light-outline-variant dark:border-dark-outline-variant disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 
-export function FileForgeWorkspace({api,selection,edits,copyIntentAvailable=false}:{api:FileDetailsCatalog;selection:{root_id:string;initial_parent:EntryRef|null};edits?:EditControls;copyIntentAvailable?:boolean}) {
+type WorkspaceProps={api:FileDetailsCatalog;selection:{root_id:string;initial_parent:EntryRef|null};edits?:EditControls;copyIntentAvailable?:boolean};
+export function FileForgeWorkspace(props:WorkspaceProps) {
+  const {api,selection}=props;
+  // A fresh origin (for example a different treemap result) must not retain
+  // hidden tabs or intentions of the previous explicit selection.
+  return <ScopedWorkspace key={fileForgeScopeKey(api,selection.root_id,"native",selection.initial_parent)} {...props}/>;
+}
+function ScopedWorkspace({api,selection,edits,copyIntentAvailable=false}:WorkspaceProps) {
   const [double,setDouble]=useState(false);
   const [tabs,setTabs]=useState([{id:1,parent:selection.initial_parent}]);
   const [active,setActive]=useState(1);
