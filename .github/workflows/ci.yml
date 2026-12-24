@@ -79,6 +79,9 @@ jobs:
           cargo +stable test --locked --manifest-path crates/diskforge-scanner/Cargo.toml -- --nocapture
           cargo +stable test --locked --manifest-path crates/diskforge-native/Cargo.toml
 
+      - name: Tester le contrat d'inventaire des applications
+        run: cargo +stable test --locked --manifest-path crates/diskforge-native/Cargo.toml --features application-inventory --lib application_inventory::tests
+
       - name: Tester HomeCloud PostgreSQL + HTTPS + client (fixture)
         shell: bash
         env:
@@ -193,6 +196,21 @@ jobs:
         run: |
           cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw 'Tests natifs échoués' }
+      - name: Tester l'inventaire d'applications Windows ARM64 (fixture volatile dédiée)
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/diskforge-native/target
+          DFU_APPLICATION_FIXTURE: hosted-registry-v1
+        run: |
+          cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --features application-inventory --lib application_inventory::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Tests inventaire applications échoués' }
+          $name = 'application_inventory::windows::hosted_fixture::actual_readonly_registry_fixture_refuses_link_and_never_uses_commands'
+          $listed = cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --features application-inventory --lib $name -- --list
+          if ($LASTEXITCODE -ne 0 -or -not ($listed -match ([regex]::Escape($name)))) { throw 'Fixture registre Windows absente' }
+          $executed = cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --features application-inventory --lib $name -- --ignored --exact --nocapture
+          $exit = $LASTEXITCODE
+          $executed | Write-Output
+          if ($exit -ne 0 -or -not ($executed -match '1 passed; 0 failed')) { throw 'Fixture registre Windows non réussie' }
       - name: Compilation frontend Windows ARM64
         shell: pwsh
         run: |

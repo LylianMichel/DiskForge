@@ -1,4 +1,6 @@
 //! Native scan sessions. The renderer never supplies a filesystem path.
+#[cfg(feature = "application-inventory")]
+pub mod application_inventory;
 mod cache;
 pub mod contracts;
 pub mod directory_classification;
