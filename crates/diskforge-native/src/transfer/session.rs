@@ -26,8 +26,53 @@ impl PreparedTransfer {
     }
 }
 
+/// Generate exactly one confirmed, unused destination name before any write.
+/// Never use a renderer path/name, silently truncate, or retry after confirmation.
+#[cfg(any(windows, test))]
+pub(super) fn choose_distinct_name(dir: &Dir, original: &str) -> Result<String, String> {
+    if !journal::safe_name(original) {
+        return Err("Nom source non autorisé.".into());
+    }
+    let path = Path::new(original);
+    let stem = path
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .ok_or("Nom source invalide.")?;
+    let extension = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .map(|v| format!(".{v}"))
+        .unwrap_or_default();
+    for index in 1..=100 {
+        let candidate = format!("{stem} - copie distincte {index:03}{extension}");
+        if !journal::safe_name(&candidate) {
+            return Err("Nom de copie distincte trop long ou non autorisé.".into());
+        }
+        match journal::require_absent(dir, &candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Destination refusée : {e}")),
+        }
+    }
+    Err("Aucun nom distinct libre parmi les 100 candidats. Choisissez un autre dossier.".into())
+}
 /// Must be called only after native selection of one file and destination folder.
 pub fn prepare_transfer(source: PathBuf, dest: PathBuf) -> Result<PreparedTransfer, String> {
+    prepare_transfer_mode(source, dest, false)
+}
+/// Separate native-only mode for conserving conflicting versions. The chosen
+/// filename is fixed before the confirmation and the common worker rechecks it.
+pub fn prepare_distinct_transfer(
+    source: PathBuf,
+    dest: PathBuf,
+) -> Result<PreparedTransfer, String> {
+    prepare_transfer_mode(source, dest, true)
+}
+fn prepare_transfer_mode(
+    source: PathBuf,
+    dest: PathBuf,
+    distinct: bool,
+) -> Result<PreparedTransfer, String> {
     #[cfg(windows)]
     {
         if !journal::safe_display_path(&source) || !journal::safe_display_path(&dest) {
@@ -40,6 +85,11 @@ pub fn prepare_transfer(source: PathBuf, dest: PathBuf) -> Result<PreparedTransf
             .and_then(|n| n.to_str())
             .ok_or("Nom source invalide")?
             .to_owned();
+        let name = if distinct {
+            choose_distinct_name(&dir, &name)?
+        } else {
+            name
+        };
         journal::require_absent(&dir, &name).map_err(|e| format!("Destination refusée : {e}"))?;
         let size = file.metadata().map_err(|e| e.to_string())?.len();
         let available = windows::available(&dir, &dest)?;
@@ -58,7 +108,7 @@ pub fn prepare_transfer(source: PathBuf, dest: PathBuf) -> Result<PreparedTransf
     }
     #[cfg(not(windows))]
     {
-        let _ = (source, dest);
+        let _ = (source, dest, distinct);
         Err("Transfert natif V0.4 réservé à Windows NTFS local.".into())
     }
 }

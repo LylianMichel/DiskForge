@@ -614,3 +614,129 @@ fn existing_partial_and_final_symlinks_refused_without_modifying_target() {
     assert!(journal::require_absent(&f.dest, "final.txt").is_err());
     assert_eq!(fs::read(sentinel).unwrap(), b"keep");
 }
+
+#[test]
+fn distinct_name_candidate_never_overwrites_or_truncates() {
+    use super::session::choose_distinct_name;
+    let f = Fixture::new(b"first");
+    f.dest.write("source.bin", b"existing original").unwrap();
+    f.dest
+        .write("source - copie distincte 001.bin", b"previous copy")
+        .unwrap();
+    let candidate = choose_distinct_name(&f.dest, "source.bin").unwrap();
+    assert_eq!(candidate, "source - copie distincte 002.bin");
+    assert_eq!(f.dest.read("source.bin").unwrap(), b"existing original");
+    assert_eq!(
+        f.dest.read("source - copie distincte 001.bin").unwrap(),
+        b"previous copy"
+    );
+    assert_eq!(f.source_bytes(), b"first");
+    assert_eq!(
+        choose_distinct_name(&f.dest, "épreuve.tar.gz").unwrap(),
+        "épreuve.tar - copie distincte 001.gz"
+    );
+    assert!(choose_distinct_name(&f.dest, "CON.txt").is_err());
+    assert!(choose_distinct_name(&f.dest, &format!("{}.txt", "x".repeat(240))).is_err());
+    assert!(choose_distinct_name(&f.dest, "../escape").is_err());
+    for i in 2..=100 {
+        f.dest
+            .write(format!("source - copie distincte {i:03}.bin"), b"occupied")
+            .unwrap();
+    }
+    assert!(choose_distinct_name(&f.dest, "source.bin").is_err());
+    assert_eq!(f.dest_names().len(), 101);
+}
+
+#[test]
+fn common_worker_rejects_late_collision_at_the_exact_distinct_target() {
+    use super::{
+        journal::{execute_with_publisher, Journal},
+        session::choose_distinct_name,
+    };
+    let mut f = Fixture::new(b"abc");
+    let name = choose_distinct_name(&f.dest, "source.bin").unwrap();
+    let journal = Journal::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    let record = journal
+        .plan("source.bin", &format!("dest/{name}"), 3)
+        .unwrap();
+    f.dest.write(&name, b"late collision").unwrap();
+    let result = execute_with_publisher(
+        &journal,
+        record,
+        &mut f.source,
+        &f.dest,
+        &name,
+        SPACE,
+        &CancellationToken::default(),
+        |_| {},
+        |_, _, _| panic!("Collision must not publish"),
+    )
+    .unwrap();
+    assert_eq!(result.status, "failed");
+    assert_eq!(f.dest.read(&name).unwrap(), b"late collision");
+    assert_eq!(f.dest_names().len(), 1, "no auto retry or second name");
+    assert_eq!(f.source_bytes(), b"abc");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_distinct_copies_publish_two_versions_and_refuse_changed_target() {
+    use std::time::{Duration, Instant};
+    let f = Fixture::new(b"first version");
+    let root = f.root.canonicalize().unwrap();
+    fs::create_dir(root.join("other")).unwrap();
+    fs::write(root.join("other/source.bin"), b"second version").unwrap();
+    let dest = root.join("dest");
+    let journal = root.join("distinct-journal.sqlite3");
+    fs::write(dest.join("source.bin"), b"keep original").unwrap();
+    fs::write(dest.join("source - copie distincte 001.bin"), b"keep prior").unwrap();
+    let state = NativeTransferState::default();
+    for (source, index, expected) in [
+        (root.join("source.bin"), 2, b"first version".as_slice()),
+        (
+            root.join("other/source.bin"),
+            3,
+            b"second version".as_slice(),
+        ),
+    ] {
+        let plan = prepare_distinct_transfer(source.clone(), dest.clone()).unwrap();
+        let name = format!("source - copie distincte {index:03}.bin");
+        assert!(plan.preview().contains(&name));
+        let started = state
+            .begin_selection()
+            .unwrap()
+            .start(plan, &journal)
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let done = loop {
+            let record = state.snapshot().unwrap().unwrap();
+            if !matches!(record.status.as_str(), "planned" | "copying" | "verified") {
+                break record;
+            }
+            assert!(Instant::now() < deadline, "native transfer timeout");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(done.id, started.id);
+        assert_eq!(done.status, "published", "{:?}", done.error);
+        assert!(done.sha256.is_some());
+        assert_eq!(fs::read(dest.join(&name)).unwrap(), expected);
+        assert_eq!(fs::read(source).unwrap(), expected);
+    }
+    let late = prepare_distinct_transfer(root.join("source.bin"), dest.clone()).unwrap();
+    let target = dest.join("source - copie distincte 004.bin");
+    assert!(late.preview().contains("004.bin"));
+    fs::write(&target, b"keep late arrival").unwrap();
+    assert!(state
+        .begin_selection()
+        .unwrap()
+        .start(late, &journal)
+        .is_err());
+    assert_eq!(recent_transfers(&journal).unwrap().len(), 2);
+    assert_eq!(fs::read(&target).unwrap(), b"keep late arrival");
+    assert_eq!(fs::read(dest.join("source.bin")).unwrap(), b"keep original");
+    assert_eq!(
+        fs::read(dest.join("source - copie distincte 001.bin")).unwrap(),
+        b"keep prior"
+    );
+    assert!(!dest.join("source - copie distincte 005.bin").exists());
+}
