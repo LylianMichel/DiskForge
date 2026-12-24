@@ -1113,3 +1113,113 @@ fn cancel_publication_barrier_refuses_race_in_both_orders() {
         assert_eq!(f.source_bytes(), b"proof");
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_queue_dispatches_two_verified_copies_and_never_implicitly_starts_pending() {
+    use super::queue::{NativeCopyQueue, QueuePhase};
+    use std::time::{Duration, Instant};
+    let fixture = Fixture::new(b"queue source one");
+    let root = fixture.root.canonicalize().unwrap();
+    let dest = root.join("dest");
+    let journal = root.join("queue-journal.sqlite3");
+    for name in ["second", "cancelled", "declined", "collision", "revoked"] {
+        fs::write(root.join(format!("{name}.bin")), name.as_bytes()).unwrap();
+    }
+    let state = NativeTransferState::default();
+    let mut queue = NativeCopyQueue::new(state.clone());
+    let mut ids = Vec::new();
+    for name in [
+        "source",
+        "second",
+        "cancelled",
+        "declined",
+        "collision",
+        "revoked",
+    ] {
+        ids.push(
+            queue
+                .enqueue_selected_copy(
+                    prepare_transfer(root.join(format!("{name}.bin")), dest.clone()).unwrap(),
+                )
+                .unwrap(),
+        );
+    }
+    assert_eq!(queue.snapshots().unwrap().len(), 6);
+    assert!(queue
+        .snapshots()
+        .unwrap()
+        .iter()
+        .all(|row| row.phase == QueuePhase::WaitingForConfirmation && row.copied_bytes == Some(0)));
+    assert!(fixture.dest_names().is_empty());
+    assert!(!journal.exists());
+    queue.cancel(ids[2]).unwrap();
+    assert!(queue.cancel(ids[2]).is_err());
+    let busy = state.begin_selection().unwrap();
+    assert!(queue
+        .dispatch_next_with_native_confirmation(&journal, |_| panic!("busy owner must not prompt"))
+        .is_err());
+    drop(busy);
+    for (index, name, data) in [
+        (0, "source.bin", b"queue source one".as_slice()),
+        (1, "second.bin", b"second".as_slice()),
+    ] {
+        assert!(!dest.join(name).exists());
+        let started = queue
+            .dispatch_next_with_native_confirmation(&journal, |preview| {
+                assert!(preview.contains(name));
+                true // fixture-only trusted-native callback, not a renderer bool
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(started.id, ids[index]);
+        assert_eq!(started.phase, QueuePhase::Running);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let rows = queue.snapshots().unwrap();
+            let current = rows.iter().find(|row| row.id == started.id).unwrap();
+            if current.phase == QueuePhase::CopyPublished {
+                assert_eq!(current.copied_bytes, Some(data.len() as u64));
+                break;
+            }
+            assert_eq!(current.phase, QueuePhase::Running);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(fs::read(dest.join(name)).unwrap(), data);
+        assert_eq!(fs::read(root.join(name)).unwrap(), data);
+        assert!(queue.cancel(started.id).is_err()); // no undo of published copy
+    }
+    let declined = queue
+        .dispatch_next_with_native_confirmation(&journal, |_| false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(declined.id, ids[3]);
+    assert_eq!(declined.phase, QueuePhase::Declined);
+    fs::write(dest.join("collision.bin"), b"keep collision").unwrap();
+    let refused = queue
+        .dispatch_next_with_native_confirmation(&journal, |_| true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(refused.id, ids[4]);
+    assert_eq!(refused.phase, QueuePhase::Refused);
+    queue.revoke_pending();
+    assert!(queue
+        .dispatch_next_with_native_confirmation(&journal, |_| panic!("revoked must not prompt"))
+        .unwrap()
+        .is_none());
+    assert!(!dest.join("cancelled.bin").exists());
+    assert!(!dest.join("declined.bin").exists());
+    assert!(!dest.join("revoked.bin").exists());
+    assert_eq!(
+        fs::read(dest.join("collision.bin")).unwrap(),
+        b"keep collision"
+    );
+    assert_eq!(recent_transfers(&journal).unwrap().len(), 2);
+    for name in ["cancelled", "declined", "collision", "revoked"] {
+        assert_eq!(
+            fs::read(root.join(format!("{name}.bin"))).unwrap(),
+            name.as_bytes()
+        );
+    }
+}

@@ -63,8 +63,20 @@ pub struct PreparedTransfer {
     origin: TransferOrigin,
     #[cfg(windows)]
     backup_quota: Option<BackupQuota>,
+    #[cfg(windows)]
+    selected_at: std::time::Instant,
 }
 impl PreparedTransfer {
+    /// Queue accepts only ordinary copies. No backup/restore or mutation.
+    pub(super) fn queue_copy_info(&self) -> Result<(u64, std::time::Instant), String> {
+        #[cfg(windows)]
+        {
+            if self.origin == TransferOrigin::Unknown && self.backup_quota.is_none() {
+                return Ok((self.size, self.selected_at));
+            }
+        }
+        Err("Seule une copie locale ordinaire est admissible.".into())
+    }
     pub fn preview(&self) -> String {
         format!("Copier le fichier :\n{}\n\nVers :\n{}\n\nTaille : {} octets ; espace disponible : {} octets.\nL’original est conservé. Aucun écrasement. Seul le flux principal est copié, pas les ACL ni les métadonnées étendues.\nConfirmer la copie ?",self.source_path.display(),self.dest_path.join(&self.name).display(),self.size,self.available)
     }
@@ -206,6 +218,7 @@ fn prepare_transfer_mode(
                 TransferOrigin::Unknown
             },
             backup_quota,
+            selected_at: std::time::Instant::now(),
         })
     }
     #[cfg(not(windows))]
