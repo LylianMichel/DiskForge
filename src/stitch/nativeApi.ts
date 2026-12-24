@@ -41,11 +41,13 @@ export interface GroupDecision { group_index:number; keep_index:number|null }
 export interface DuplicateGroup { group_index:number; size:number|null; sha256:string; path_count:number; decision:GroupDecision|null }
 export interface DuplicatePage { job_id:number; total:number; page:number; page_size:number; groups:DuplicateGroup[] }
 export interface DuplicatePaths { job_id:number; group_index:number; total:number; page:number; page_size:number; paths:string[] }
+export type TransferPhase="copying"|"pause_requested"|"paused"|"resume_requested"|"finalizing"|"publishing"|"pause_expired";
 export interface TransferRecord {
   id:number; source:string; destination:string; total_bytes:number; copied_bytes:number;
   status:"planned"|"copying"|"verified"|"published"|"interrupted"|"failed"|"verified_unpublished";
   partial_name:string|null; sha256:string|null; error:string|null; updated_at:number;
   origin?:"unknown"|"sync_forge_distinct";
+  phase?:TransferPhase;
 }
 export type GameClient = "steam"|"epic_games"|"battle_net"|"xbox"|"riot"|"unknown";
 export type GameMigrationDecision = "official_client_guide"|"unsupported_client"|"unknown_client"|"installation_unverified"|"installation_absent"|"permission_denied"|"protected_system"|"link_or_remote"|"source_unverified"|"protection_restricted"|"protection_unverified";
@@ -70,6 +72,7 @@ export interface NativeApi {
   chooseSyncBackup?(quotaMib:BackupQuotaMiB):Promise<TransferRecord|null>;
   transferStatus():Promise<TransferRecord|null>;
   cancelTransfer(id:number):Promise<void>;
+  setTransferPaused?(id:number,paused:boolean):Promise<void>;
   transferHistory():Promise<TransferRecord[]>;
   reviewGroup(jobId:number,groupIndex:number,keepIndex:number|null,confirmed:boolean):Promise<GroupDecision>;
   startDuplicates(scanId:number):Promise<DuplicateSummary>;
@@ -99,6 +102,7 @@ export const nativeApi: NativeApi = {
   chooseSyncBackup:quotaMib=>invoke("choose_and_start_sync_backup",{quotaMib}),
   transferStatus:()=>invoke("transfer_status"),
   cancelTransfer:id=>invoke("cancel_transfer",{id}),
+  setTransferPaused:(id,paused)=>invoke("set_transfer_paused",{id,paused}),
   transferHistory:()=>invoke("transfer_history"),
   reviewGroup:(jobId,groupIndex,keepIndex,confirmed)=>invoke("review_duplicate_group",{jobId,groupIndex,keepIndex,confirmed}),
   startDuplicates:scanId=>invoke("start_duplicates",{scanId}),
