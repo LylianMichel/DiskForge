@@ -182,3 +182,121 @@ impl MetadataStore {
         tx.commit().map_err(|_| OrganizationError::Unavailable)
     }
 }
+
+#[cfg(target_os = "linux")]
+mod restore {
+    use super::super::organization::{check_collision, confirm_parent};
+    use super::*;
+    use diskforge_domain::{homecloud::contract::BlobId, syncforge::sync_contract::Digest};
+
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub(crate) struct RestorePlan {
+        pub(crate) before: FileObservation,
+        pub(crate) version: VersionId,
+        pub(crate) target: FolderId,
+        pub(crate) label: DisplayName,
+        pub(crate) blob: BlobId,
+        pub(crate) bytes: u64,
+        pub(crate) hash: Digest,
+    }
+
+    fn prepare(
+        db: &Connection,
+        owner: &AccountId,
+        file: &FileId,
+        expected: u64,
+        version: &VersionId,
+        target: &FolderId,
+        label: &DisplayName,
+        confirmed: bool,
+    ) -> Result<RestorePlan, OrganizationError> {
+        if !confirmed {
+            return Err(OrganizationError::Refused);
+        }
+        let (before, trashed) = observe_any(db, owner, file)?;
+        if !trashed {
+            return Err(OrganizationError::Refused);
+        }
+        if before.revision != expected {
+            return Err(OrganizationError::Stale);
+        }
+        confirm_parent(db, owner, Some(target), None)?;
+        verify_committed_versions(db, owner, &before)?;
+        check_collision(db, owner, Some(target), label, None, Some(file))?;
+        let row: Option<(String, i64, String)> = db.query_row(
+            "SELECT v.blob_id,v.size_bytes,v.hash_label FROM versions v INNER JOIN uploads u ON u.blob_id=v.blob_id WHERE v.id=?1 AND v.file_id=?2 AND u.owner=?3 AND u.folder=?4 AND u.state='committed' AND u.expected_bytes=v.size_bytes",
+            params![version.as_str(),file.as_str(),owner.as_str(),before.folder.as_str()],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+        ).optional().map_err(|_|OrganizationError::Unavailable)?;
+        let (blob, bytes, hash) = row.ok_or(OrganizationError::Refused)?;
+        let bytes = u64::try_from(bytes).map_err(|_| OrganizationError::Unavailable)?;
+        if bytes > crate::storage_limits::MAX_BLOB_BYTES {
+            return Err(OrganizationError::Limit);
+        }
+        Ok(RestorePlan {
+            before,
+            version: version.clone(),
+            target: target.clone(),
+            label: label.clone(),
+            blob: BlobId::new(&blob).map_err(|_| OrganizationError::Unavailable)?,
+            bytes,
+            hash: Digest::new(&hash).map_err(|_| OrganizationError::Unavailable)?,
+        })
+    }
+
+    impl MetadataStore {
+        pub(crate) fn prepare_restore(
+            &self,
+            owner: &AccountId,
+            file: &FileId,
+            expected: u64,
+            version: &VersionId,
+            target: &FolderId,
+            label: &DisplayName,
+            confirmed: bool,
+        ) -> Result<RestorePlan, OrganizationError> {
+            prepare(
+                &self.db, owner, file, expected, version, target, label, confirmed,
+            )
+        }
+        pub(crate) fn commit_restore(
+            &mut self,
+            owner: &AccountId,
+            plan: &RestorePlan,
+        ) -> Result<FileObservation, OrganizationError> {
+            let tx = self
+                .db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| OrganizationError::Unavailable)?;
+            let refreshed = prepare(
+                &tx,
+                owner,
+                &plan.before.id,
+                plan.before.revision,
+                &plan.version,
+                &plan.target,
+                &plan.label,
+                true,
+            )?;
+            if &refreshed != plan {
+                return Err(OrganizationError::Stale);
+            }
+            tx.execute("UPDATE uploads SET folder=?1 WHERE owner=?2 AND folder=?3 AND state='committed' AND blob_id IN (SELECT blob_id FROM versions WHERE file_id=?4)",
+                params![plan.target.as_str(),owner.as_str(),plan.before.folder.as_str(),plan.before.id.as_str()])
+                .map_err(|_|OrganizationError::Unavailable)?;
+            let changed=tx.execute("UPDATE files SET trashed=0,folder=?1,label=?2,label_key=?3,current_version=?4,size_bytes=?5,revision=revision+1 WHERE id=?6 AND trashed=1 AND revision=?7",
+                params![plan.target.as_str(),plan.label.as_str(),plan.label.as_str().to_ascii_lowercase(),plan.version.as_str(),plan.bytes as i64,plan.before.id.as_str(),plan.before.revision as i64])
+                .map_err(|_|OrganizationError::Refused)?;
+            if changed != 1 {
+                return Err(OrganizationError::Stale);
+            }
+            let (after, trashed) = observe_any(&tx, owner, &plan.before.id)?;
+            if trashed {
+                return Err(OrganizationError::Unavailable);
+            }
+            verify_committed_versions(&tx, owner, &after)?;
+            tx.commit().map_err(|_| OrganizationError::Unavailable)?;
+            Ok(after)
+        }
+    }
+}
