@@ -1,5 +1,7 @@
 import { FlaskConical, Folder, FolderOpen, FolderOutput, FolderX, Loader2, ShieldAlert, Sun } from "lucide-react";
 import { useView } from "./viewState";
+import { FileForgePaginationDemo } from "./FileForgePagination";
+import { FEATURE_FLAGS, MODULES } from "./moduleRegistry";
 
 export function Explorateur() {
   const { state, setState, theme, toggleTheme, notify, query, setQuery } = useView();
@@ -140,6 +142,7 @@ export function Explorateur() {
 </div>
 </div>
 </div>
+{FEATURE_FLAGS.fileforge && MODULES.fileforge.available && state === "normal" && <FileForgePaginationDemo/>}
 </main>
 </div>
   );
