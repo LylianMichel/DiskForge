@@ -770,4 +770,5 @@ mod tests {
 }
 
 pub mod fileforge;
+pub mod fileforge_live;
 pub mod fileforge_session_fixture;

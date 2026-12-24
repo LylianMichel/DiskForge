@@ -1,3 +1,4 @@
+import { NativeFileForge } from "./NativeFileForge";
 import { NativeGames } from "./NativeGames";
 import { NativeTransfer, NativeTransferHistory } from "./NativeTransfer";
 import { NativeReports } from "./NativeReports";
@@ -157,10 +158,11 @@ export function NativeScreen({page,theme,toggleTheme,state}:{page:Page;theme:The
       {(page==="treemap"||page==="fichiers-volumineux")&&state.scanError&&<StatusError message={state.scanError}/>}
       {(page==="treemap"||page==="fichiers-volumineux")&&state.pollError&&<button type="button" className={secondary+" self-start"} onClick={state.retryScan}>Actualiser le rapport</button>}
       {(page==="treemap"||page==="fichiers-volumineux")&&state.active&&!state.report&&<p role="status" className={muted}>Analyse démarrée…</p>}
+      {page!=="explorateur"&&state.fileForge.error&&<p role="alert" className="text-light-error dark:text-dark-error">{state.fileForge.error}</p>}
       {page==="dashboard"&&<><Capacity state={state}/>{state.volumeError&&<StatusError message={state.volumeError}/>}<ScanPanel state={state} explorer={false}/></>}
       {page==="disques"&&<DrivePanel state={state}/>}
-      {page==="explorateur"&&<><ScanPanel state={state} explorer/><NativeFileTable key={state.report?.scan_id??0} state={state}/></>}
-      {page==="treemap"&&<NativeTreemap key={state.report?.scan_id??0} report={state.report}/>}
+      {page==="explorateur"&&<><NativeFileForge session={state.fileForge}/><ScanPanel state={state} explorer/><NativeFileTable key={state.report?.scan_id??0} state={state}/></>}
+      {page==="treemap"&&<NativeTreemap key={state.report?.scan_id??0} report={state.report} fileForge={state.fileForge}/>}
       {page==="fichiers-volumineux"&&<NativeFileTable key={state.report?.scan_id??0} state={state} largeOnly/>}
       {page==="doublons"&&<NativeDuplicates key={state.report?.scan_id??0} state={state}/>}
       {page==="transfert"&&<NativeTransfer api={state.transferApi}/>}
