@@ -7,6 +7,7 @@ pub mod services;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(diskforge_native::fileforge_search::NativeFileForgeSearchState::default())
         .manage(diskforge_native::NativeScanState::default())
         .manage(diskforge_native::fileforge_live::NativeFileForgeState::default())
         .manage(diskforge_native::transfer::NativeTransferState::default())
@@ -15,6 +16,11 @@ pub fn run() {
             ),
         )
         .invoke_handler(tauri::generate_handler![
+            commands::fileforge_search::fileforge_search_enable,
+            commands::fileforge_search::fileforge_search_query,
+            commands::fileforge_search::fileforge_search_directories,
+            commands::fileforge_search::fileforge_search_set_exclusion,
+            commands::fileforge_search::fileforge_search_clear,
             commands::list_native_volumes,
             commands::choose_and_start_scan,
             commands::scan_snapshot,

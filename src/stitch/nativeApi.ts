@@ -2,6 +2,7 @@ import { fileForgeEditApi, type FileForgeEditApi } from "./fileForgeEditApi";
 import { fileForgeNativeApi, type FileForgeNativeApi } from "./fileForgeNativeApi";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { reportsApi, type ReportsApi } from "./reportsApi";
+import { fileForgeSearchApi, type FileForgeSearchApi } from "./fileForgeSearchApi";
 
 export interface NativeVolume {
   id: string;
@@ -52,6 +53,7 @@ export interface GameDirectoryClassification { code:GameDirectoryClassificationC
 export interface GameEntry { id:string; title:string; client:GameClient; installation_path:string|null; size_bytes:number|null; provenance:string; installed:boolean; migration_plan:GameMigrationPlan; directory_classification:GameDirectoryClassification }
 export interface GameLibraryReport { games:GameEntry[]; clients:GameClient[]; diagnostics:Array<{client:GameClient;manifest:string|null;message:string}>;source:string;complete:boolean }
 export interface NativeApi {
+  fileForgeSearchApi?: FileForgeSearchApi;
   reportsApi?: ReportsApi;
   fileForgeApi?: FileForgeNativeApi;
   fileForgeEditApi?: FileForgeEditApi;
@@ -76,6 +78,7 @@ export interface NativeApi {
   files(scanId: number, sort: FileSort, page: number, largeOnly: boolean, filters?: FileFilters): Promise<FilePage>;
 }
 export const nativeApi: NativeApi = {
+  fileForgeSearchApi,
   reportsApi,
   fileForgeApi:fileForgeNativeApi,
   fileForgeEditApi,
