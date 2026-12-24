@@ -80,6 +80,61 @@ impl BlobStore {
         Ok(())
     }
 
+    pub(crate) fn same_root(&self, other: &Self) -> bool {
+        self.root_identity == other.root_identity
+    }
+    pub(crate) fn empty_root(&self) -> Result<bool, BlobError> {
+        self.check_root()?;
+        match self
+            .root
+            .entries()
+            .map_err(|_| BlobError::Unavailable)?
+            .next()
+        {
+            Some(Ok(_)) => Ok(false),
+            Some(Err(_)) => Err(BlobError::Unavailable),
+            None => Ok(true),
+        }
+    }
+    pub(crate) fn matches_inventory(
+        &self,
+        ids: impl Iterator<Item = BlobId>,
+    ) -> Result<bool, BlobError> {
+        self.check_root()?;
+        let mut names = std::collections::BTreeSet::new();
+        for id in ids {
+            if !names.insert(Self::internal_name(&id, "blob")?) {
+                return Ok(false);
+            }
+        }
+        for item in self.root.entries().map_err(|_| BlobError::Unavailable)? {
+            let entry = item.map_err(|_| BlobError::Unavailable)?;
+            let raw = entry.file_name();
+            let Some(name) = raw.to_str() else {
+                return Ok(false);
+            };
+            if !names.remove(name) {
+                return Ok(false);
+            }
+        }
+        Ok(names.is_empty())
+    }
+    pub(crate) fn capacity(&self) -> Result<(u64, u64), BlobError> {
+        self.check_root()?;
+        let stats = rustix::fs::fstatvfs(&self.root).map_err(|_| BlobError::Unavailable)?;
+        if stats.f_frsize == 0 || stats.f_bavail > stats.f_blocks {
+            return Err(BlobError::Unavailable);
+        }
+        let total = stats
+            .f_blocks
+            .checked_mul(stats.f_frsize)
+            .ok_or(BlobError::Limit)?;
+        let available = stats
+            .f_bavail
+            .checked_mul(stats.f_frsize)
+            .ok_or(BlobError::Limit)?;
+        Ok((total, available))
+    }
     // Server-generated opaque names, exact lower hex only; no supplied path.
     pub(crate) fn fresh_id() -> Result<BlobId, BlobError> {
         let mut bytes = [0u8; 16];

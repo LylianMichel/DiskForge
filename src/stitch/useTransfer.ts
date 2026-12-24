@@ -1,13 +1,23 @@
 import {useCallback,useEffect,useRef,useState} from "react";
-import {errorText,type NativeApi,type TransferRecord} from "./nativeApi";
+import {errorText,type NativeApi,type TransferRecord,type BackupQuotaMiB} from "./nativeApi";
 
 /**
  * One renderer state for the native transfer owner, shared by Explorer and
  * Transferts. A route change neither starts a job nor creates another worker.
- * The only way to propose a copy is the argument-free native picker.
+ * Every copy uses the native picker; backup accepts only an explicit numeric quota.
  */
+export type BackupRefusal="quota"|"capacity"|"destination"|"other";
+export type TransferAttempt={kind:"started";id:number}|{kind:"cancelled"|"refused"|"blocked";reason?:BackupRefusal};
+export function backupRefusal(error:string):BackupRefusal{
+  if(error==="Quota de sauvegarde dépassé."||error==="Quota de sauvegarde invalide.")return "quota";
+  if(error==="Espace disponible insuffisant pour la sauvegarde (marge incluse).")return "capacity";
+  if(error.startsWith("Destination refusée :")||error.startsWith("Aucun nom distinct libre parmi les 100 candidats."))return "destination";
+  return "other";
+}
 export function useTransfer(api:NativeApi|null) {
   const available=typeof api?.chooseTransfer==="function";
+  const distinctAvailable=typeof api?.chooseDistinctCopy==="function";
+  const backupAvailable=typeof api?.chooseSyncBackup==="function";
   const canCancel=typeof api?.cancelTransfer==="function";
   const [observing,setObserving]=useState(false);
   const [job,setJob]=useState<TransferRecord|null>(null);
@@ -46,19 +56,27 @@ export function useTransfer(api:NativeApi|null) {
     return()=>{stopped=true;window.clearTimeout(timer);};
   },[api,observing,busy,cancelling,retry]);
 
-  async function choose() {
-    if(!api||!available||lock.current||cancelLock.current||active||directoryLock.current||syncLock.current)return;
+  async function choose(distinct=false,backupQuota:BackupQuotaMiB|null=null):Promise<TransferAttempt> {
+    const backup=backupQuota!==null;
+    if(!api||!(backup?backupAvailable:distinct?distinctAvailable:available)||lock.current||cancelLock.current||active||directoryLock.current||syncLock.current)return {kind:"blocked"};
     lock.current=true;generation.current++;setObserving(true);setBusy(true);
     setOperationError("");setStatusError("");setNotice("");setUnconfirmedAttempt(true);
     try{
       // Do not pass an EntryRef, search result, root, filename or confirmation
       // boolean. The backend must pick source and destination and confirm again.
-      const current=await api.chooseTransfer();
-      if(alive.current){
-        if(current){setJob(current);setUnconfirmedAttempt(false);}
-        else setNotice("Sélection ou confirmation annulée. Aucune nouvelle copie.");
+      const current=await (backup?api.chooseSyncBackup!(backupQuota!):distinct?api.chooseDistinctCopy!():api.chooseTransfer());
+      if(!alive.current)return {kind:"blocked"};
+      if(current){
+        if(!Number.isSafeInteger(current.id)||current.id<=0||current.id===job?.id){
+          setOperationError("Identifiant de nouvelle tâche non confirmé.");
+          return {kind:"refused"};
+        }
+        setJob(current);setUnconfirmedAttempt(false);
+        return {kind:"started",id:current.id};
       }
-    }catch(e){if(alive.current)setOperationError(errorText(e));}
+      setNotice("Sélection ou confirmation annulée. Aucune nouvelle copie.");
+      return {kind:"cancelled"};
+    }catch(e){const message=errorText(e);const reason=backup?backupRefusal(message):undefined;if(alive.current)setOperationError(backup?(reason==="quota"?"Quota logique de sauvegarde refusé.":reason==="capacity"?"Capacité disponible insuffisante pour la sauvegarde.":reason==="destination"?"Destination de sauvegarde indisponible ou collision.":"Sauvegarde refusée ; vérifier la sélection et la capacité."):message);return {kind:"refused",...(reason?{reason}:{})};}
     finally{lock.current=false;if(alive.current)setBusy(false);}
   }
   async function cancel() {
@@ -82,6 +100,6 @@ export function useTransfer(api:NativeApi|null) {
     if(lock.current||cancelLock.current)return;
     generation.current++;setOperationError("");setStatusError("");setNotice("");setObserving(true);setRetry(v=>v+1);
   };
-  return {available,canCancel,job,busy,active,cancelling,directoryBusy,syncBusy,error:operationError||statusError,notice,unconfirmedAttempt,observe,choose,cancel,refresh,comparisonBusy,previewBusy};
+  return {available,distinctAvailable,backupAvailable,chooseBackup:(quota:BackupQuotaMiB)=>choose(true,quota),canCancel,job,busy,active,cancelling,directoryBusy,syncBusy,error:operationError||statusError,notice,unconfirmedAttempt,observe,choose,cancel,refresh,comparisonBusy,previewBusy};
 }
 export type NativeTransferState=ReturnType<typeof useTransfer>;

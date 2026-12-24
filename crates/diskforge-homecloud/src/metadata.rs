@@ -95,6 +95,401 @@ impl MetadataStore {
         Ok(Self { db })
     }
 
+    /// Private server database only. Existing fixture schemas are not credentials.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn from_durable_connection(
+        mut db: Connection,
+        initialize: bool,
+    ) -> Result<Self, MetadataError> {
+        const CREDENTIALS: &str = include_str!("../migrations/005_durable_credentials_sqlite.sql");
+        fn signature(
+            db: &Connection,
+        ) -> Result<Vec<(String, String, String, Option<String>)>, MetadataError> {
+            let mut query = db
+                .prepare("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name")
+                .map_err(|_| MetadataError::Unavailable)?;
+            let rows = query
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map_err(|_| MetadataError::Unavailable)?;
+            let mut result = Vec::new();
+            for row in rows {
+                if result.len() >= 128 {
+                    return Err(MetadataError::Refused);
+                }
+                result.push(row.map_err(|_| MetadataError::Refused)?);
+            }
+            Ok(result)
+        }
+        let apply = |conn: &mut Connection, fresh: bool| -> Result<(), MetadataError> {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| MetadataError::Unavailable)?;
+            if fresh {
+                for migration in [
+                    MIGRATION,
+                    QUOTA_MIGRATION,
+                    ORG_MIGRATION,
+                    LIFECYCLE_MIGRATION,
+                ] {
+                    tx.execute_batch(migration)
+                        .map_err(|_| MetadataError::Refused)?;
+                }
+            }
+            tx.execute_batch(CREDENTIALS)
+                .map_err(|_| MetadataError::Refused)?;
+            tx.commit().map_err(|_| MetadataError::Unavailable)
+        };
+        db.pragma_update(None, "trusted_schema", "OFF")
+            .map_err(|_| MetadataError::Unavailable)?;
+        db.pragma_update(None, "foreign_keys", "ON")
+            .map_err(|_| MetadataError::Unavailable)?;
+        db.pragma_update(None, "synchronous", "FULL")
+            .map_err(|_| MetadataError::Unavailable)?;
+        db.busy_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| MetadataError::Unavailable)?;
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        let v4 = Self::isolated()?;
+        let mut v5 = Connection::open_in_memory().map_err(|_| MetadataError::Unavailable)?;
+        apply(&mut v5, true)?;
+        match (initialize, version) {
+            (true, 0) if signature(&db)?.is_empty() => apply(&mut db, true)?,
+            (false, 4) if signature(&db)? == signature(&v4.db)? => {
+                let integrity: String = db
+                    .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
+                    .map_err(|_| MetadataError::Refused)?;
+                let invalid_fk: Option<i64> = db
+                    .query_row("SELECT 1 FROM pragma_foreign_key_check LIMIT 1", [], |r| {
+                        r.get(0)
+                    })
+                    .optional()
+                    .map_err(|_| MetadataError::Refused)?;
+                if integrity != "ok" || invalid_fk.is_some() {
+                    return Err(MetadataError::Refused);
+                }
+
+                let accounts: i64 = db
+                    .query_row("SELECT count(*) FROM metadata_accounts", [], |r| r.get(0))
+                    .map_err(|_| MetadataError::Unavailable)?;
+                if accounts != 0 {
+                    return Err(MetadataError::Refused);
+                }
+                apply(&mut db, false)?;
+            }
+            (false, 5) => (),
+            _ => return Err(MetadataError::Refused),
+        }
+        if signature(&db)? != signature(&v5)? {
+            return Err(MetadataError::Refused);
+        }
+        let check: String = db
+            .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        let fk: Option<i64> = db
+            .query_row("SELECT 1 FROM pragma_foreign_key_check LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|_| MetadataError::Unavailable)?;
+        let fk_enabled: i64 = db
+            .pragma_query_value(None, "foreign_keys", |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        if check != "ok" || fk.is_some() || fk_enabled != 1 {
+            return Err(MetadataError::Refused);
+        }
+        let mismatched:i64 = db.query_row(
+            "SELECT count(*) FROM metadata_accounts a LEFT JOIN account_credentials c ON c.owner=a.id LEFT JOIN account_quotas q ON q.owner=a.id WHERE c.owner IS NULL OR q.owner IS NULL OR NOT EXISTS(SELECT 1 FROM folders f WHERE f.owner=a.id AND f.parent IS NULL)",
+            [],|r|r.get(0)).map_err(|_| MetadataError::Unavailable)?;
+        let accounts: i64 = db
+            .query_row("SELECT count(*) FROM account_credentials", [], |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        if mismatched != 0 || !(0..=64).contains(&accounts) {
+            return Err(MetadataError::Refused);
+        }
+        {
+            let mut stmt = db
+                .prepare("SELECT owner,password_hash FROM account_credentials LIMIT 65")
+                .map_err(|_| MetadataError::Unavailable)?;
+            let mut rows = stmt.query([]).map_err(|_| MetadataError::Unavailable)?;
+            while let Some(row) = rows.next().map_err(|_| MetadataError::Unavailable)? {
+                let owner: String = row.get(0).map_err(|_| MetadataError::Refused)?;
+                let phc = zeroize::Zeroizing::new(
+                    row.get::<_, String>(1)
+                        .map_err(|_| MetadataError::Refused)?,
+                );
+                AccountId::new(&owner).map_err(|_| MetadataError::Refused)?;
+                crate::accounts::validate_persisted_hash(&phc)
+                    .map_err(|_| MetadataError::Refused)?;
+            }
+        }
+        // Do not change journal mode until the schema and credentials have passed validation.
+        let journal: String = db
+            .query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        if journal.to_ascii_lowercase() != "delete" {
+            return Err(MetadataError::Unavailable);
+        }
+        db.pragma_update(None, "synchronous", "FULL")
+            .map_err(|_| MetadataError::Unavailable)?;
+        Ok(Self { db })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn credential(
+        &self,
+        owner: &AccountId,
+    ) -> Result<Option<zeroize::Zeroizing<String>>, MetadataError> {
+        let hash: Option<String> = self
+            .db
+            .query_row(
+                "SELECT password_hash FROM account_credentials WHERE owner=?1",
+                [owner.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| MetadataError::Unavailable)?;
+        Ok(hash.map(zeroize::Zeroizing::new))
+    }
+
+    // Only the trusted durable maintenance boundary invokes this transaction.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn provision_durable_account(
+        &mut self,
+        owner: &AccountId,
+        root: &FolderId,
+        label: &DisplayName,
+        phc: &str,
+        quota: u64,
+    ) -> Result<(), MetadataError> {
+        if quota > MAX_ACCOUNT_BYTES || quota == 0 {
+            return Err(MetadataError::Quota);
+        }
+        crate::accounts::validate_persisted_hash(phc).map_err(|_| MetadataError::Refused)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| MetadataError::Unavailable)?;
+        let n: i64 = tx
+            .query_row("SELECT count(*) FROM account_credentials", [], |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        if !(0..64).contains(&n) {
+            return Err(MetadataError::Refused);
+        }
+        tx.execute(
+            "INSERT INTO metadata_accounts(id) VALUES (?1)",
+            [owner.as_str()],
+        )
+        .map_err(|_| MetadataError::Refused)?;
+        tx.execute(
+            "INSERT INTO account_credentials(owner,password_hash) VALUES(?1,?2)",
+            params![owner.as_str(), phc],
+        )
+        .map_err(|_| MetadataError::Refused)?;
+        tx.execute(
+            "INSERT INTO account_quotas(owner,limit_bytes) VALUES(?1,?2)",
+            params![owner.as_str(), quota as i64],
+        )
+        .map_err(|_| MetadataError::Refused)?;
+        tx.execute(
+            "INSERT INTO folders(id,owner,parent,label,label_key) VALUES(?1,?2,NULL,?3,?4)",
+            params![
+                root.as_str(),
+                owner.as_str(),
+                label.as_str(),
+                label.as_str().to_ascii_lowercase()
+            ],
+        )
+        .map_err(|_| MetadataError::Refused)?;
+        tx.commit().map_err(|_| MetadataError::Unavailable)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reservation_count(&self) -> Result<u64, MetadataError> {
+        let n: i64 = self
+            .db
+            .query_row(
+                "SELECT count(*) FROM uploads WHERE state='reserved'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|_| MetadataError::Unavailable)?;
+        u64::try_from(n).map_err(|_| MetadataError::Refused)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn backup_accounts(&self) -> Result<Vec<AccountId>, MetadataError> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT id FROM metadata_accounts ORDER BY id LIMIT 65")
+            .map_err(|_| MetadataError::Refused)?;
+        let mut rows = stmt.query([]).map_err(|_| MetadataError::Refused)?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next().map_err(|_| MetadataError::Refused)? {
+            if result.len() >= 64 {
+                return Err(MetadataError::Refused);
+            }
+            let raw: String = row.get(0).map_err(|_| MetadataError::Refused)?;
+            result.push(AccountId::new(&raw).map_err(|_| MetadataError::Refused)?);
+        }
+        Ok(result)
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn backup_inventory(&self) -> Result<Vec<crate::backup::BlobRecord>, MetadataError> {
+        use diskforge_domain::syncforge::sync_contract::Digest;
+        let integrity: String = self
+            .db
+            .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        if integrity != "ok" {
+            return Err(MetadataError::Refused);
+        }
+        let fk: Option<i64> = self
+            .db
+            .query_row("SELECT 1 FROM pragma_foreign_key_check LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|_| MetadataError::Unavailable)?;
+        if fk.is_some() {
+            return Err(MetadataError::Refused);
+        }
+        let bad:i64=self.db.query_row("SELECT count(*) FROM files f LEFT JOIN versions v ON v.id=f.current_version AND v.file_id=f.id WHERE v.id IS NULL OR v.size_bytes IS NULL OR v.size_bytes<>f.size_bytes OR f.size_bytes IS NULL",[],|r|r.get(0)).map_err(|_|MetadataError::Unavailable)?;
+        if bad != 0 {
+            return Err(MetadataError::Refused);
+        }
+        let count: i64 = self
+            .db
+            .query_row("SELECT count(*) FROM uploads", [], |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        if !(0..=MAX_UPLOAD_ROWS).contains(&count) {
+            return Err(MetadataError::Refused);
+        }
+        let versions: i64 = self
+            .db
+            .query_row("SELECT count(*) FROM versions", [], |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        if count != versions {
+            return Err(MetadataError::Refused);
+        }
+        let mut stmt=self.db.prepare("SELECT u.blob_id,u.expected_bytes,v.hash_label FROM uploads u JOIN versions v ON v.blob_id=u.blob_id JOIN files f ON f.id=v.file_id JOIN folders d ON d.id=f.folder WHERE u.state='committed' AND u.owner=d.owner AND u.folder=f.folder AND u.expected_bytes=v.size_bytes ORDER BY u.blob_id").map_err(|_|MetadataError::Unavailable)?;
+        let mut rows = stmt.query([]).map_err(|_| MetadataError::Unavailable)?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next().map_err(|_| MetadataError::Unavailable)? {
+            let raw: String = row.get(0).map_err(|_| MetadataError::Unavailable)?;
+            let bytes: i64 = row.get(1).map_err(|_| MetadataError::Unavailable)?;
+            let hash: String = row.get(2).map_err(|_| MetadataError::Unavailable)?;
+            let size = u64::try_from(bytes).map_err(|_| MetadataError::Refused)?;
+            if size > MAX_BLOB_BYTES
+                || raw.len() != 32
+                || !raw
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            {
+                return Err(MetadataError::Refused);
+            }
+            result.push(crate::backup::BlobRecord {
+                id: BlobId::new(&raw).map_err(|_| MetadataError::Refused)?,
+                size,
+                hash: Digest::new(&hash).map_err(|_| MetadataError::Refused)?,
+            });
+        }
+        if result.len() != count as usize {
+            return Err(MetadataError::Refused);
+        }
+        let over:i64=self.db.query_row("SELECT count(*) FROM account_quotas q WHERE q.limit_bytes < (SELECT coalesce(sum(expected_bytes),0) FROM uploads u WHERE u.owner=q.owner)",[],|r|r.get(0)).map_err(|_|MetadataError::Unavailable)?;
+        if over != 0 || result.iter().map(|r| r.size).sum::<u64>() > MAX_GLOBAL_BYTES {
+            return Err(MetadataError::Refused);
+        }
+        Ok(result)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn backup_db_bytes(&mut self) -> Result<Vec<u8>, MetadataError> {
+        // This legacy fixture format cannot carry private credential material.
+        let version: i64 = self
+            .db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        if version != 4 {
+            return Err(MetadataError::Refused);
+        }
+        let pages: i64 = self
+            .db
+            .pragma_query_value(None, "page_count", |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        let size: i64 = self
+            .db
+            .pragma_query_value(None, "page_size", |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        if pages <= 0
+            || size <= 0
+            || pages
+                .checked_mul(size)
+                .is_none_or(|n| n > crate::backup::MAX_DATABASE_BYTES as i64)
+        {
+            return Err(MetadataError::Refused);
+        }
+        let data = self
+            .db
+            .serialize(rusqlite::MAIN_DB)
+            .map_err(|_| MetadataError::Unavailable)?;
+        if data.len() > crate::backup::MAX_DATABASE_BYTES {
+            return Err(MetadataError::Refused);
+        }
+        Ok(data.to_vec())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn from_backup_bytes(bytes: &[u8]) -> Result<Self, MetadataError> {
+        if bytes.is_empty() || bytes.len() > crate::backup::MAX_DATABASE_BYTES {
+            return Err(MetadataError::Refused);
+        }
+        let mut db = Connection::open_in_memory().map_err(|_| MetadataError::Unavailable)?;
+        db.deserialize_read_exact(rusqlite::MAIN_DB, bytes, bytes.len(), false)
+            .map_err(|_| MetadataError::Refused)?;
+        db.pragma_update(None, "trusted_schema", "OFF")
+            .map_err(|_| MetadataError::Refused)?;
+        db.pragma_update(None, "foreign_keys", "ON")
+            .map_err(|_| MetadataError::Refused)?;
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(|_| MetadataError::Refused)?;
+        if version != 4 {
+            return Err(MetadataError::Refused);
+        }
+        // Exact schema including all triggers/indexes compared before business SQL.
+        // Never run migration or DDL from the snapshot.
+        fn signature(
+            db: &Connection,
+        ) -> Result<Vec<(String, String, String, Option<String>)>, MetadataError> {
+            let mut stmt = db
+                .prepare("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name")
+                .map_err(|_| MetadataError::Refused)?;
+            let mut rows = stmt.query([]).map_err(|_| MetadataError::Refused)?;
+            let mut result = Vec::new();
+            while let Some(row) = rows.next().map_err(|_| MetadataError::Refused)? {
+                if result.len() > 64 {
+                    return Err(MetadataError::Refused);
+                }
+                result.push((
+                    row.get(0).map_err(|_| MetadataError::Refused)?,
+                    row.get(1).map_err(|_| MetadataError::Refused)?,
+                    row.get(2).map_err(|_| MetadataError::Refused)?,
+                    row.get(3).map_err(|_| MetadataError::Refused)?,
+                ));
+            }
+            Ok(result)
+        }
+        let expected = Self::isolated()?;
+        if signature(&db)? != signature(&expected.db)? {
+            return Err(MetadataError::Refused);
+        }
+        let result = Self { db };
+        result.backup_inventory()?;
+        Ok(result)
+    }
+
     #[cfg(test)]
     pub(crate) fn seed_account(&mut self, owner: &AccountId) -> Result<(), MetadataError> {
         self.db
