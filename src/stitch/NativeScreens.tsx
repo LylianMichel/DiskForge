@@ -1,5 +1,6 @@
 import {StorageTypeLibrary} from "./StorageTypeLibrary";
 import {StorageDashboardPanels} from "./StorageDashboardPanels";
+import {DashboardObservationTime,DashboardReportTime} from "./DashboardObservationTime";
 import {NativeVolumeBrowser} from "./NativeVolumeBrowser";
 import { NativeFileForge } from "./NativeFileForge";
 import { NativeGames } from "./NativeGames";
@@ -107,11 +108,24 @@ function DrivePanel({state}:{state:NativeState}) {
 }
 function Capacity({state}:{state:NativeState}) {
   const vols=state.volumes;
-  const sum=(field:"total_bytes"|"free_bytes")=>vols?.length&&vols.every(v=>v[field]!==null)?vols.reduce((n,v)=>n+v[field]!,0):null;
+  const sum=(field:"total_bytes"|"free_bytes")=>{
+    if(!vols?.length||!vols.every(v=>Number.isSafeInteger(v[field])&&v[field]!>=0))return null;
+    const value=vols.reduce((n,v)=>n+v[field]!,0);
+    return Number.isSafeInteger(value)?value:null;
+  };
   const total=sum("total_bytes"),free=sum("free_bytes");
-  const occupied=total!==null&&free!==null&&Number.isSafeInteger(total)&&Number.isSafeInteger(free)&&total>=free?total-free:null;
-  const cards=[["Capacité totale",bytes(total)],["Espace occupé",bytes(occupied)],["Espace libre",bytes(free)],["Volumes détectés",vols===null?"Indisponible":String(vols.length)],["Fichiers analysés",state.report===null?"Indisponible":state.report.file_count.toLocaleString("fr-FR")],["Groupes de doublons",state.duplicate?.complete&&state.duplicate.scan_id===state.report?.scan_id&&state.duplicate.status==="completed"?state.duplicate.group_count.toLocaleString("fr-FR"):"Non mesuré"]];
-  return <section className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-gutter-md">{cards.map(([label,value])=><article key={label} className={surface+" p-gutter-md flex flex-col gap-gutter-sm"}><div className="flex items-center justify-between gap-gutter-xs"><span className={"uppercase text-label-sm "+muted}>{label}</span><Database className="w-4 h-4 text-accent" aria-hidden="true"/></div><p className="font-display text-headline-lg tabular-nums break-words">{value}</p></article>)}</section>;
+  const occupied=total!==null&&free!==null&&total>=free?total-free:null;
+  const duplicateMeasured=!!(state.duplicate?.complete&&state.duplicate.scan_id===state.report?.scan_id&&state.duplicate.status==="completed");
+  const volumeDate=<DashboardObservationTime label="Inventaire reçu" value={vols===null?null:state.volumeReceivedAt}/>;
+  const cards=[
+    {label:"Capacité totale",value:bytes(total),time:volumeDate},
+    {label:"Espace occupé",value:bytes(occupied),time:volumeDate},
+    {label:"Espace libre",value:bytes(free),time:volumeDate},
+    {label:"Volumes détectés",value:vols===null?"Non mesuré":String(vols.length),time:volumeDate},
+    {label:"Fichiers analysés",value:state.report===null?"Non mesuré":state.report.file_count.toLocaleString("fr-FR"),time:<DashboardReportTime report={state.report} receivedAt={state.reportReceivedAt}/>},
+    {label:"Groupes de doublons",value:duplicateMeasured?state.duplicate!.group_count.toLocaleString("fr-FR"):"Non mesuré",time:<DashboardObservationTime label="Vérification reçue" value={duplicateMeasured?state.duplicateReceivedAt:null}/>}
+  ];
+  return <section aria-label="Synthèse des capacités" className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-gutter-md">{cards.map(({label,value,time})=><article key={label} className={surface+" p-gutter-md flex flex-col gap-gutter-sm"}><div className="flex items-center justify-between gap-gutter-xs"><span className={"uppercase text-label-sm "+muted}>{label}</span><Database className="w-4 h-4 text-accent" aria-hidden="true"/></div><p className="font-display text-headline-lg tabular-nums break-words">{value}</p>{time}</article>)}</section>;
 }
 export function scanAge(timestamp:number|null|undefined,now:number):string {
   if(timestamp===null||timestamp===undefined||!Number.isFinite(timestamp))return "Date inconnue";
@@ -164,11 +178,11 @@ export function NativeScreen({page,theme,toggleTheme,state}:{page:Page;theme:The
       {(page==="treemap"||page==="fichiers-volumineux")&&state.pollError&&<button type="button" className={secondary+" self-start"} onClick={state.retryScan}>Actualiser le rapport</button>}
       {(page==="treemap"||page==="fichiers-volumineux")&&state.active&&!state.report&&<p role="status" className={muted}>Analyse démarrée…</p>}
       {page!=="explorateur"&&state.fileForge.error&&<p role="alert" className="text-light-error dark:text-dark-error">{state.fileForge.error}</p>}
-      {page==="dashboard"&&<><Capacity state={state}/>{state.volumeError&&<StatusError message={state.volumeError}/>}<StorageDashboardPanels state={state} volumeCards={(state.volumes??[]).slice(0,6).map(volume=><VolumeCard key={volume.id} volume={volume}/>)}/><ScanPanel state={state} explorer={false}/></>}
+      {page==="dashboard"&&<>{state.volumeError&&<StatusError message={state.volumeError}/>}<StorageDashboardPanels state={state} capacity={<Capacity state={state}/>} volumeCards={(state.volumes??[]).slice(0,6).map(volume=><VolumeCard key={volume.id} volume={volume}/>)}/><ScanPanel state={state} explorer={false}/></>}
       {page==="disques"&&<><NativeVolumeBrowser session={state.volumeBrowser} choose={state.chooseVolume} blocked={state.active||state.choosing||state.duplicateBusy||state.cacheBusy||state.fileForge.busy} showCatalog={false}/><DrivePanel state={state}/></>}
-      {page==="explorateur"&&<><NativeVolumeBrowser session={state.volumeBrowser} choose={state.chooseVolume} blocked={state.active||state.choosing||state.duplicateBusy||state.cacheBusy||state.fileForge.busy} showCatalog/>
+      {page==="explorateur"&&<><NativeVolumeBrowser session={state.volumeBrowser} choose={state.chooseVolume} blocked={state.active||state.choosing||state.duplicateBusy||state.cacheBusy||state.fileForge.busy} showCatalog copyIntentAvailable={Boolean(state.fileForge.api&&state.transfer.available)}/>
       {state.fileForge.selection&&!state.fileForge.busy&&state.transferApi?.fileForgeSearchApi&&typeof state.transferApi.fileForgeSearchApi==="object"&&<NativeFileForgeSearch key={state.fileForge.selection.root_id} api={state.transferApi.fileForgeSearchApi} rootId={state.fileForge.selection.root_id} report={state.report}/>}
-      <NativeFileForge session={state.fileForge}/>{state.fileForge.api&&state.transfer.available&&<NativeTransferCopyPanel transfer={state.transfer} origin="fileforge" blocked={state.fileForge.busy||state.choosing}/>}<StorageTypeLibrary report={state.report}/><ScanPanel state={state} explorer/><NativeFileTable key={state.report?.scan_id??0} state={state}/></>}
+      <NativeFileForge session={state.fileForge} copyIntentAvailable={Boolean(state.fileForge.api&&state.transfer.available)}/>{state.fileForge.api&&state.transfer.available&&<NativeTransferCopyPanel transfer={state.transfer} origin="fileforge" blocked={state.fileForge.busy||state.choosing}/>}<StorageTypeLibrary report={state.report}/><ScanPanel state={state} explorer/><NativeFileTable key={state.report?.scan_id??0} state={state}/></>}
       {page==="treemap"&&<NativeTreemap key={state.report?.scan_id??0} report={state.report} fileForge={state.fileForge}/>}
       {page==="fichiers-volumineux"&&<NativeFileTable key={state.report?.scan_id??0} state={state} largeOnly/>}
       {page==="doublons"&&<NativeDuplicates key={state.report?.scan_id??0} state={state}/>}

@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {JSDOM} from "jsdom";
+import {createServer} from "vite";
+import React,{act} from "react";
+import {createRoot} from "react-dom/client";
+
+test("Aide intégrée : première ouverture, navigation et préférence seulement locale",async()=>{
+  const dom=new JSDOM("<!doctype html><div id='root'></div>",{url:"http://localhost/#/homecloud"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent","KeyboardEvent"])
+    Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  let root;
+  const calls=[];
+  const api=new Proxy({fileForgeApi:{choose:async()=>{calls.push("choose");return null;},list:async()=>{calls.push("list");return {items:[]};}},chooseLocalSyncPreview:async()=>{calls.push("preview");return null;},cancelLocalSyncPreview:async()=>{calls.push("cancel");}},{get(target,key){if(key in target)return target[key];if(key==="reportsApi"||key==="volumeBrowseApi"||key==="fileForgeEditApi")return undefined;return (...args)=>{calls.push([key,args]);throw Error("Appel inattendu");};}});
+  const pane=()=>document.getElementById("diskforge-tour");
+  const button=(label)=>{const b=[...document.querySelectorAll("button")].find(b=>b.getAttribute("aria-label")===label);assert.ok(b,label);return b;};
+  const click=async(label)=>await act(async()=>button(label).click());
+  const mount=async(adapter)=>{root=createRoot(document.getElementById("root"));await act(async()=>root.render(React.createElement(App,{adapter})));};
+  let App;
+  try{
+    ({default:App}=await server.ssrLoadModule("/src/App.tsx"));
+    await mount(api);
+    assert.ok(pane(),"Première ouverture : tutoriel visible");
+    assert.equal(button("Aide et tutoriel").getAttribute("aria-expanded"),"true");
+    assert.match(pane().textContent,/DiskForge/);assert.match(pane().textContent,/FileForge/);assert.match(pane().textContent,/SyncForge/);
+    const home=pane().querySelector('[data-help-module="homecloud"]');
+    assert.match(home.textContent,/Indisponible/);
+    assert.match(pane().querySelector('[data-help-module="syncforge"]').textContent,/Aperçu local/);
+    assert.match(pane().querySelector('[data-help-module="fileforge"]').textContent,/Explorateur local proposé/);
+    assert.deepEqual(calls,[]);
+    const controls=[...pane().querySelectorAll("button")];assert.ok(controls.every(b=>b.type==="button"));
+    assert.equal(button("Étape précédente du tutoriel").disabled,true);
+    await click("Étape suivante du tutoriel");
+    assert.match(pane().textContent,/sélection explicite/i);assert.match(pane().textContent,/confirmation native/i);assert.match(pane().textContent,/SHA-256/);
+    assert.equal(document.activeElement.id,"diskforge-tour-step");
+    await click("Étape précédente du tutoriel");assert.match(pane().textContent,/HomeCloud/);
+    await click("Ignorer le tutoriel");assert.equal(pane(),null);
+    assert.equal(document.activeElement,button("Aide et tutoriel"));
+    assert.equal(localStorage.getItem("diskforge-help-dismissed"),"1");
+    assert.deepEqual(calls,[]);
+    await act(async()=>root.unmount());root=null;
+    await mount(api);
+    assert.equal(pane(),null,"La préférence d’affichage survit à la réouverture");
+    await click("Aide et tutoriel");assert.ok(pane());assert.equal(document.activeElement.id,"diskforge-tour-step");
+    await click("Étape suivante du tutoriel");await click("Étape suivante du tutoriel");
+    assert.match(pane().textContent,/HomeCloud/);assert.match(pane().textContent,/aucun serveur/i);
+    await act(async()=>pane().dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})));
+    assert.equal(pane(),null);assert.equal(document.activeElement,button("Aide et tutoriel"));
+    assert.deepEqual(calls,[]);
+    await act(async()=>root.unmount());root=null;
+    localStorage.removeItem("diskforge-help-dismissed");
+    await mount(null);
+    assert.match(pane().querySelector('[data-help-module="diskforge"]').textContent,/Démonstration/);
+    assert.match(pane().querySelector('[data-help-module="syncforge"]').textContent,/Indisponible/);
+    await click("Étape suivante du tutoriel");await click("Étape suivante du tutoriel");await click("Terminer le tutoriel");
+    assert.equal(pane(),null);assert.equal(localStorage.getItem("diskforge-help-dismissed"),"1");
+    assert.deepEqual(Object.keys(localStorage).sort(),["diskforge-accent","diskforge-help-dismissed","diskforge-theme"]);
+  }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
+});

@@ -29,7 +29,9 @@ test("Storage Suite V2 : six écrans SyncForge/HomeCloud d'information sans effe
       assert.ok(document.querySelector("h1").textContent.includes(title));
       assert.ok(document.querySelector('[aria-label="'+table+'"]'));
       assert.ok(document.querySelector("main [role=status]").textContent.includes("Indisponible"));
-      assert.ok(document.querySelector("#root > div > div > header button").disabled);
+      const unavailableActions=document.querySelectorAll('header button[aria-label$=" — indisponible"]');
+      assert.equal(unavailableActions.length,1,"Une seule action future représentée, même avec le conteneur d’aide");
+      assert.equal(unavailableActions[0].disabled,true,"L’action future reste désactivée");
       assert.equal(document.querySelector('[data-future-route="'+route+'"]').getAttribute("aria-current"),"page");
       assert.equal(document.querySelector('nav [data-live-route][aria-current=page]'),null);
       assert.deepEqual(calls,[]);

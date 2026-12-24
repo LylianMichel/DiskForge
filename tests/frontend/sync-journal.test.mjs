@@ -20,7 +20,7 @@ test("journal SyncForge: aucun appel spontané, données validées, export expli
   await act(async()=>root.render(React.createElement(NativeSyncJournal,{api,disabled:false,onBusyChange:()=>{}})));
   assert.equal(reads,0);assert.equal(exports,0);assert.equal(button("Exporter le journal CSV").disabled,true);
   await act(async()=>button("Consulter le journal SyncForge").click());
-  assert.equal(reads,1);assert.equal(exports,0);assert.ok(document.body.textContent.includes("#2"));assert.ok(!document.body.textContent.includes("LEAK"));
+  assert.equal(reads,1);assert.equal(exports,0);assert.ok(document.body.textContent.includes("#2"));assert.ok(!document.body.textContent.includes("LEAK"));assert.match(document.querySelector("tbody").textContent,/Publiée/);assert.doesNotMatch(document.querySelector("tbody").textContent,/published/);
   await act(async()=>button("Exporter le journal CSV").click());assert.equal(exports,1);assert.ok(document.body.textContent.includes("Export annulé"));
   await act(async()=>button("Exporter le journal CSV").click());assert.equal(exports,2);assert.ok(document.body.textContent.includes("Export vérifié"));
   mode="bad";await act(async()=>button("Consulter le journal SyncForge").click());assert.equal(button("Exporter le journal CSV").disabled,true);assert.ok(document.querySelector('[role="alert"]'));

@@ -6,7 +6,7 @@ import type {NativeVolumeBrowse} from "./useVolumeBrowse";
 const surface="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container dark:bg-dark-surface-container";
 const button="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-md border border-light-outline-variant dark:border-dark-outline-variant disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
-export function NativeVolumeBrowser({session,choose,blocked,showCatalog}:{session:NativeVolumeBrowse;choose:(id:string)=>Promise<void>;blocked:boolean;showCatalog:boolean}){
+export function NativeVolumeBrowser({session,choose,blocked,showCatalog,copyIntentAvailable=false}:{session:NativeVolumeBrowse;choose:(id:string)=>Promise<void>;blocked:boolean;showCatalog:boolean;copyIntentAvailable?:boolean}){
   useEffect(()=>{if(session.api&&session.options===null&&!session.loading&&!session.error)void session.refresh();},[session.api,session.options,session.loading,session.error,session.refresh]);
   if(!session.api)return null;
   const disabled=blocked||session.busy||session.loading;
@@ -29,7 +29,7 @@ export function NativeVolumeBrowser({session,choose,blocked,showCatalog}:{sessio
       <div className="flex items-center justify-between flex-wrap gap-gutter-xs"><p className="font-title"><FolderOpen className="inline w-4 h-4 text-accent"/> {session.selection.root} • navigation locale en lecture seule</p>
       {showCatalog?<button type="button" className={button} disabled={session.busy} onClick={()=>void session.close()}>Fermer navigation du lecteur</button>:<a href="#/explorateur" className={button}>Retour à l’explorateur</a>}</div>
       <p className={muted+" text-body-sm"}>{session.selection.profile_included?"Dossiers personnels conventionnels du compte courant inclus si accessibles.":"Profil courant non confirmé sur ce lecteur ; ses dossiers sont exclus. Utilisez le choix explicite d’un dossier précis si nécessaire."} Aucun droit d’écriture obtenu.</p>
-      {showCatalog&&!session.busy&&<FileForgeWorkspace key={session.selection.root_id} api={session.api} selection={{root_id:session.selection.root_id,initial_parent:null}}/>}
+      {showCatalog&&!session.busy&&<FileForgeWorkspace key={session.selection.root_id} api={session.api} selection={{root_id:session.selection.root_id,initial_parent:null}} copyIntentAvailable={copyIntentAvailable}/>}
     </div>}
   </section>;
 }
