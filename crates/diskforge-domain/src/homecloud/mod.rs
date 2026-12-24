@@ -5,3 +5,6 @@ pub const MODE_NOTICE: &str = "Préparation locale : données fictives, aucune c
 pub fn module_banner() -> String {
     format!("{MODULE_NAME} — {MODE_NOTICE}")
 }
+
+pub mod contract;
+pub mod fixture;
