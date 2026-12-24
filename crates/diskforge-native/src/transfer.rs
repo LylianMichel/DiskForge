@@ -1,5 +1,8 @@
 //! Copie native par blocs. Le partiel n'est jamais publié par ce module.
+pub mod directory_compare;
+pub mod directory_verify;
 mod journal;
+pub mod reports;
 mod session;
 pub use journal::TransferRecord;
 pub use session::{
@@ -7,6 +10,7 @@ pub use session::{
 };
 #[cfg(windows)]
 mod windows;
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, OpenOptions};
 use diskforge_scanner::CancellationToken;
 use sha2::{Digest, Sha256};
@@ -108,7 +112,11 @@ pub fn copy_to_partial(
     // autre processus crée un fichier ou un lien sous le même nom.
     let name = format!(".diskforge-{job_id:016x}.part");
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create_new(true);
+    options
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .follow(FollowSymlinks::No);
     #[cfg(windows)]
     {
         use cap_std::fs::OpenOptionsExt;

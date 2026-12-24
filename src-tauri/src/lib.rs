@@ -9,6 +9,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(diskforge_native::NativeScanState::default())
         .manage(diskforge_native::transfer::NativeTransferState::default())
+        .manage(
+            diskforge_native::transfer::directory_compare::NativeDirectoryComparisonState::default(
+            ),
+        )
         .invoke_handler(tauri::generate_handler![
             commands::list_native_volumes,
             commands::choose_and_start_scan,
@@ -28,6 +32,12 @@ pub fn run() {
             commands::transfer_status,
             commands::cancel_transfer,
             commands::transfer_history,
+            commands::directory_compare::choose_and_compare_directories,
+            commands::directory_compare::cancel_directory_comparison,
+            commands::choose_game_library,
+            commands::reports::list_reports,
+            commands::reports::export_report,
+            commands::reports::restore_report,
         ])
         .run(tauri::generate_context!())
         .expect("Impossible de lancer DiskForge");

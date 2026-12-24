@@ -331,3 +331,87 @@ test("transfert natif: confirmation déléguée au dialogue système et journal 
     await act(async()=>{location.hash="/historique";window.dispatchEvent(new Event("hashchange"));});assert.ok(document.body.textContent.includes("Journal local"));assert.ok(document.body.textContent.includes("Copie vérifiée et publiée"));assert.ok(document.body.textContent.includes("n’a pas été supprimé"));
   }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
 });
+
+
+test("bibliothèques de jeux : lecture réelle injectée, erreurs et démo distincte", async()=>{
+  const dom=new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>",{url:"http://localhost/#/jeux"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])Object.defineProperty(globalThis,name,{value:dom.window[name], configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  let root,mode="native",calls=[];
+  const steamAddress="https://help.steampowered.com/en/faqs/view/4BD4-4528-6B2E-8327";
+  const game={id:"steam:42",title:"Jeu de test validé",client:"steam",installation_path:"D:\\Test\\common\\Jeu",size_bytes:6500,provenance:"fixture appmanifest_42.acf",installed:true,directory_classification:{code:"installed_application",explanation:"Manifeste client corroboré : déplacement arbitraire refusé."},migration_plan:{decision:"source_unverified",explanation:"Le dossier local n’a pas été vérifié : déplacement refusé.",support_url:steamAddress,steps:[]}};
+  const api={listVolumes:async()=>[],chooseGameLibrary:async client=>{
+    calls.push(client);
+    if(mode==="error")throw "Manifestes inaccessibles";
+    if(mode==="cancel")return null;
+    let selected=game;
+    if(mode==="guide")selected={...game,migration_plan:{decision:"official_client_guide",explanation:"Guide de test injecté (lecture seule).",support_url:steamAddress,steps:["Ouvrir Steam manuellement."]}};
+    if(mode==="invalid-url")selected={...game,migration_plan:{decision:"official_client_guide",explanation:"Guide invalide",support_url:"https://other.invalid",steps:["Ne pas afficher"]}};
+    if(mode==="missing-policy")selected={...game,migration_plan:undefined};
+    return {games:[selected],clients:["steam"],diagnostics:[],source:"D:\\Test\\steamapps",complete:true};
+  }};
+  const button=text=>[...document.querySelectorAll("button")].find(el=>el.textContent.includes(text));
+  const click=async text=>{const el=button(text);assert.ok(el,text);await act(async()=>el.click());};
+  try {
+    const {default:App}=await server.ssrLoadModule("/src/App.tsx");
+    root=createRoot(document.getElementById("root"));
+    await act(async()=>root.render(React.createElement(App,{adapter:api})));
+    assert.ok(document.querySelector("h1").textContent.includes("Bibliothèques de jeux"));assert.ok(!document.body.textContent.includes("Cyberpunk"));assert.ok(!document.body.textContent.includes("Données fictives"));
+    await click("Steam : steamapps");assert.deepEqual(calls,["steam"]);assert.ok(document.body.textContent.includes("Jeu de test validé"));assert.equal(document.querySelectorAll("[data-game-id]").length,1);
+    assert.ok(document.body.textContent.includes("Géré par un client"));assert.equal(button("Migration assistée indisponible").disabled,true);
+    assert.equal(document.querySelector("[data-game-classification]").dataset.gameClassification,"installed_application");assert.ok(document.querySelector("[data-game-classification-explanation]").textContent.includes("Manifeste client corroboré"));assert.equal(document.querySelector("[data-game-migration-decision]").dataset.gameMigrationDecision,"source_unverified");assert.ok(document.body.textContent.includes("Le dossier local n’a pas été vérifié"));
+    assert.equal(document.querySelector("[data-official-support-address]").textContent,steamAddress);assert.equal(document.querySelector('a[href^="https:"]'),null);
+    // A guide can be rendered only as information; no invocation or action.
+    mode="guide";await click("Steam : steamapps");assert.ok(document.body.textContent.includes("Guide officiel (lecture seule)"));assert.ok(document.body.textContent.includes("Ouvrir Steam manuellement."));assert.equal(button("Migration assistée indisponible").disabled,true);
+    mode="invalid-url";await click("Steam : steamapps");assert.ok(document.body.textContent.includes("Politique native indisponible"));assert.ok(!document.body.textContent.includes("other.invalid"));assert.ok(!document.body.textContent.includes("Ne pas afficher"));
+    mode="missing-policy";await click("Steam : steamapps");assert.ok(document.body.textContent.includes("Politique native indisponible"));assert.equal(document.querySelector("[data-official-support-address]"),null);assert.equal(button("Migration assistée indisponible").disabled,true);
+    mode="error";await click("Epic : Manifests");assert.ok(document.body.textContent.includes("Manifestes inaccessibles"));assert.equal(document.querySelectorAll("[data-game-id]").length,1);
+    mode="cancel";await click("Steam : steamapps");assert.equal(document.querySelectorAll("[data-game-id]").length,1);
+    await act(async()=>root.unmount());root=createRoot(document.getElementById("root"));
+    await act(async()=>root.render(React.createElement(App,{adapter:null})));
+    assert.ok(document.body.textContent.includes("Données fictives"));assert.ok(document.body.textContent.includes("Cyberpunk"));assert.equal(button("Migration assistée indisponible").disabled,true);
+    assert.ok(document.body.textContent.includes("Données fictives : aucune décision native"));assert.equal(document.querySelector("[data-official-support-address]"),null);assert.ok([...document.querySelectorAll("[data-game-classification]")].every(el=>el.dataset.gameClassification==="unknown"));
+    await click("Erreur IPC");assert.ok(document.body.textContent.includes("Erreur IPC simulée"));assert.deepEqual(calls,["steam","steam","steam","steam","epic_games","steam"]);
+  }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
+});
+
+
+test("classification des jeux : les états absents ou incohérents restent refusés", async()=>{
+  const dom=new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>",{url:"http://localhost/#/jeux"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])Object.defineProperty(globalThis,name,{value:dom.window[name], configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  let root,classification,selectedClient="steam",calls=0;
+  const game={id:"steam:fixture",title:"Classification fixture",client:"steam",installation_path:"D:\\Test\\fixture",size_bytes:6500,provenance:"fixture",installed:true,migration_plan:{decision:"official_client_guide",explanation:"Guide de test injecté.",support_url:"https://help.steampowered.com/en/faqs/view/4BD4-4528-6B2E-8327",steps:["Instruction de test à masquer"]}};
+  const api={listVolumes:async()=>[],chooseGameLibrary:async()=>{calls++;return {games:[{...game,client:selectedClient,directory_classification:classification}],clients:[selectedClient],diagnostics:[],source:"D:\\Test\\steamapps",complete:true};}};
+  const button=text=>[...document.querySelectorAll("button")].find(el=>el.textContent.includes(text));
+  try{
+    const {default:App}=await server.ssrLoadModule("/src/App.tsx");
+    root=createRoot(document.getElementById("root"));
+    await act(async()=>root.render(React.createElement(App,{adapter:api})));
+    const cases=[
+      [undefined,"unknown"],
+      ["installed_application","unknown"],
+      [{code:"unrecognized",explanation:"Invalide"},"unknown"],
+      [{code:"installed_application",explanation:""},"unknown"],
+      [{code:"ordinary_folder_candidate",explanation:"Candidat injecté"},"unknown"],
+      [{code:"protected",explanation:"Protégé : refus"},"protected"],
+      [{code:"inaccessible_or_unsupported",explanation:"Droits refusés"},"inaccessible_or_unsupported"],
+      [{code:"unknown",explanation:"Preuves manquantes"},"unknown"],
+      [{code:"installed_application",explanation:"Client non corroboré"},"unknown","riot"],
+    ];
+    for(const [value,expected,client] of cases){
+      classification=value;
+      selectedClient=client??"steam";
+      await act(async()=>button("Steam : steamapps").click());
+      assert.equal(document.querySelector("[data-game-classification]").dataset.gameClassification,expected);
+      assert.ok(document.querySelector("[data-game-classification-explanation]").textContent.trim());
+      assert.ok(document.body.textContent.includes("Politique native indisponible"));
+      assert.ok(!document.body.textContent.includes("Instruction de test à masquer"));
+      assert.equal(document.querySelector("[data-official-support-address]"),null);
+      assert.equal(button("Migration assistée indisponible").disabled,true);
+    }
+    assert.equal(calls,cases.length);
+  }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
+});
