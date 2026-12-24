@@ -265,3 +265,7 @@ pas une autorisation de réutilisation libre. Le propriétaire doit choisir la
 licence et approuver la distribution explicitement. Les notices des composants
 Rust, npm, polices, icônes et ressources graphiques verrouillés doivent être
 recensées puis vérifiées avant release.
+
+## Module HomeCloud (préparation)
+
+[Objectif, environnement et périmètre](docs/homecloud/README.md). Aucun serveur activé et aucun second desktop.
