@@ -6,10 +6,16 @@ mod journal;
 pub mod operations;
 pub mod reports;
 mod session;
+pub mod sync_conflicts;
 pub mod sync_preview;
-pub use journal::TransferRecord;
+pub mod sync_schedule;
+pub mod sync_versions;
+pub mod sync_watch;
+pub use journal::{TransferOrigin, TransferRecord};
 pub use session::{
-    prepare_transfer, recent_transfers, NativeTransferState, PreparedTransfer, TransferSnapshot,
+    prepare_distinct_transfer, prepare_sync_backup, prepare_sync_backup_with_quota,
+    prepare_transfer, recent_transfers, BackupQuota, NativeTransferState, PreparedTransfer,
+    TransferSnapshot,
 };
 #[cfg(windows)]
 pub(crate) mod windows;

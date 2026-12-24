@@ -10,7 +10,7 @@ test("SyncForge local: selection explicite, différences bornées, refus, annula
   for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
   globalThis.IS_REACT_ACT_ENVIRONMENT=true;
   const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
-  let root,choices=0,cancels=0,resolveJob,delayCancel=false,mode="cancelled";
+  let root,choices=0,cancels=0,records=0,purges=0,watches=0,conflictChecks=0,distinctCalls=0,resolveJob,delayCancel=false,mode="cancelled";
   const report={source_entries:3,destination_entries:3,source_bytes:5,destination_bytes:5,equal:1,source_only:1,destination_only:1,different:0,conflicts:1,preview:[
     {kind:"source_only",source:"new.txt",destination:null},
     {kind:"destination_only",source:null,destination:"keep.txt"},
@@ -20,6 +20,7 @@ test("SyncForge local: selection explicite, différences bornées, refus, annula
     listVolumes:async()=>[],transferStatus:async()=>null,
     fileForgeApi:{choose:async()=>{throw new Error("No root selected");},close:async()=>{},list:async()=>({offset:0,total:0,items:[]}),inspect:async()=>{throw new Error("No entry selected");},breadcrumb:async()=>[]},
     chooseTransfer:async()=>{throw new Error("No mutation permitted");},
+    chooseDistinctCopy:async(...args)=>{assert.deepEqual(args,[]);distinctCalls++;return null;},
     chooseDirectoryComparison:async()=>{throw new Error("Other comparison cannot run during preview");},
     cancelDirectoryComparison:async()=>{},
     chooseLocalSyncPreview:async(...args)=>{
@@ -28,6 +29,10 @@ test("SyncForge local: selection explicite, différences bornées, refus, annula
       if(mode==="malformed")return {...report,preview:[{kind:"source_only",source:"../outside",destination:null},...report.preview.slice(1)]};
       return new Promise(resolve=>{resolveJob=resolve;});
     },
+    chooseAndRecordLocalSync:async(...args)=>{assert.deepEqual(args,[]);records++;return {...report,history:{revision:1,new_versions:6,unchanged:0,absent:0,history_count:6}};},
+    chooseAndWatchLocalSync:async(...args)=>{assert.deepEqual(args,[]);watches++;return {status:"cancelled",observations:1,notifications:2,last_version:{revision:1,new_versions:6,unchanged:0,absent:0,history_count:6}};},
+    chooseAndInspectSyncConflicts:async(...args)=>{assert.deepEqual(args,[]);conflictChecks++;return {source_entries:2,destination_entries:2,equal:0,source_changed:0,destination_changed:0,concurrent_change:1,source_absent:0,destination_absent:0,structural_conflict:0,indeterminate:1,history_revision:2,preview:[{kind:"concurrent_change",source:"edited.txt",destination:"edited.txt",base_revision:1},{kind:"indeterminate",source:"new.txt",destination:"new.txt",base_revision:null}],preview_truncated:false};},
+    clearLocalSyncHistory:async(...args)=>{assert.deepEqual(args,[]);purges++;return true;},
     cancelLocalSyncPreview:async(...args)=>{assert.deepEqual(args,[]);cancels++;if(!delayCancel)resolveJob(report);}
   };
   const button=text=>{const el=[...document.querySelectorAll("button")].find(e=>e.textContent.includes(text));assert.ok(el,text);return el;};
@@ -39,7 +44,17 @@ test("SyncForge local: selection explicite, différences bornées, refus, annula
     const {default:App}=await server.ssrLoadModule("/src/App.tsx");
     root=createRoot(document.getElementById("root"));
     await act(async()=>root.render(React.createElement(App,{adapter:api})));
-    assert.equal(choices,0);assert.ok(content().includes("Aucune copie"));
+    assert.equal(choices,0);assert.equal(records,0);assert.equal(purges,0);assert.equal(watches,0);assert.equal(conflictChecks,0);assert.equal(distinctCalls,0);assert.ok(content().includes("Aucune copie"));
+    await click("Observer et enregistrer les versions");
+    assert.equal(records,1);assert.equal(choices,0);assert.ok(content().includes("révision 1"));assert.ok(content().includes("6 nouvelles versions"));
+    await click("Effacer l’aperçu");assert.equal(purges,0);assert.ok(!content().includes("révision 1"));
+    await click("Effacer l’historique local");assert.equal(purges,1);assert.ok(content().includes("Historique local effacé"));
+    await click("Surveiller deux dossiers");assert.equal(watches,1);assert.equal(records,1);assert.equal(choices,0);assert.ok(content().includes("1 observations confirmées"));assert.ok(content().includes("Dernière révision enregistrée : 1"));assert.ok(content().includes("Arrêt demandé."));
+    await click("Analyser les conflits");assert.equal(conflictChecks,1);assert.equal(records,1);assert.ok(content().includes("edited.txt"));assert.ok(content().includes("Base commune indéterminée"));assert.ok(content().includes("aucun")||content().includes("Aucun"));
+    const handoff=panel().querySelector('a[href="#/transfert"]');assert.ok(handoff);assert.equal(distinctCalls,0);
+    await act(async()=>handoff.click());assert.equal(distinctCalls,0,"a conflict observation never authorizes or begins the copy");
+    await click("Conserver une copie distincte");assert.equal(distinctCalls,1);assert.ok(document.body.textContent.includes("Aucune nouvelle copie"));
+    await click("Effacer l’analyse");assert.ok(!content().includes("edited.txt"));
     await click("Prévisualiser deux dossiers");assert.equal(choices,1);assert.ok(content().includes("annulée"));
     mode="running";
     await click("Prévisualiser deux dossiers");

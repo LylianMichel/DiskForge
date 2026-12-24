@@ -71,9 +71,19 @@ jobs:
           cargo +stable test --locked --manifest-path exercises/size-demo/Cargo.toml
           cargo +stable test --locked --manifest-path crates/diskforge-domain/Cargo.toml
           cargo +stable test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml
+          cargo +stable test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features loopback-server
+          cargo +stable test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features loopback-server,loopback-client
           cargo +stable run --locked --manifest-path crates/diskforge-domain/Cargo.toml --example fileforge_fixture
           cargo +stable test --locked --manifest-path crates/diskforge-scanner/Cargo.toml -- --nocapture
           cargo +stable test --locked --manifest-path crates/diskforge-native/Cargo.toml
+
+      - name: Tester HomeCloud PostgreSQL + HTTPS + client (fixture)
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          cargo +stable fetch --locked --manifest-path crates/diskforge-homecloud/Cargo.toml
+          bash crates/diskforge-homecloud/scripts/test-postgres-docker-fixture.sh
 
       - name: Nettoyer les artefacts internes HomeCloud avant cache de confiance
         if: success() && github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
@@ -137,6 +147,16 @@ jobs:
         run: |
           cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw 'Tests HomeCloud échoués' }
+      - name: Tests client HomeCloud HTTPS Windows ARM64
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/diskforge-homecloud/target
+        run: |
+          Get-Command clang -ErrorAction Stop | Out-Null
+          clang --version
+          if ($LASTEXITCODE -ne 0) { throw 'Clang requis pour TLS ARM64 indisponible' }
+          cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features loopback-client
+          if ($LASTEXITCODE -ne 0) { throw 'Tests client HomeCloud HTTPS échoués' }
       - name: Exemple FileForge Windows ARM64
         shell: pwsh
         env:
