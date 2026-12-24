@@ -1,3 +1,8 @@
+import {TransferResolutionContext} from "./stitch/transferResolutionContext";
+import {NativeSyncForgePreview} from "./stitch/NativeSyncForgePreview";
+import {localSyncPreviewApiFor} from "./stitch/localSyncPreviewApi";
+import {StorageModuleScreen,storageModuleRoute} from "./stitch/StorageModuleScreen";
+import {applyAppearance,readAppearance,saveAppearance,type Accent} from "./stitch/appearance";
 import { useEffect, useRef, useState } from "react";
 import { detectNative, nativeApi, type NativeApi } from "./stitch/nativeApi";
 import { useNative } from "./stitch/useNative";
@@ -22,9 +27,7 @@ import { defaultSelection, ViewContext, type Page, type Theme, type ViewStatus }
 const pages = { dashboard: Dashboard, disques: Disques, treemap: Treemap, explorateur: Explorateur,
   "fichiers-volumineux": Fichiers, doublons: Doublons, transfert: Transfert, historique: Historique, jeux: GamesDemo, rapports: ReportsDemo };
 function currentRoute():ShellRoute { return resolveShellRoute(location.hash); }
-function getTheme():Theme {
-  try { return localStorage.getItem("diskforge-theme") === "light" ? "light" : "dark"; } catch { return "dark"; }
-}
+
 
 function View({page,theme,toggleTheme}:{page:Page;theme:Theme;toggleTheme:()=>void}) {
   const [state,setState] = useState<ViewStatus>("normal");
@@ -51,21 +54,29 @@ export default function App({adapter}: {adapter?: NativeApi | null} = {}) {
   // Do not fetch anything on a cold deep-link to an unavailable module. Once
   // the existing shell is visited, keep its state/polling alive across navigation.
   const [nativeStarted,setNativeStarted] = useState(()=>route.kind==="legacy");
-  const nativeState = useNative(nativeStarted ? api : null);
-  const [theme,setTheme] = useState(getTheme);
+  const nativeState = useNative(nativeStarted ? api : null,api);
+  const [theme,setTheme] = useState(()=>readAppearance().theme);
+  const [accent,setAccent]=useState<Accent>(()=>readAppearance().accent);
   const [expanded,setExpanded] = useState(true);
   useEffect(()=>{const update=()=>{const next=currentRoute();if(next.kind==="legacy")setNativeStarted(true);setRoute(next);};window.addEventListener("hashchange",update);return ()=>window.removeEventListener("hashchange",update);},[]);
-  useEffect(()=>{document.documentElement.classList.toggle("dark",theme==="dark");try{localStorage.setItem("diskforge-theme",theme);}catch{/* storage indisponible */}},[theme]);
+  useEffect(()=>{applyAppearance(theme,accent);saveAppearance(theme,accent);},[theme,accent]);
   const toggleTheme=()=>setTheme(v=>v==="dark"?"light":"dark");
   const page=route.kind==="legacy"?route.page:null;
-  return <div className="min-h-screen flex w-full">
-    <Sidebar native={api!==null} page={page} expanded={expanded} toggleSidebar={()=>setExpanded(v=>!v)}/>
-    {route.kind==="unavailable" ? <main className="flex-1 min-w-0 p-gutter-xl">
+  // Only an exact informational SyncForge route may offer the existing
+  // explicit two-picker preview. Cold deep links still do not start native
+  // volume inventory; the adapter has no effect until the user calls it.
+  const syncPreviewApi=localSyncPreviewApiFor(api);
+  const isSyncPreviewRoute=route.kind==="unavailable"&&["syncforge","synchronisation","conflits"].includes(route.entry.route)&&route.exact;
+  const transfer=nativeState.transfer;
+  const syncPreview=isSyncPreviewRoute&&syncPreviewApi?<NativeSyncForgePreview api={syncPreviewApi} disabled={transfer.busy||transfer.active||transfer.cancelling||transfer.directoryBusy||transfer.syncBusy} onBusyChange={transfer.previewBusy}/>:null;
+  return <TransferResolutionContext.Provider value={nativeState.transfer}><div className="min-h-screen flex w-full">
+    <Sidebar native={api!==null} page={page} expanded={expanded} toggleSidebar={()=>setExpanded(v=>!v)} appearance={{theme,accent,setTheme,setAccent}} layout="grouped" syncPreviewAvailable={syncPreviewApi!==null} futureRoute={route.kind==="unavailable"?route.entry.route:null}/>
+    {route.kind==="unavailable" ? storageModuleRoute(route.entry.route)?<StorageModuleScreen route={route.entry.route} preview={syncPreview}/>:<main className="flex-1 min-w-0 p-gutter-xl">
       <section className="rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-lg">
         <h1 className="font-headline text-headline-md">{route.entry.label}</h1>
         <p role="status" className="my-gutter-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Indisponible. {route.entry.reason} Aucune opération de ce module n’a été lancée.</p>
         <a href="#/dashboard" className="text-accent underline">Retour au tableau de bord</a>
       </section>
     </main> : api===null ? <View key={route.page} page={route.page} theme={theme} toggleTheme={toggleTheme}/> : <NativeScreen key={route.page} page={route.page} theme={theme} toggleTheme={toggleTheme} state={nativeState}/>}
-  </div>;
+  </div></TransferResolutionContext.Provider>;
 }

@@ -318,6 +318,23 @@ impl MetadataStore {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) fn backup_accounts(&self) -> Result<Vec<AccountId>, MetadataError> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT id FROM metadata_accounts ORDER BY id LIMIT 65")
+            .map_err(|_| MetadataError::Refused)?;
+        let mut rows = stmt.query([]).map_err(|_| MetadataError::Refused)?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next().map_err(|_| MetadataError::Refused)? {
+            if result.len() >= 64 {
+                return Err(MetadataError::Refused);
+            }
+            let raw: String = row.get(0).map_err(|_| MetadataError::Refused)?;
+            result.push(AccountId::new(&raw).map_err(|_| MetadataError::Refused)?);
+        }
+        Ok(result)
+    }
+    #[cfg(target_os = "linux")]
     pub(crate) fn backup_inventory(&self) -> Result<Vec<crate::backup::BlobRecord>, MetadataError> {
         use diskforge_domain::syncforge::sync_contract::Digest;
         let integrity: String = self
