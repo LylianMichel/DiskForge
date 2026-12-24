@@ -1,6 +1,9 @@
+import {volumeBrowseApi,type VolumeBrowseApi} from "./volumeBrowseApi";
+import { fileForgeEditApi, type FileForgeEditApi } from "./fileForgeEditApi";
 import { fileForgeNativeApi, type FileForgeNativeApi } from "./fileForgeNativeApi";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { reportsApi, type ReportsApi } from "./reportsApi";
+import { fileForgeSearchApi, type FileForgeSearchApi } from "./fileForgeSearchApi";
 
 export interface NativeVolume {
   id: string;
@@ -53,8 +56,11 @@ export interface GameLibraryReport { games:GameEntry[]; clients:GameClient[]; di
 export type GameDiscoveryStatus = "detected"|"no_games_observed"|"not_detected"|"partial"|"unavailable";
 export interface GameDiscoveryReport { reports:GameLibraryReport[]; clients:Array<{client:"steam"|"epic_games";status:GameDiscoveryStatus}>; issues:Array<{client:"steam"|"epic_games";code:string}> }
 export interface NativeApi {
+  volumeBrowseApi?:VolumeBrowseApi;
+  fileForgeSearchApi?: FileForgeSearchApi;
   reportsApi?: ReportsApi;
   fileForgeApi?: FileForgeNativeApi;
+  fileForgeEditApi?: FileForgeEditApi;
   discoverGameLibraries?():Promise<GameDiscoveryReport>;
   chooseGameLibrary(client:GameClient):Promise<GameLibraryReport|null>;
   chooseTransfer():Promise<TransferRecord|null>;
@@ -77,8 +83,11 @@ export interface NativeApi {
   files(scanId: number, sort: FileSort, page: number, largeOnly: boolean, filters?: FileFilters): Promise<FilePage>;
 }
 export const nativeApi: NativeApi = {
+  volumeBrowseApi,
+  fileForgeSearchApi,
   reportsApi,
   fileForgeApi:fileForgeNativeApi,
+  fileForgeEditApi,
   discoverGameLibraries:()=>invoke("discover_game_libraries"),
   chooseGameLibrary:client=>invoke("choose_game_library",{client}),
   chooseTransfer:()=>invoke("choose_and_start_transfer"),
