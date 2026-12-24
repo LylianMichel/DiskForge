@@ -1,3 +1,4 @@
+import {isVolumeRoot} from "./volumeBrowseApi";
 import { useEffect, useState } from "react";
 import { CheckCircle2, ChevronDown, ChevronRight, Fingerprint, Loader2 } from "lucide-react";
 import { bytes, errorText, type DuplicateGroup, type DuplicatePage, type DuplicatePaths, type GroupDecision } from "./nativeApi";
@@ -38,11 +39,13 @@ export function NativeDuplicates({state}:{state:NativeState}){
   const load=state.duplicateGroups;
   useEffect(()=>{setPage(0);setGroups(null);setError("");},[jobId]);
   useEffect(()=>{if(!done||jobId===undefined)return;let cancelled=false;setGroups(null);setError("");load(jobId,page).then(value=>{if(!cancelled){if(value.job_id!==jobId||value.page!==page)throw Error("Résultat obsolète.");setGroups(value);}}).catch(e=>{if(!cancelled)setError(errorText(e));});return()=>{cancelled=true;};},[done,jobId,page,load]);
-  const valid=state.report?.status==="completed"&&!state.report.cached;
+  const volumeReport=isVolumeRoot(state.report?.root);
+  const valid=state.report?.status==="completed"&&!state.report.cached&&!volumeReport;
   return <section aria-label="Doublons natifs" className="flex flex-col gap-gutter-lg">
     <div className={surface+" p-gutter-lg flex items-start justify-between flex-wrap gap-gutter-md"}><div><h2 className="font-headline text-headline-md">Vérification des doublons</h2><p className={muted+" text-body-sm"}>Compare les fichiers de même taille par SHA-256, en lecture seule. Aucun fichier ne sera supprimé.</p><p className="font-mono text-mono-sm break-all">{state.report?.root??"Aucun dossier sélectionné"}</p></div><div className="flex gap-gutter-sm"><button type="button" className={button} disabled={!valid||state.duplicateBusy||state.active||state.choosing||state.cacheBusy} onClick={()=>void state.startDuplicates()}><Fingerprint className="w-4 h-4"/>Vérifier les doublons</button>{state.duplicateBusy&&result&&<button type="button" className={secondary} onClick={()=>void state.cancelDuplicates()}>Annuler</button>}</div></div>
     {!valid&&<p className={muted}>Effectuez un nouveau scan natif du dossier, pas un chargement depuis le cache.</p>}
     {state.duplicateBusy&&<p role="status" className="flex items-center gap-gutter-sm text-accent"><Loader2 className="w-4 h-4 animate-spin"/>Calcul des empreintes en streaming…</p>}
+    {volumeReport&&<p role="status" className={muted}>Analyse de volume : choisissez explicitement un sous-dossier à analyser avant de vérifier les SHA-256. Aucun contenu n’a été lu.</p>}
     {state.duplicateError&&<div role="alert" className={surface+" p-gutter-md text-light-error dark:text-dark-error"}>{state.duplicateError} {jobId!==undefined&&<button type="button" className={secondary} onClick={state.retryDuplicates}>Réessayer la lecture</button>}</div>}
     {result?.status==="failed"&&<p role="alert" className="text-light-error dark:text-dark-error">Vérification interrompue.</p>}
     {done&&result&&<><div className={surface+" p-gutter-lg flex flex-wrap gap-gutter-lg"}>{[["Groupes détectés",result.group_count],["Candidats",result.candidate_count],["Fichiers vérifiés",result.hashed_count]].map(([label,value])=><div key={label}><p className={muted+" text-label-sm uppercase"}>{label}</p><p className="font-headline text-headline-lg tabular-nums">{value}</p></div>)}</div>
