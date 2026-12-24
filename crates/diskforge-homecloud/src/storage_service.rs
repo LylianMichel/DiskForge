@@ -174,6 +174,14 @@ impl StorageService {
             .organize_file(bearer, id, revision, parent, label)
     }
 
+    pub fn browse_catalog(
+        &mut self,
+        bearer: &[u8],
+        request: &crate::metadata::CatalogRequest,
+    ) -> Result<crate::metadata::CatalogPage, OrganizationError> {
+        self.local.browse_catalog(bearer, request)
+    }
+
     pub fn logout(&mut self, bearer: &[u8]) -> Result<(), StorageError> {
         Ok(self.local.logout(bearer)?)
     }
@@ -931,5 +939,73 @@ pub(crate) mod tests {
             Err(OrganizationError::Refused)
         );
         assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 1);
+    }
+    #[test]
+    fn catalog_pages_literal_search_and_revision_stay_owner_scoped() {
+        use crate::metadata::{CatalogRef, CatalogRequest};
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        service
+            .create_folder(ta.bearer(), Some(&fa), "Alpha")
+            .unwrap();
+        service
+            .create_folder(ta.bearer(), Some(&fa), "Beta")
+            .unwrap();
+        service
+            .create_folder(tb.bearer(), Some(&fb), "Alpha-foreign")
+            .unwrap();
+        let file = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "alpha-file.txt",
+                1,
+                proof(b"x").as_str(),
+                &mut &b"x"[..],
+            )
+            .unwrap();
+        let mut req = CatalogRequest {
+            parent: Some(fa.clone()),
+            query: String::new(),
+            offset: 0,
+            limit: 2,
+            expected_revision: None,
+        };
+        let first = service.browse_catalog(ta.bearer(), &req).unwrap();
+        assert_eq!(first.total, 3);
+        assert_eq!(first.items[0].label.as_str(), "Alpha");
+        assert_eq!(first.items[1].reference, CatalogRef::File(file.file));
+        req.offset = 2;
+        req.expected_revision = Some(first.revision);
+        let second = service.browse_catalog(ta.bearer(), &req).unwrap();
+        assert_eq!(second.items[0].label.as_str(), "Beta");
+        service
+            .create_folder(ta.bearer(), Some(&fa), "Gamma")
+            .unwrap();
+        assert_eq!(
+            service.browse_catalog(ta.bearer(), &req),
+            Err(OrganizationError::Stale)
+        );
+        req.offset = 0;
+        req.expected_revision = None;
+        req.query = "ALPHA".into();
+        assert_eq!(service.browse_catalog(ta.bearer(), &req).unwrap().total, 2);
+        assert_eq!(
+            service.browse_catalog(tb.bearer(), &req),
+            Err(OrganizationError::Refused)
+        );
+        req.query = "%".into();
+        assert_eq!(
+            service.browse_catalog(ta.bearer(), &req),
+            Err(OrganizationError::Refused)
+        );
+        req.query = "missing".into();
+        assert!(service
+            .browse_catalog(ta.bearer(), &req)
+            .unwrap()
+            .items
+            .is_empty());
     }
 }

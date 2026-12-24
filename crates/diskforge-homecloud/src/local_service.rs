@@ -149,6 +149,15 @@ impl LocalService {
         )
     }
 
+    pub fn browse_catalog(
+        &mut self,
+        bearer: &[u8],
+        request: &crate::metadata::CatalogRequest,
+    ) -> Result<crate::metadata::CatalogPage, OrganizationError> {
+        let owner = self.organization_owner(bearer)?;
+        self.metadata.browse(&owner, request)
+    }
+
     pub fn logout(&mut self, bearer: &[u8]) -> Result<(), LocalError> {
         Ok(self.sessions.logout(bearer)?)
     }
