@@ -22,7 +22,7 @@ impl From<AuthError> for LocalError {
 impl From<MetadataError> for LocalError {
     fn from(error: MetadataError) -> Self {
         match error {
-            MetadataError::Refused => Self::Refused,
+            MetadataError::Refused | MetadataError::Quota => Self::Refused,
             MetadataError::Unavailable => Self::Unavailable,
         }
     }

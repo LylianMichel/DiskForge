@@ -6,7 +6,7 @@ use diskforge_domain::homecloud::contract::BlobId;
 use rand_core::{OsRng, RngCore};
 use std::io::{Read, Write};
 
-pub const MAX_BLOB_BYTES: u64 = 16 * 1024 * 1024;
+use crate::storage_limits::MAX_BLOB_BYTES;
 const BUFFER: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]

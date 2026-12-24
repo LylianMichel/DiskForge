@@ -1,22 +1,22 @@
 //! SQLite local metadata test adapter. PostgreSQL production migration pending.
 //! Not an authorized filesystem, upload API or public network DB.
+use crate::storage_limits::{MAX_ACCOUNT_BYTES, MAX_BLOB_BYTES, MAX_GLOBAL_BYTES, MAX_UPLOAD_ROWS};
+#[cfg(test)]
+use diskforge_domain::{homecloud::contract::VersionId, syncforge::sync_contract::Digest};
 use diskforge_domain::{
-    homecloud::contract::{AccountId, DisplayName, FileId, FolderId},
+    homecloud::contract::{AccountId, BlobId, DisplayName, FileId, FolderId},
     syncforge::sync_contract::MAX_SAFE_INTEGER,
 };
-#[cfg(test)]
-use diskforge_domain::{
-    homecloud::contract::{BlobId, VersionId},
-    syncforge::sync_contract::Digest,
-};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 const MIGRATION: &str = include_str!("../migrations/001_metadata_sqlite.sql");
+const QUOTA_MIGRATION: &str = include_str!("../migrations/002_upload_quota_sqlite.sql");
 const MAX_ROWS: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MetadataError {
     Refused,
+    Quota,
     Unavailable,
 }
 
@@ -57,8 +57,14 @@ impl MetadataStore {
             tx.execute_batch(MIGRATION)
                 .map_err(|_| MetadataError::Unavailable)?;
             tx.commit().map_err(|_| MetadataError::Unavailable)?;
-        } else if version != 1 {
+        } else if version != 1 && version != 2 {
             return Err(MetadataError::Refused);
+        }
+        if version <= 1 {
+            let tx = db.transaction().map_err(|_| MetadataError::Unavailable)?;
+            tx.execute_batch(QUOTA_MIGRATION)
+                .map_err(|_| MetadataError::Unavailable)?;
+            tx.commit().map_err(|_| MetadataError::Unavailable)?;
         }
         let fk: i64 = db
             .pragma_query_value(None, "foreign_keys", |row| row.get(0))
@@ -131,6 +137,99 @@ impl MetadataStore {
         .map_err(|_| MetadataError::Refused)?;
         tx.commit().map_err(|_| MetadataError::Unavailable)?;
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_quota(
+        &mut self,
+        owner: &AccountId,
+        limit: u64,
+    ) -> Result<(), MetadataError> {
+        if limit > MAX_ACCOUNT_BYTES {
+            return Err(MetadataError::Quota);
+        }
+        self.db
+            .execute(
+                "INSERT INTO account_quotas(owner,limit_bytes) VALUES (?1,?2)",
+                params![owner.as_str(), limit as i64],
+            )
+            .map_err(|_| MetadataError::Refused)?;
+        Ok(())
+    }
+
+    /// Atomic quota admission inside one reserved SQLite transaction. Committed
+    /// and pending allocations both remain charged, including interrupted uploads.
+    pub(crate) fn reserve_upload(
+        &mut self,
+        owner: &AccountId,
+        folder: &FolderId,
+        id: &BlobId,
+        bytes: u64,
+    ) -> Result<(), MetadataError> {
+        if bytes > MAX_BLOB_BYTES {
+            return Err(MetadataError::Quota);
+        }
+        let text = id.as_str();
+        if text.len() != 32
+            || !text
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            return Err(MetadataError::Refused);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| MetadataError::Unavailable)?;
+        let limit: Option<i64> = tx.query_row("SELECT q.limit_bytes FROM account_quotas q INNER JOIN folders f ON f.owner=q.owner WHERE q.owner=?1 AND f.id=?2", params![owner.as_str(),folder.as_str()], |row| row.get(0)).optional().map_err(|_| MetadataError::Unavailable)?;
+        let limit = limit.ok_or(MetadataError::Refused)?;
+        let (count, global): (i64, i64) = tx
+            .query_row(
+                "SELECT count(*), coalesce(sum(expected_bytes),0) FROM uploads",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|_| MetadataError::Unavailable)?;
+        let used: i64 = tx
+            .query_row(
+                "SELECT coalesce(sum(expected_bytes),0) FROM uploads WHERE owner=?1",
+                [owner.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|_| MetadataError::Unavailable)?;
+        let bytes = bytes as i64;
+        if count >= MAX_UPLOAD_ROWS
+            || limit < 0
+            || limit as u64 > MAX_ACCOUNT_BYTES
+            || used < 0
+            || global < 0
+            || used.checked_add(bytes).is_none_or(|next| next > limit)
+            || global
+                .checked_add(bytes)
+                .is_none_or(|next| next > MAX_GLOBAL_BYTES as i64)
+        {
+            return Err(MetadataError::Quota);
+        }
+        tx.execute("INSERT INTO uploads(blob_id,owner,folder,expected_bytes,state) VALUES (?1,?2,?3,?4,'reserved')",params![id.as_str(),owner.as_str(),folder.as_str(),bytes]).map_err(|_| MetadataError::Refused)?;
+        tx.commit().map_err(|_| MetadataError::Unavailable)?;
+        Ok(())
+    }
+
+    pub(crate) fn reserved_upload(
+        &self,
+        owner: &AccountId,
+        id: &BlobId,
+    ) -> Result<(FolderId, u64), MetadataError> {
+        let row: Option<(String, i64)> = self.db.query_row("SELECT folder, expected_bytes FROM uploads WHERE owner=?1 AND blob_id=?2 AND state='reserved'",params![owner.as_str(),id.as_str()],|r|Ok((r.get(0)?, r.get(1)?))).optional().map_err(|_|MetadataError::Unavailable)?;
+        let (folder, bytes) = row.ok_or(MetadataError::Refused)?;
+        let bytes = u64::try_from(bytes).map_err(|_| MetadataError::Unavailable)?;
+        if bytes > MAX_BLOB_BYTES {
+            return Err(MetadataError::Unavailable);
+        }
+        Ok((
+            FolderId::new(&folder).map_err(|_| MetadataError::Unavailable)?,
+            bytes,
+        ))
     }
 
     // Private SQL boundary. Request adapter must derive owner from valid session
@@ -346,5 +445,107 @@ mod tests {
             MetadataStore::from_connection(db),
             Err(MetadataError::Refused)
         ));
+    }
+    #[test]
+    fn quota_atomic_across_two_connections_and_other_owner_refused() {
+        let fixture = TempFixture::new();
+        let a = AccountId::new("fixture-a").unwrap();
+        let b = AccountId::new("fixture-b").unwrap();
+        let fa = FolderId::new("fixture-folder-a").unwrap();
+        let fb = FolderId::new("fixture-folder-b").unwrap();
+        {
+            let mut store = MetadataStore::from_connection(fixture.connect()).unwrap();
+            seed(&mut store);
+            store.seed_quota(&a, 5).unwrap();
+            store.seed_quota(&b, 5).unwrap();
+            assert_eq!(
+                store.reserve_upload(
+                    &a,
+                    &fb,
+                    &BlobId::new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap(),
+                    1
+                ),
+                Err(MetadataError::Refused)
+            );
+        }
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let path = fixture.0.join("fixture.sqlite3");
+        let jobs: Vec<_> = [
+            "11111111111111111111111111111111",
+            "22222222222222222222222222222222",
+        ]
+        .into_iter()
+        .map(|name| {
+            let path = path.clone();
+            let a = a.clone();
+            let fa = fa.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let db = Connection::open(path).unwrap();
+                db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+                let mut store = MetadataStore::from_connection(db).unwrap();
+                barrier.wait();
+                store.reserve_upload(&a, &fa, &BlobId::new(name).unwrap(), 5)
+            })
+        })
+        .collect();
+        let results: Vec<_> = jobs.into_iter().map(|job| job.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| **r == Err(MetadataError::Quota))
+                .count(),
+            1
+        );
+        let mut store = MetadataStore::from_connection(fixture.connect()).unwrap();
+        assert_eq!(
+            store.reserve_upload(
+                &a,
+                &fa,
+                &BlobId::new("33333333333333333333333333333333").unwrap(),
+                1
+            ),
+            Err(MetadataError::Quota)
+        );
+        assert!(store
+            .reserve_upload(
+                &b,
+                &fb,
+                &BlobId::new("44444444444444444444444444444444").unwrap(),
+                5
+            )
+            .is_ok());
+    }
+    #[test]
+    fn missing_quota_size_and_duplicate_reservation_fail_closed() {
+        let mut store = MetadataStore::isolated().unwrap();
+        let (a, b, fa, fb) = seed(&mut store);
+        let id = BlobId::new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+        assert_eq!(
+            store.reserve_upload(&a, &fa, &id, 1),
+            Err(MetadataError::Refused)
+        );
+        store.seed_quota(&a, MAX_ACCOUNT_BYTES).unwrap();
+        assert_eq!(
+            store.reserve_upload(&a, &fa, &id, MAX_BLOB_BYTES + 1),
+            Err(MetadataError::Quota)
+        );
+        store.reserve_upload(&a, &fa, &id, 0).unwrap();
+        assert_eq!(store.reserved_upload(&a, &id), Ok((fa.clone(), 0)));
+        assert_eq!(store.reserved_upload(&b, &id), Err(MetadataError::Refused));
+        assert_eq!(
+            store.reserve_upload(&a, &fa, &id, 1),
+            Err(MetadataError::Refused)
+        );
+        assert_eq!(
+            store.reserve_upload(
+                &b,
+                &fb,
+                &BlobId::new("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap(),
+                0
+            ),
+            Err(MetadataError::Refused)
+        );
     }
 }
