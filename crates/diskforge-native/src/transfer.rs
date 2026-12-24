@@ -6,6 +6,7 @@ mod journal;
 pub mod operations;
 pub mod reports;
 mod session;
+pub mod sync_preview;
 pub use journal::TransferRecord;
 pub use session::{
     prepare_transfer, recent_transfers, NativeTransferState, PreparedTransfer, TransferSnapshot,
