@@ -1,6 +1,6 @@
 # [P14-036] Deux PC LAN avec dossier test. (tâche roadmap 14.06.02)
 
-GitHub #177 — milestone 22, open, [object Object], [object Object], [object Object], [object Object]. [Source](https://github.com/LylianMichel/DiskForge/issues/177).
+GitHub #177 — milestone 22, open, P0, responsable: IA, backend, métier. [Source](https://github.com/LylianMichel/DiskForge/issues/177).
 
 **Sprint / milestone :** Sprint 21 — V3.0 — SyncForge : validation et livraison
 **Module :** SyncForge intégré à DiskForge Ultimate

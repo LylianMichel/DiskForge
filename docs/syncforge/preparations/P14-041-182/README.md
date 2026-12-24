@@ -1,6 +1,6 @@
 # [P14-041] Vérifier droits, erreurs et confidentialité
 
-GitHub #182 — milestone 22, open, [object Object], [object Object], [object Object]. [Source](https://github.com/LylianMichel/DiskForge/issues/182).
+GitHub #182 — milestone 22, open, P0, responsable: PARTAGÉ, sécurité. [Source](https://github.com/LylianMichel/DiskForge/issues/182).
 
 **Sprint / milestone :** Sprint 21 — V3.0 — SyncForge : validation et livraison
 **Module :** SyncForge intégré à DiskForge Ultimate

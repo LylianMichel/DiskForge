@@ -1,6 +1,6 @@
 # [P14-038] Installer service optionnel. (tâche roadmap 14.06.04)
 
-GitHub #179 — milestone 22, open, [object Object], [object Object], [object Object], [object Object], [object Object]. [Source](https://github.com/LylianMichel/DiskForge/issues/179).
+GitHub #179 — milestone 22, open, responsable: PARTAGÉ, conditionnel, P1, release, build. [Source](https://github.com/LylianMichel/DiskForge/issues/179).
 
 **Sprint / milestone :** Sprint 21 — V3.0 — SyncForge : validation et livraison
 **Module :** SyncForge intégré à DiskForge Ultimate

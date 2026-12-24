@@ -1,6 +1,6 @@
 # [P14-037] Documenter NAT et accès distant hors MVP. (tâche roadmap 14.06.03)
 
-GitHub #178 — milestone 22, open, [object Object], [object Object], [object Object], [object Object]. [Source](https://github.com/LylianMichel/DiskForge/issues/178).
+GitHub #178 — milestone 22, open, P0, responsable: PARTAGÉ, docs, recherche. [Source](https://github.com/LylianMichel/DiskForge/issues/178).
 
 **Sprint / milestone :** Sprint 21 — V3.0 — SyncForge : validation et livraison
 **Module :** SyncForge intégré à DiskForge Ultimate

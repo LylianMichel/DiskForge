@@ -1,6 +1,6 @@
 # [P14-040] Rejouer le parcours final utilisateur
 
-GitHub #181 — milestone 22, open, [object Object], [object Object], [object Object]. [Source](https://github.com/LylianMichel/DiskForge/issues/181).
+GitHub #181 — milestone 22, open, P0, responsable: PARTAGÉ, test E2E. [Source](https://github.com/LylianMichel/DiskForge/issues/181).
 
 **Sprint / milestone :** Sprint 21 — V3.0 — SyncForge : validation et livraison
 **Module :** SyncForge intégré à DiskForge Ultimate
