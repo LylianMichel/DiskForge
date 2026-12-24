@@ -1,6 +1,6 @@
 import type { Page } from "./viewState";
 
-export type ModuleId = "diskforge" | "fileforge" | "syncforge";
+export type ModuleId = "diskforge" | "fileforge" | "syncforge" | "homecloud";
 export type NavigationGroup = "Analyse" | "Fichiers" | "Opérations" | "Synchronisation" | "Intégrations" | "Préférences";
 export type NavigationLayout = "legacy" | "grouped";
 type LegacyEntry = { page: Page; label: string; group: NavigationGroup; module: "diskforge" };
@@ -10,6 +10,7 @@ export const MODULES = Object.freeze({
   diskforge: Object.freeze({ label: "DiskForge", available: true }),
   fileforge: Object.freeze({ label: "FileForge", available: false }),
   syncforge: Object.freeze({ label: "SyncForge", available: false }),
+  homecloud: Object.freeze({ label: "HomeCloud", available: false }),
 });
 
 // This is release configuration, not permissions or user preferences.
@@ -20,6 +21,7 @@ export const FEATURE_FLAGS = Object.freeze({
   file_index: false,
   native_trash: false,
   syncforge: false,
+  homecloud: false,
   sync_pairing: false,
   sync_remote_delete: false,
   backup_versions: false,
@@ -46,19 +48,23 @@ const FUTURE_NAVIGATION: readonly FutureEntry[] = [
   {route:"recherche",label:"Recherche",group:"Fichiers",module:"fileforge",reason:"La recherche du futur index FileForge n’est pas encore disponible."},
   {route:"syncforge",label:"SyncForge",group:"Synchronisation",module:"syncforge",reason:"Le module de synchronisation n’est pas encore disponible."},
   {route:"synchronisation",label:"Synchronisation",group:"Synchronisation",module:"syncforge",reason:"La synchronisation n’est pas encore disponible."},
+  {route:"conflits",label:"Différences et conflits",group:"Synchronisation",module:"syncforge",reason:"La résolution de conflits n’est pas encore disponible."},
   {route:"sauvegardes",label:"Sauvegardes",group:"Synchronisation",module:"syncforge",reason:"La gestion des versions de sauvegarde n’est pas encore disponible."},
+  {route:"homecloud",label:"HomeCloud",group:"Intégrations",module:"homecloud",reason:"Le stockage réseau HomeCloud n’est pas encore disponible."},
+  {route:"partages-cloud",label:"Partages et permissions",group:"Intégrations",module:"homecloud",reason:"Les permissions distantes ne sont pas encore disponibles."},
+  {route:"restauration-cloud",label:"Restauration Cloud / NAS",group:"Intégrations",module:"homecloud",reason:"La restauration distante n’est pas encore disponible."},
   {route:"parametres",label:"Paramètres",group:"Préférences",module:"diskforge",reason:"Cette nouvelle vue n’est pas encore disponible."},
 ];
 const GROUPS: readonly NavigationGroup[] = ["Analyse","Fichiers","Opérations","Synchronisation","Intégrations","Préférences"];
 
 export function navigationSections(layout: NavigationLayout) {
-  // Future entries have no mounted screens and are never navigation links.
+  // This registry exposes only enabled operational routes. Informational V2 previews are separate.
   if(layout === "legacy") return [{group:null, entries: LEGACY_NAVIGATION}];
   return GROUPS.map(group=>({group,entries:LEGACY_NAVIGATION.filter(entry=>entry.group===group)}))
     .filter(section=>section.entries.length>0);
 }
 
-export type ShellRoute = { kind:"legacy"; page:Page } | { kind:"unavailable"; entry:FutureEntry };
+export type ShellRoute = { kind:"legacy"; page:Page } | { kind:"unavailable"; entry:FutureEntry; exact:boolean };
 
 export function resolveShellRoute(hash:string):ShellRoute {
   const id=hash.slice(2);
@@ -69,7 +75,7 @@ export function resolveShellRoute(hash:string):ShellRoute {
   if(hash.startsWith("#/")) {
     const first=id.split(/[/?#]/,1)[0];
     const future=FUTURE_NAVIGATION.find(entry=>entry.route===first);
-    if(future) return {kind:"unavailable",entry:future};
+    if(future) return {kind:"unavailable",entry:future,exact:id===first};
   }
   return {kind:"legacy",page:"dashboard"};
 }

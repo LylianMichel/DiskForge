@@ -1,3 +1,4 @@
+import { FileForgeEditControls, type EditControls } from "./FileForgeEditControls";
 import {useEffect,useMemo,useState} from "react";
 import {ChevronLeft, ChevronRight, Folder, File, Link2} from "lucide-react";
 import {fixtureCatalog,FIXTURE_ROOT,isFileItem,type EntryRef,type FileCatalog,type FileDetailsCatalog,type ListPage} from "./fileForgeCatalog";
@@ -12,9 +13,9 @@ type Outcome={catalog:FileCatalog;requestKey:string;page:ListPage;error?:never}|
 
 /** Pure renderer, supplied with an explicit read-only adapter. No default
  * fixture here: native consumers cannot accidentally fall back to demo data. */
-export function FileForgePagination({catalog,rootId,mode,detailsCatalog}:{catalog:FileCatalog;rootId:string;mode:"fixture"|"native";detailsCatalog?:FileDetailsCatalog}) {
+export function FileForgePagination({catalog,rootId,mode,detailsCatalog,initialParent=null,edits}:{catalog:FileCatalog;rootId:string;mode:"fixture"|"native";detailsCatalog?:FileDetailsCatalog;initialParent?:EntryRef|null;edits?:EditControls}) {
   const activeDetails=detailsCatalog===catalog?detailsCatalog:undefined;
-  const [parent,setParent]=useState<EntryRef|null>(null);
+  const [parent,setParent]=useState<EntryRef|null>(initialParent?.root_id===rootId?initialParent:null);
   const [offset,setOffset]=useState(0);
   const [presentationMode,setPresentationMode]=useState<FileForgeViewMode>("list");
   const [selected,setSelected]=useState<EntryRef|null>(null);
@@ -51,6 +52,7 @@ export function FileForgePagination({catalog,rootId,mode,detailsCatalog}:{catalo
       <button type="button" className={button} disabled={!parent} onClick={()=>enter(null)}>Revenir à la racine</button>
       </div>
     </header>
+    {mode==="native"&&edits&&page&&<FileForgeEditControls controls={edits} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={page.items.find(item=>item.entry_ref.id===selected?.id&&item.entry_ref.root_id===selected?.root_id)??null}/>}
     <FileForgeMetadata catalog={activeDetails} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={selected?.root_id===rootId?selected:null} onNavigate={enter} revision={detailRevision}/>
     {!result&&<p role="status" aria-busy="true">Chargement…</p>}
     {result?.error&&<div role="alert" className="p-gutter-md rounded border border-light-error dark:border-dark-error"><p>{result.error}</p><button className={button} type="button" onClick={()=>setRetry(v=>v+1)}>Réessayer</button></div>}
