@@ -2,5 +2,7 @@
 use diskforge_domain::syncforge::{fixture_scope, sync_contract};
 mod block_receipts_mock;
 mod grant_mock;
+#[cfg(test)]
+mod integrated_mock_tests;
 mod pairing_mock;
 mod publication_mock;
