@@ -53,7 +53,7 @@ def main():
             seen.add(qualified)
             commands[qualified] = params
     required = {"choose_and_start_scan", "choose_and_start_transfer", "review_duplicate_group",
-                "choose_game_library", "directory_compare::choose_and_compare_directories",
+                "choose_game_library", "games_discovery::discover_game_libraries", "directory_compare::choose_and_compare_directories",
                 "directory_compare::cancel_directory_comparison", "reports::list_reports",
                 "reports::export_report", "reports::restore_report"}
     require(required <= set(commands), "commandes sensibles absentes de la revue")
