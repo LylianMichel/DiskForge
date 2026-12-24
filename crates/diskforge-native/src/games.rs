@@ -463,7 +463,7 @@ struct EpicManifest {
     #[serde(rename = "InstallLocation")]
     location: String,
     #[serde(rename = "InstallSize", default)]
-    size: Option<u64>,
+    size: Option<serde_json::Value>,
 }
 fn parse_epic(name: &str, text: &str) -> Result<GameEntry, &'static str> {
     let m: EpicManifest = serde_json::from_str(text).map_err(|_| "manifeste Epic JSON invalide")?;
@@ -476,7 +476,7 @@ fn parse_epic(name: &str, text: &str) -> Result<GameEntry, &'static str> {
         title: m.display_name,
         client: GameClient::EpicGames,
         installation_path: Some(location),
-        size_bytes: m.size.and_then(crate::js_number),
+        size_bytes: m.size.and_then(|v| v.as_u64()).and_then(crate::js_number),
         provenance: format!("Epic Games • {name}"),
         installed: false,
         migration_plan: migration_plan_from_detection(GameClient::EpicGames, false),
@@ -695,3 +695,6 @@ pub fn inspect_selected_library(
 
 #[cfg(test)]
 mod tests;
+
+// DFU-028: optional inventory projection; no IPC is registered for this module.
+pub mod ultimate_inventory;
