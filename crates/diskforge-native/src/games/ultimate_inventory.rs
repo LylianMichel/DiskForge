@@ -355,3 +355,6 @@ mod tests {
         assert!(summarize(&[&snapshot; 17]).is_err());
     }
 }
+
+/// Optional local preview, not a transport or launch mechanism.
+pub mod gameforge;
