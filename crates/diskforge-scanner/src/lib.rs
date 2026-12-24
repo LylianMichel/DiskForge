@@ -1,5 +1,6 @@
 //! Scanner de métadonnées en lecture seule. Pas de commande IPC publique.
 mod duplicates;
+pub mod volume_scope;
 use cap_fs_ext::DirExt;
 use cap_std::{
     ambient_authority,
@@ -66,6 +67,8 @@ pub enum ScanIssueKind {
     DepthLimit,
     TimeLimit,
     InvalidName,
+    VolumeScopeLimited,
+    VolumeIdentityChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,6 +245,7 @@ pub fn scan_selected_directory(
             max_duration: limits.max_duration.min(Duration::from_secs(600)),
         },
         cancel,
+        scope: None,
         started: Instant::now(),
         visited: 0,
         #[cfg(unix)]
@@ -267,9 +271,66 @@ pub fn scan_selected_directory(
     report
 }
 
+/// Native-only scope using the already verified, held NTFS root handle.
+/// The ordinary folder scan/root prohibition remains unchanged.
+#[cfg(windows)]
+pub fn scan_opened_volume_metadata(
+    selected_root: &Path,
+    dir: &Dir,
+    limits: ScanLimits,
+    cancel: &CancellationToken,
+    scope: &volume_scope::VolumeScope,
+) -> ScanReport {
+    use std::path::Prefix;
+    let mut components = selected_root.components();
+    if !matches!(components.next(),Some(Component::Prefix(prefix)) if matches!(prefix.kind(),Prefix::Disk(_)))
+        || !matches!(components.next(), Some(Component::RootDir))
+        || components.next().is_some()
+        || !scope.permits_directory(selected_root, dir)
+    {
+        let mut r = ScanReport::new(selected_root.to_owned());
+        r.issue(selected_root, ScanIssueKind::InvalidRoot);
+        r.status = ScanStatus::Failed;
+        return r;
+    }
+    scan_opened_volume_scope(selected_root, dir, limits, cancel, scope)
+}
+#[cfg(any(windows, test))]
+fn scan_opened_volume_scope(
+    selected_root: &Path,
+    dir: &Dir,
+    limits: ScanLimits,
+    cancel: &CancellationToken,
+    scope: &volume_scope::VolumeScope,
+) -> ScanReport {
+    let mut report = ScanReport::new(selected_root.to_owned());
+    report.issue(selected_root, ScanIssueKind::VolumeScopeLimited);
+    let mut worker = Worker {
+        limits: ScanLimits {
+            max_entries: limits.max_entries.min(1_000_000),
+            max_depth: limits.max_depth.min(128),
+            max_duration: limits.max_duration.min(Duration::from_secs(600)),
+        },
+        cancel,
+        scope: Some(scope),
+        started: Instant::now(),
+        visited: 0,
+        #[cfg(unix)]
+        visited_dirs: std::collections::HashSet::new(),
+        #[cfg(unix)]
+        root_device: None,
+    };
+    worker.walk(dir, selected_root, 0, &mut report);
+    if report.status == ScanStatus::Running {
+        report.status = ScanStatus::Completed;
+    }
+    report
+}
+
 struct Worker<'a> {
     limits: ScanLimits,
     cancel: &'a CancellationToken,
+    scope: Option<&'a volume_scope::VolumeScope>,
     started: Instant,
     visited: usize,
     #[cfg(unix)]
@@ -305,6 +366,13 @@ impl Worker<'_> {
 
     fn walk(&mut self, dir: &Dir, path: &Path, depth: usize, report: &mut ScanReport) {
         if self.stop(report, path) {
+            return;
+        }
+        if self
+            .scope
+            .is_some_and(|scope| !scope.permits_directory(path, dir))
+        {
+            report.issue(&report.root.clone(), ScanIssueKind::Excluded);
             return;
         }
         #[cfg(unix)]
@@ -355,7 +423,14 @@ impl Worker<'_> {
             };
             let name = child.file_name();
             let child_path = path.join(&name);
-            if excluded(&child_path) {
+            if self
+                .scope
+                .is_some_and(|scope| !scope.permits_path(&child_path))
+            {
+                report.issue(path, ScanIssueKind::Excluded);
+                continue;
+            }
+            if self.scope.is_none() && excluded(&child_path) {
                 report.issue(&child_path, ScanIssueKind::Excluded);
                 continue;
             }
@@ -363,12 +438,33 @@ impl Worker<'_> {
             let metadata = match dir.symlink_metadata(&name) {
                 Ok(metadata) => metadata,
                 Err(error) => {
-                    report.issue(&child_path, io_issue(error));
+                    report.issue(
+                        if self.scope.is_some() {
+                            path
+                        } else {
+                            &child_path
+                        },
+                        io_issue(error),
+                    );
                     continue;
                 }
             };
+            if self
+                .scope
+                .is_some_and(|scope| !scope.permits_metadata(&child_path, &metadata))
+            {
+                report.issue(path, ScanIssueKind::Excluded);
+                continue;
+            }
             if let Some(kind) = excluded_metadata(&metadata) {
-                report.issue(&child_path, kind);
+                report.issue(
+                    if self.scope.is_some() {
+                        path
+                    } else {
+                        &child_path
+                    },
+                    kind,
+                );
                 continue;
             }
             let Some(entry_path) = child_path.to_str() else {
@@ -383,6 +479,32 @@ impl Worker<'_> {
                 report.issue(&child_path, ScanIssueKind::Excluded);
                 continue;
             };
+            if self.scope.is_some() && metadata.is_dir() {
+                let allowed_child = match safe_child_dir(dir, &name) {
+                    Ok(next)
+                        if self
+                            .scope
+                            .is_some_and(|scope| scope.permits_directory(&child_path, &next)) =>
+                    {
+                        next
+                    }
+                    Ok(_) => {
+                        report.issue(path, ScanIssueKind::Excluded);
+                        continue;
+                    }
+                    Err(kind) => {
+                        report.issue(path, kind);
+                        continue;
+                    }
+                };
+                report.entries.push(make_entry(entry_path, &metadata, kind));
+                if depth >= self.limits.max_depth {
+                    report.issue(path, ScanIssueKind::DepthLimit);
+                } else {
+                    self.walk(&allowed_child, &child_path, depth + 1, report);
+                }
+                continue;
+            }
             if kind == EntryKind::File {
                 report
                     .allocations
@@ -625,12 +747,132 @@ mod tests {
             ScanIssueKind::Disappeared
         );
     }
+    #[cfg(unix)]
+    #[test]
+    fn bounded_volume_fixture_walk_does_not_visit_others_or_protected_entries() {
+        use std::{
+            fs,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let base = std::env::temp_dir().join(format!(
+            "dfu-volume-fixture-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&base).unwrap();
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let fixture = Fixture(base.canonicalize().unwrap());
+        for d in [
+            "Users/Synthetic/Documents",
+            "Users/Synthetic/AppData",
+            "Users/Other/Documents",
+            "Windows/System32",
+            "Projects",
+        ] {
+            fs::create_dir_all(fixture.0.join(d)).unwrap();
+            fs::write(fixture.0.join(d).join("fixture.txt"), b"abc").unwrap();
+        }
+        fs::write(fixture.0.join("Projects/.env"), b"x").unwrap();
+        std::os::unix::fs::symlink(
+            fixture.0.join("Users/Other"),
+            fixture.0.join("Projects/link"),
+        )
+        .unwrap();
+        let root = Dir::open_ambient_dir(&fixture.0, ambient_authority()).unwrap();
+        let users = root.open_dir_nofollow("Users").unwrap();
+        let profile = users.open_dir_nofollow("Synthetic").unwrap();
+        use volume_scope::{directory_identity, OwnProfile, VolumeScope};
+        let scope = VolumeScope::new(
+            fixture.0.clone(),
+            directory_identity(&root).unwrap(),
+            Some(OwnProfile {
+                name: "Synthetic".into(),
+                users_identity: directory_identity(&users).unwrap(),
+                profile_identity: directory_identity(&profile).unwrap(),
+            }),
+        );
+        let report = scan_opened_volume_scope(
+            &fixture.0,
+            &root,
+            ScanLimits::default(),
+            &CancellationToken::default(),
+            &scope,
+        );
+        assert_eq!(report.status, ScanStatus::Completed);
+        assert!(!report.complete);
+        assert_eq!(
+            report
+                .entries
+                .iter()
+                .filter(|e| e.kind == EntryKind::File)
+                .count(),
+            2
+        );
+        assert!(report
+            .entries
+            .iter()
+            .any(|e| e.path.ends_with("Synthetic/Documents/fixture.txt")));
+        assert!(report.entries.iter().all(|e| !e.path.contains("Other")
+            && !e.path.contains("Windows")
+            && !e.path.contains("AppData")
+            && !e.path.ends_with(".env")
+            && !e.path.ends_with("/link")));
+        assert!(report
+            .issues
+            .iter()
+            .all(|i| !i.path.to_string_lossy().contains("Other")));
+        assert_eq!(report.sizes().total_logical_bytes, None);
+        let cancel = CancellationToken::default();
+        cancel.cancel();
+        let cancelled =
+            scan_opened_volume_scope(&fixture.0, &root, ScanLimits::default(), &cancel, &scope);
+        assert_eq!(cancelled.status, ScanStatus::Cancelled);
+        assert!(cancelled.entries.is_empty());
+        let limited = scan_opened_volume_scope(
+            &fixture.0,
+            &root,
+            ScanLimits {
+                max_entries: 1,
+                ..ScanLimits::default()
+            },
+            &CancellationToken::default(),
+            &scope,
+        );
+        assert!(!limited.complete);
+        assert!(limited.entries.len() <= 1);
+        fs::rename(
+            fixture.0.join("Users/Synthetic"),
+            fixture.0.join("Users/Old"),
+        )
+        .unwrap();
+        fs::create_dir_all(fixture.0.join("Users/Synthetic/Documents")).unwrap();
+        let replaced = scan_opened_volume_scope(
+            &fixture.0,
+            &root,
+            ScanLimits::default(),
+            &CancellationToken::default(),
+            &scope,
+        );
+        assert!(!replaced
+            .entries
+            .iter()
+            .any(|e| e.path.contains("Synthetic")));
+    }
     #[test]
     fn cancellation_after_work_preserves_partial_state() {
         let cancel = CancellationToken::default();
         let worker = Worker {
             limits: ScanLimits::default(),
             cancel: &cancel,
+            scope: None,
             started: Instant::now(),
             visited: 1,
             #[cfg(unix)]
