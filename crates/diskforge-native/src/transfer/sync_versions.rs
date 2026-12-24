@@ -136,6 +136,14 @@ fn open(path: &Path) -> Result<(Connection, fs::File), String> {
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     }
     let file = options.open(path).map_err(err)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata().map_err(err)?;
+        if !meta.is_file() || meta.nlink() != 1 || meta.len() > MAX_DB {
+            return Err(ERROR.into());
+        }
+    }
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;
@@ -158,7 +166,8 @@ fn open(path: &Path) -> Result<(Connection, fs::File), String> {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(err)?;
-    conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; PRAGMA journal_mode=DELETE; PRAGMA max_page_count=32768;").map_err(err)?;
+    conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")
+        .map_err(err)?;
     let page_size: i64 = conn
         .query_row("PRAGMA page_size", [], |r| r.get(0))
         .map_err(err)?;
@@ -205,6 +214,10 @@ fn open(path: &Path) -> Result<(Connection, fs::File), String> {
     if ok != "ok" {
         return Err(ERROR.into());
     }
+    conn.execute_batch(
+        "PRAGMA secure_delete=ON; PRAGMA journal_mode=DELETE; PRAGMA max_page_count=32768;",
+    )
+    .map_err(err)?;
     Ok((conn, file))
 }
 

@@ -171,7 +171,11 @@ fn version_history_uses_actual_manifests_persists_and_preserves_absence() {
         ),
         (2, 0, 1, 1)
     );
-    std::fs::write(src.0.join("a.txt"), b"xyz").unwrap();
+    std::fs::write(
+        src.0.join("a.txt"),
+        b"fixture-pseudonymization-sentinel-29da64a8",
+    )
+    .unwrap();
     assert_eq!(observe().history_count, 2);
     std::fs::rename(src.0.join("a.txt"), src.0.join("b.txt")).unwrap();
     let rename = observe();
@@ -194,10 +198,15 @@ fn version_history_uses_actual_manifests_persists_and_preserves_absence() {
         (after.revision, after.unchanged, after.history_count),
         (5, 1, 3)
     );
-    assert_eq!(std::fs::read(src.0.join("b.txt")).unwrap(), b"xyz");
+    assert_eq!(
+        std::fs::read(src.0.join("b.txt")).unwrap(),
+        b"fixture-pseudonymization-sentinel-29da64a8"
+    );
     let bytes = std::fs::read(&db).unwrap();
     assert!(!bytes.windows(5).any(|w| w == b"b.txt"));
-    assert!(!bytes.windows(3).any(|w| w == b"xyz"));
+    assert!(!bytes
+        .windows(b"fixture-pseudonymization-sentinel-29da64a8".len())
+        .any(|w| w == b"fixture-pseudonymization-sentinel-29da64a8"));
     let permit = fresh.begin().unwrap();
     fresh.cancel().unwrap();
     assert!(permit

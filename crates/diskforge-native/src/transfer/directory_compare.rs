@@ -175,7 +175,10 @@ impl PreparedDirectoryComparison {
             }
             // Existing DB parents must not resolve inside either selected tree.
             // Reuse directory identity rather than relying solely on spelling.
-            if let Some(parent) = db.parent().filter(|p| p.exists()) {
+            if let Some(parent) = db
+                .parent()
+                .and_then(|p| p.ancestors().find(|ancestor| ancestor.exists()))
+            {
                 let app_dir = open_selected(parent)?;
                 require_disjoint(&self.reference, &self.reference_path, &app_dir, parent)?;
                 require_disjoint(&self.destination, &self.destination_path, &app_dir, parent)?;
