@@ -1,3 +1,4 @@
+import type {ConflictReport} from "./localSyncConflictApi";
 import {invoke,isTauri} from "@tauri-apps/api/core";
 import type {NativeApi} from "./nativeApi";
 
@@ -17,6 +18,7 @@ export interface LocalSyncPreviewApi {
   chooseAndRecordLocalSync?():Promise<LocalSyncPreview|null>;
   clearLocalSyncHistory?():Promise<boolean>;
   chooseAndWatchLocalSync?():Promise<WatchReport|null>;
+  chooseAndInspectSyncConflicts?():Promise<ConflictReport|null>;
 }
 function integer(v:unknown,max:number):v is number {
   return typeof v==="number"&&Number.isSafeInteger(v)&&v>=0&&v<=max;
@@ -85,6 +87,7 @@ const native:LocalSyncPreviewApi={
   chooseAndRecordLocalSync:()=>invoke("choose_and_record_local_sync"),
   clearLocalSyncHistory:()=>invoke("clear_local_sync_history"),
   chooseAndWatchLocalSync:()=>invoke("choose_and_watch_local_sync"),
+  chooseAndInspectSyncConflicts:()=>invoke("choose_and_inspect_sync_conflicts"),
   // Existing shared read-only comparison permit; no arbitrary job IDs.
   cancelLocalSyncPreview:()=>invoke("cancel_directory_comparison"),
 };

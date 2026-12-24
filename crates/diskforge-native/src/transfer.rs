@@ -6,6 +6,7 @@ mod journal;
 pub mod operations;
 pub mod reports;
 mod session;
+pub mod sync_conflicts;
 pub mod sync_preview;
 pub mod sync_versions;
 pub mod sync_watch;

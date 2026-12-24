@@ -1,5 +1,7 @@
 import {useEffect,useRef,useState} from "react";
 import {FolderSync,Loader2} from "lucide-react";
+import {NativeSyncConflictReport} from "./NativeSyncConflictReport";
+import {checkedConflictReport,type ConflictReport} from "./localSyncConflictApi";
 import {bytes,errorText} from "./nativeApi";
 import {checkedLocalSyncPreview,checkedWatchReport,type WatchReport,type DifferenceKind,type LocalSyncPreview,type LocalSyncPreviewApi} from "./localSyncPreviewApi";
 
@@ -11,6 +13,7 @@ const labels:Record<DifferenceKind,string>={source_only:"Source seulement",desti
 
 export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyncPreviewApi|null;disabled:boolean;onBusyChange:(value:boolean)=>void}){
   const [busy,setBusy]=useState(false),[cancelling,setCancelling]=useState(false),[purging,setPurging]=useState(false);
+  const [conflicts,setConflicts]=useState<ConflictReport|null>(null),[checkingConflicts,setCheckingConflicts]=useState(false);
   const [watchReport,setWatchReport]=useState<WatchReport|null>(null),[watching,setWatching]=useState(false);
   const [report,setReport]=useState<LocalSyncPreview|null>(null),[error,setError]=useState(""),[message,setMessage]=useState("");
   const alive=useRef(false),lock=useRef(false),cancelRequested=useRef(false),currentApi=useRef(api);
@@ -18,7 +21,7 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
   const start=async(persist=false)=>{
     if(!api||disabled||lock.current||(persist&&!api.chooseAndRecordLocalSync))return;
     lock.current=true;cancelRequested.current=false;currentApi.current=api;
-    setBusy(true);onBusyChange(true);setError("");setMessage("");setReport(null);setWatchReport(null);setCancelling(false);
+    setBusy(true);onBusyChange(true);setError("");setMessage("");setReport(null);setWatchReport(null);setConflicts(null);setCancelling(false);
     try{
       const answer=checkedLocalSyncPreview(await (persist?api.chooseAndRecordLocalSync!():api.chooseLocalSyncPreview()));
       if(!alive.current)return;
@@ -33,7 +36,7 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
   const watch=async()=>{
     if(!api?.chooseAndWatchLocalSync||disabled||lock.current)return;
     lock.current=true;cancelRequested.current=false;currentApi.current=api;
-    setBusy(true);setWatching(true);onBusyChange(true);setReport(null);setWatchReport(null);setError("");setMessage("");setCancelling(false);
+    setBusy(true);setWatching(true);onBusyChange(true);setReport(null);setWatchReport(null);setConflicts(null);setError("");setMessage("");setCancelling(false);
     try{
       const answer=checkedWatchReport(await api.chooseAndWatchLocalSync());
       if(!alive.current)return;
@@ -41,10 +44,22 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
     }catch(e){if(alive.current)setError(errorText(e));}
     finally{lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setWatching(false);setCancelling(false);}}
   };
+  const inspectConflicts=async()=>{
+    if(!api?.chooseAndInspectSyncConflicts||disabled||lock.current)return;
+    lock.current=true;cancelRequested.current=false;currentApi.current=api;
+    setBusy(true);setCheckingConflicts(true);onBusyChange(true);setReport(null);setWatchReport(null);setConflicts(null);setError("");setMessage("");setCancelling(false);
+    try{
+      const answer=checkedConflictReport(await api.chooseAndInspectSyncConflicts());
+      if(!alive.current)return;
+      if(cancelRequested.current)setMessage("Analyse des conflits annulée ; aucun résultat confirmé.");
+      else if(answer)setConflicts(answer);else setMessage("Analyse non démarrée : sélection ou confirmation annulée.");
+    }catch(e){if(alive.current)setError(errorText(e));}
+    finally{lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setCheckingConflicts(false);setCancelling(false);}}
+  };
   const purge=async()=>{
     if(!api?.clearLocalSyncHistory||disabled||lock.current)return;
     lock.current=true;setBusy(true);setPurging(true);onBusyChange(true);setError("");setMessage("");
-    try{const ok=await api.clearLocalSyncHistory();if(alive.current&&ok===true){setReport(null);setWatchReport(null);setMessage("Historique local effacé.");}}
+    try{const ok=await api.clearLocalSyncHistory();if(alive.current&&ok===true){setReport(null);setWatchReport(null);setConflicts(null);setMessage("Historique local effacé.");}}
     catch(e){if(alive.current)setError(errorText(e));}
     finally{lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setPurging(false);}}
   };
@@ -63,13 +78,15 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
     <div className="flex gap-gutter-sm flex-wrap"><button type="button" className={button} disabled={!api||disabled||busy} onClick={()=>void start()}>Prévisualiser deux dossiers</button>
       {api?.chooseAndRecordLocalSync&&<button type="button" className={secondary} disabled={disabled||busy} onClick={()=>void start(true)}>Observer et enregistrer les versions</button>}
       {api?.chooseAndWatchLocalSync&&<button type="button" className={secondary} disabled={disabled||busy} onClick={()=>void watch()}>Surveiller deux dossiers (3 min)</button>}
+      {api?.chooseAndInspectSyncConflicts&&<button type="button" className={secondary} disabled={disabled||busy} onClick={()=>void inspectConflicts()}>Analyser les conflits</button>}
       {api?.clearLocalSyncHistory&&<button type="button" className={secondary} disabled={disabled||busy} onClick={()=>void purge()}>Effacer l’historique local</button>}
-      {busy&&!purging&&<button type="button" className={secondary} disabled={cancelling} onClick={()=>void cancel()}>{watching?"Arrêter la surveillance":"Annuler l’aperçu"}</button>}
+      {busy&&!purging&&<button type="button" className={secondary} disabled={cancelling} onClick={()=>void cancel()}>{watching?"Arrêter la surveillance":checkingConflicts?"Annuler l’analyse":"Annuler l’aperçu"}</button>}
     </div>
     {!api&&<p className={muted}>Fonction disponible seulement dans l'application native compatible.</p>}
-    {busy&&<p role="status" className="flex gap-gutter-xs"><Loader2 className="w-4 h-4 animate-spin"/>{purging?"Confirmation de l’effacement local…":cancelling?"Annulation demandée, attente de la fin de lecture…":watching?"Surveillance temporaire et réconciliation, aucune copie…":"Sélection et confirmation natives, puis calcul des manifestes…"}</p>}
+    {busy&&<p role="status" className="flex gap-gutter-xs"><Loader2 className="w-4 h-4 animate-spin"/>{purging?"Confirmation de l’effacement local…":cancelling?"Annulation demandée, attente de la fin de lecture…":watching?"Surveillance temporaire et réconciliation, aucune copie…":checkingConflicts?"Comparaison et lecture de l’historique, aucune écriture…":"Sélection et confirmation natives, puis calcul des manifestes…"}</p>}
     {message&&<p role="status">{message}</p>}
     {error&&<p role="alert" className="text-light-error dark:text-dark-error">Aperçu non confirmé : {error}</p>}
+    {conflicts&&<NativeSyncConflictReport report={conflicts} onClear={()=>setConflicts(null)}/>}
     {watchReport&&<section aria-label="Bilan de surveillance locale" role="status" className={surface+" p-gutter-md"}>
       <h3 className="font-title">Surveillance terminée</h3>
       <p>{{duration_limit:"Fenêtre de surveillance terminée.",observation_limit:"Limite d’observations atteinte.",cancelled:"Arrêt demandé.",unavailable:"Réconciliation indisponible : historique précédent conservé."}[watchReport.status]}</p>

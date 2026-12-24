@@ -74,7 +74,7 @@ fn ordinary(path: &Path, directory: bool) -> Result<(), String> {
     }
     Ok(())
 }
-fn open(path: &Path) -> Result<(Connection, fs::File), String> {
+fn open(path: &Path, write: bool) -> Result<(Connection, fs::File), String> {
     if path.file_name().and_then(|v| v.to_str()) != Some("sync-versions.sqlite3") {
         return Err(ERROR.into());
     }
@@ -97,7 +97,9 @@ fn open(path: &Path) -> Result<(Connection, fs::File), String> {
             Err(_) => return Err(ERROR.into()),
         }
     }
-    fs::create_dir_all(parent).map_err(err)?;
+    if write {
+        fs::create_dir_all(parent).map_err(err)?;
+    }
     ordinary(parent, true)?;
     // Refuse preexisting sidecars, rather than replaying untrusted recovery.
     for suffix in ["-journal", "-wal", "-shm"] {
@@ -109,7 +111,7 @@ fn open(path: &Path) -> Result<(Connection, fs::File), String> {
     }
     match fs::symlink_metadata(path) {
         Ok(_) => ordinary(path, false)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        Err(e) if write && e.kind() == std::io::ErrorKind::NotFound => {
             let mut options = fs::OpenOptions::new();
             options.write(true).create_new(true);
             #[cfg(unix)]
@@ -161,8 +163,11 @@ fn open(path: &Path) -> Result<(Connection, fs::File), String> {
     }
     let mut conn = Connection::open_with_flags(
         path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW
+        (if write {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        }) | OpenFlags::SQLITE_OPEN_NOFOLLOW
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(err)?;
@@ -178,7 +183,7 @@ fn open(path: &Path) -> Result<(Connection, fs::File), String> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(err)?;
-    if version == 0 {
+    if version == 0 && write {
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
@@ -214,11 +219,202 @@ fn open(path: &Path) -> Result<(Connection, fs::File), String> {
     if ok != "ok" {
         return Err(ERROR.into());
     }
-    conn.execute_batch(
-        "PRAGMA secure_delete=ON; PRAGMA journal_mode=DELETE; PRAGMA max_page_count=32768;",
-    )
-    .map_err(err)?;
+    if write {
+        conn.execute_batch(
+            "PRAGMA secure_delete=ON; PRAGMA journal_mode=DELETE; PRAGMA max_page_count=32768;",
+        )
+        .map_err(err)?;
+    } else {
+        conn.execute_batch("PRAGMA query_only=ON;").map_err(err)?;
+    }
     Ok((conn, file))
+}
+
+type Evidence = (i64, Option<i64>, Option<Vec<u8>>);
+fn item_key(salt: &[u8], pair: &[u8; 32], side: u8, name: &str) -> [u8; 32] {
+    fingerprint(&[
+        b"diskforge-sync-path-v1",
+        salt,
+        pair,
+        &[side],
+        name.as_bytes(),
+    ])
+}
+fn entry_evidence(salt: &[u8], entry: &ManifestEntry) -> Result<Evidence, String> {
+    Ok(match entry {
+        ManifestEntry::Directory => (0, None, None),
+        ManifestEntry::File { bytes, sha256 } => (
+            1,
+            Some(i64::try_from(*bytes).map_err(err)?),
+            Some(fingerprint(&[b"diskforge-local-content-v1", salt, sha256]).to_vec()),
+        ),
+    })
+}
+#[derive(Clone, Debug)]
+struct Interval {
+    start: i64,
+    end: i64,
+    evidence: Evidence,
+}
+fn validate_intervals(rows: &[Interval], revision: i64) -> Result<(), String> {
+    let mut previous = 0;
+    for row in rows {
+        if row.start <= previous || row.start > row.end || row.end > revision {
+            return Err(ERROR.into());
+        }
+        match &row.evidence {
+            (0, None, None) => (),
+            (1, Some(size), Some(digest))
+                if (0..=274877906944).contains(size) && digest.len() == 32 =>
+            {
+                ()
+            }
+            _ => return Err(ERROR.into()),
+        }
+        previous = row.end;
+    }
+    Ok(())
+}
+/// Find the latest recorded revision where both exact paths had equal observed
+/// evidence. This proves an observed common state, not causal synchronization.
+fn common_base(a: &[Interval], b: &[Interval]) -> Option<(i64, Evidence)> {
+    let (mut i, mut j) = (a.len(), b.len());
+    while i > 0 && j > 0 {
+        let (left, right) = (&a[i - 1], &b[j - 1]);
+        let last = left.end.min(right.end);
+        if left.start.max(right.start) <= last && left.evidence == right.evidence {
+            return Some((last, left.evidence.clone()));
+        }
+        if left.start >= right.start {
+            i -= 1;
+        }
+        if right.start >= left.start {
+            j -= 1;
+        }
+    }
+    None
+}
+
+pub(super) struct HistoryReader {
+    conn: Connection,
+    _file: fs::File,
+    salt: Vec<u8>,
+    pair: [u8; 32],
+    revision: i64,
+}
+impl HistoryReader {
+    pub(super) fn read(path: &Path, unsalted_pair: [u8; 32]) -> Result<Option<Self>, String> {
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Ok(_) => (),
+            Err(_) => return Err(ERROR.into()),
+        }
+        let (conn, file) = open(path, false)?;
+        conn.execute_batch("BEGIN DEFERRED TRANSACTION;")
+            .map_err(err)?;
+        let salt: Vec<u8> = conn
+            .query_row("SELECT value FROM salt WHERE id=1", [], |r| r.get(0))
+            .map_err(err)?;
+        if salt.len() != 32 {
+            return Err(ERROR.into());
+        }
+        let pair = fingerprint(&[b"diskforge-local-pair-v1", &salt, &unsalted_pair]);
+        let revision: Option<i64> = conn
+            .query_row(
+                "SELECT revision FROM scope WHERE pair=?1",
+                [pair.as_slice()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let Some(revision) = revision else {
+            return Ok(None);
+        };
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM version", [], |r| r.get(0))
+            .map_err(err)?;
+        if !(1..=MAX_REVISION).contains(&revision) || !(0..=MAX_VERSIONS).contains(&count) {
+            return Err(ERROR.into());
+        }
+        let invalid:i64=conn.query_row("SELECT count(*) FROM version v LEFT JOIN scope s ON s.pair=v.pair WHERE s.pair IS NULL OR v.last_seen>s.revision",[],|r|r.get(0)).map_err(err)?;
+        if invalid != 0 {
+            return Err(ERROR.into());
+        }
+        Ok(Some(Self {
+            conn,
+            _file: file,
+            salt,
+            pair,
+            revision,
+        }))
+    }
+    pub(super) fn revision(&self) -> u64 {
+        self.revision as u64
+    }
+    fn intervals(
+        &self,
+        side: u8,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Vec<Interval>>, String> {
+        let key = item_key(&self.salt, &self.pair, side, name);
+        let mut stmt=self.conn.prepare_cached("SELECT revision,last_seen,kind,size,digest FROM version WHERE pair=?1 AND side=?2 AND item=?3 ORDER BY revision LIMIT 4097").map_err(err)?;
+        let mut rows = stmt
+            .query(params![
+                self.pair.as_slice(),
+                i64::from(side),
+                key.as_slice()
+            ])
+            .map_err(err)?;
+        let mut history = Vec::new();
+        while let Some(row) = rows.next().map_err(err)? {
+            guard(cancel)?;
+            if history.len() == 4096 {
+                return Ok(None);
+            }
+            history.push(Interval {
+                start: row.get(0).map_err(err)?,
+                end: row.get(1).map_err(err)?,
+                evidence: (
+                    row.get(2).map_err(err)?,
+                    row.get(3).map_err(err)?,
+                    row.get(4).map_err(err)?,
+                ),
+            });
+        }
+        validate_intervals(&history, self.revision)?;
+        Ok(Some(history))
+    }
+    /// Return common observation revision and comparison of each current side.
+    /// Absence is an observed difference, never a deletion instruction.
+    pub(super) fn changes(
+        &self,
+        name: &str,
+        a: Option<&ManifestEntry>,
+        b: Option<&ManifestEntry>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<(u64, bool, bool)>, String> {
+        let Some(left) = self.intervals(0, name, cancel)? else {
+            return Ok(None);
+        };
+        let Some(right) = self.intervals(1, name, cancel)? else {
+            return Ok(None);
+        };
+        let Some((base, evidence)) = common_base(&left, &right) else {
+            return Ok(None);
+        };
+        let a = a
+            .map(|entry| entry_evidence(&self.salt, entry))
+            .transpose()?;
+        let b = b
+            .map(|entry| entry_evidence(&self.salt, entry))
+            .transpose()?;
+        Ok(Some((
+            base as u64,
+            a.as_ref() != Some(&evidence),
+            b.as_ref() != Some(&evidence),
+        )))
+    }
 }
 
 pub(super) fn record(
@@ -229,7 +425,7 @@ pub(super) fn record(
     cancel: &CancellationToken,
 ) -> Result<VersionSummary, String> {
     guard(cancel)?;
-    let (mut conn, _file) = open(path)?;
+    let (mut conn, _file) = open(path, true)?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(err)?;
@@ -294,21 +490,8 @@ pub(super) fn record(
         for (side, manifest) in [(0, source), (1, dest)] {
             for (relative, entry) in manifest.entries() {
                 guard(cancel)?;
-                let item = fingerprint(&[
-                    b"diskforge-sync-path-v1",
-                    &salt,
-                    &pair,
-                    &[side as u8],
-                    relative.as_bytes(),
-                ]);
-                let (kind, size, digest) = match entry {
-                    ManifestEntry::Directory => (0, None, None),
-                    ManifestEntry::File { bytes, sha256 } => (
-                        1,
-                        Some(i64::try_from(*bytes).map_err(err)?),
-                        Some(fingerprint(&[b"diskforge-local-content-v1", &salt, sha256]).to_vec()),
-                    ),
-                };
+                let item = item_key(&salt, &pair, side as u8, relative);
+                let (kind, size, digest) = entry_evidence(&salt, entry)?;
                 let former: Option<(i64, i64, Option<i64>, Option<Vec<u8>>)> = lookup
                     .query_row(params![pair.as_slice(), side, item.as_slice(), old], |r| {
                         Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
@@ -370,7 +553,7 @@ pub fn clear(path: &Path) -> Result<(), String> {
         Ok(_) => (),
         Err(_) => return Err(ERROR.into()),
     }
-    let (mut conn, _file) = open(path)?;
+    let (mut conn, _file) = open(path, true)?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(err)?;
