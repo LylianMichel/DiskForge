@@ -82,6 +82,19 @@ jobs:
       - name: Tester le contrat d'inventaire des applications
         run: cargo +stable test --locked --manifest-path crates/diskforge-native/Cargo.toml --features application-inventory --lib application_inventory::tests
 
+      - name: Tester HomeCloud hôte candidat (hors connexion)
+        run: |
+          listed="$(cargo +stable test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features desktop-host-candidate --lib -- --list)"
+          grep -q 'host_session::tests::queued_native_ui_fence_is_invalid_after_lifecycle_or_completion' <<< "$listed"
+          grep -q 'desktop_host::tests::disconnected_adapter_refuses_all_requests_without_transport' <<< "$listed"
+          cargo +stable test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features desktop-host-candidate --lib host_session::tests
+          cargo +stable test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features desktop-host-candidate --lib desktop_host::tests
+          features="$(cargo +stable tree --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features desktop-host-candidate -e features -i diskforge-homecloud)"
+          printf '%s\n' "$features"
+          if grep -q 'loopback-server' <<< "$features"; then
+            echo "REFUS : hôte candidat active le serveur"; exit 1
+          fi
+
       - name: Tester HomeCloud PostgreSQL + HTTPS + client (fixture)
         shell: bash
         env:
@@ -175,6 +188,24 @@ jobs:
           if (-not ($listed -match 'windows_login::tests::exact_trust_requires_matching_fingerprint_and_loopback') -or -not ($listed -match 'windows_login::tests::template_has_only_blank_account_and_password_edits') -or -not ($listed -match 'windows_login::tests::native_modal_reservation_reentrance_unwind_and_expiry_fail_closed')) { throw 'Tests natifs HomeCloud absents' }
           cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features native-windows-login --lib windows_login::tests
           if ($LASTEXITCODE -ne 0) { throw 'Tests non interactifs HomeCloud natif échoués' }
+      - name: Tester l'hôte HomeCloud candidat, sans IPC ni dialogue interactif
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/diskforge-homecloud/target
+        run: |
+          cargo check --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features desktop-host-candidate
+          if ($LASTEXITCODE -ne 0) { throw 'Typecheck hôte HomeCloud candidat échoué' }
+          $listed = cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features desktop-host-candidate --lib -- --list
+          if ($LASTEXITCODE -ne 0) { throw 'Liste tests hôte HomeCloud candidat échouée' }
+          if (-not ($listed -match 'host_session::tests::queued_native_ui_fence_is_invalid_after_lifecycle_or_completion') -or -not ($listed -match 'desktop_host::tests::disconnected_adapter_refuses_all_requests_without_transport') -or -not ($listed -match 'windows_login::tests::trust_port_and_digest_accept_only_bounded_literal_input')) { throw 'Tests hôte/confiance HomeCloud absents' }
+          cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features desktop-host-candidate --lib host_session::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Tests état hôte HomeCloud candidat échoués' }
+          cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features desktop-host-candidate --lib desktop_host::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Tests adapter HomeCloud candidat échoués' }
+          cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features desktop-host-candidate --lib windows_login::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Tests confiance HomeCloud candidat échoués' }
+          $features = cargo tree --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features desktop-host-candidate -e features -i diskforge-homecloud
+          if ($LASTEXITCODE -ne 0 -or ($features -match 'loopback-server')) { throw 'REFUS : hôte candidat active le serveur' }
       - name: Exemple FileForge Windows ARM64
         shell: pwsh
         env:

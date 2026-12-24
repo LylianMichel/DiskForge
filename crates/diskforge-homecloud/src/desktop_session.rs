@@ -55,6 +55,13 @@ impl DesktopSession {
         &self.view
     }
 
+    /// The native host may retain the session after a read only when the
+    /// existing transport still owns a bearer. Neither this boolean nor
+    /// SessionView is a new authentication grant.
+    pub fn has_session(&self) -> bool {
+        self.explorer.as_ref().is_some_and(|e| e.has_session())
+    }
+
     fn failure(&mut self, error: ExplorerError) {
         let session = self.explorer.as_ref().is_some_and(|e| e.has_session());
         self.view = SessionView {

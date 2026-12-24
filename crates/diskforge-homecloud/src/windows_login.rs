@@ -48,6 +48,64 @@ pub enum NativeLoginError {
     Trust,
 }
 
+/// Deliberately opaque native trust input. The public CA file must still
+/// be selected by the native host, read under its bounded file policy, and
+/// compared to the independently entered digest. No renderer constructor.
+pub struct NativeTrustInput {
+    port: NonZeroU16,
+    fingerprint: [u8; 32],
+}
+impl NativeTrustInput {
+    pub fn select_public_ca(self, ca_pem: Vec<u8>) -> Result<SelectedLoopback, NativeLoginError> {
+        SelectedLoopback::from_trusted_selection(self.port, ca_pem, self.fingerprint)
+    }
+}
+
+fn parse_trust_fields(port: &str, fingerprint: &str) -> Result<NativeTrustInput, NativeLoginError> {
+    if port.is_empty()
+        || port.len() > 5
+        || !port.bytes().all(|b| b.is_ascii_digit())
+        || fingerprint.len() != 64
+        || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(NativeLoginError::Refused);
+    }
+    let port = port
+        .parse::<u16>()
+        .ok()
+        .and_then(NonZeroU16::new)
+        .ok_or(NativeLoginError::Refused)?;
+    fn hex(b: u8) -> u8 {
+        match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => unreachable!("checked above"),
+        }
+    }
+    let mut digest = [0; 32];
+    for (i, pair) in fingerprint.as_bytes().chunks_exact(2).enumerate() {
+        digest[i] = hex(pair[0]) << 4 | hex(pair[1]);
+    }
+    Ok(NativeTrustInput {
+        port,
+        fingerprint: digest,
+    })
+}
+
+/// Native owning UI thread only. The first field is a port, never a URL;
+/// the second is a digest acquired independently of the selected CA.
+pub fn prompt_loopback_trust(owner: HWND) -> Result<NativeTrustInput, NativeLoginError> {
+    if !owned_native_window(owner) {
+        return Err(NativeLoginError::Refused);
+    }
+    let (port, fingerprint) = prompt_fields(owner, true)?;
+    if !owned_native_window(owner) {
+        return Err(NativeLoginError::Refused);
+    }
+    parse_trust_fields(&port, &fingerprint)
+}
+
 /// Native setup must acquire the CA bytes and expected SHA-256 through
 /// independent trusted user selection/verification. This constructor does
 /// not confer that trust by itself and is deliberately not Deserialize.
@@ -166,8 +224,18 @@ impl VerifiedTarget {
         {
             return Err(NativeLoginError::Refused);
         }
-        let client = self.target.client;
         let (username, password) = prompt_dedicated_account(owner)?;
+        // A modal dialog pumps messages; check ownership AND freshness again
+        // before consuming the verified target and issuing an auth capability.
+        if self.target.owner_key != owner as usize
+            || self.target.owner_thread != unsafe { GetCurrentThreadId() }
+            || !owned_native_window(owner)
+            || !fresh_at(Instant::now(), self.verified_at)
+            || !fresh_at(Instant::now(), self.target.confirmed_at)
+        {
+            return Err(NativeLoginError::Refused);
+        }
+        let client = self.target.client;
         let account = AccountId::new(&username).map_err(|_| NativeLoginError::Refused)?;
         if !(12..=128).contains(&password.as_bytes().len()) {
             return Err(NativeLoginError::Refused);
@@ -261,7 +329,7 @@ thread_local! {
 
 /// Standard DLGTEMPLATE is a WORD sequence, aligned to DWORD for its header
 /// and each DLGITEMTEMPLATE. Copy into u32 storage to guarantee alignment.
-fn login_template() -> Vec<u32> {
+fn prompt_template(trust: bool) -> Vec<u32> {
     fn dword(words: &mut Vec<u16>, value: u32) {
         words.extend([value as u16, (value >> 16) as u16]);
     }
@@ -287,7 +355,14 @@ fn login_template() -> Vec<u32> {
     dword(&mut words, 0);
     words.extend([7, 0, 0, 235, 119]);
     words.extend([0, 0]); // no menu or custom class
-    text(&mut words, "DiskForge — Compte HomeCloud");
+    text(
+        &mut words,
+        if trust {
+            "DiskForge — Confiance HomeCloud"
+        } else {
+            "DiskForge — Compte HomeCloud"
+        },
+    );
     words.push(9);
     text(&mut words, "MS Shell Dlg");
     let label = WS_CHILD | WS_VISIBLE;
@@ -299,7 +374,11 @@ fn login_template() -> Vec<u32> {
         [7, 7, 221, 21],
         0xffff,
         0x82,
-        "Saisissez uniquement votre compte HomeCloud dédié. Aucun identifiant Windows.",
+        if trust {
+            "Saisissez le port local et l’empreinte SHA-256 obtenue indépendamment du fichier CA."
+        } else {
+            "Saisissez uniquement votre compte HomeCloud dédié. Aucun identifiant Windows."
+        },
     );
     item(
         &mut words,
@@ -307,7 +386,11 @@ fn login_template() -> Vec<u32> {
         [7, 34, 221, 9],
         0xffff,
         0x82,
-        "Identifiant HomeCloud",
+        if trust {
+            "Port local (1 à 65535)"
+        } else {
+            "Identifiant HomeCloud"
+        },
     );
     item(
         &mut words,
@@ -323,11 +406,19 @@ fn login_template() -> Vec<u32> {
         [7, 64, 221, 9],
         0xffff,
         0x82,
-        "Mot de passe HomeCloud",
+        if trust {
+            "Empreinte SHA-256 du PEM (64 caractères hex.)"
+        } else {
+            "Mot de passe HomeCloud"
+        },
     );
     item(
         &mut words,
-        edit | ES_PASSWORD as u32,
+        if trust {
+            edit
+        } else {
+            edit | ES_PASSWORD as u32
+        },
         [7, 74, 221, 14],
         PASSWORD_EDIT as u16,
         0x81,
@@ -339,7 +430,7 @@ fn login_template() -> Vec<u32> {
         [120, 98, 53, 14],
         IDOK as u16,
         0x80,
-        "Connexion",
+        if trust { "Continuer" } else { "Connexion" },
     );
     item(
         &mut words,
@@ -400,8 +491,18 @@ impl Drop for ModalReservation {
 fn prompt_dedicated_account(
     owner: HWND,
 ) -> Result<(Zeroizing<String>, Zeroizing<String>), NativeLoginError> {
+    prompt_fields(owner, false)
+}
+
+fn prompt_fields(
+    owner: HWND,
+    trust: bool,
+) -> Result<(Zeroizing<String>, Zeroizing<String>), NativeLoginError> {
+    if !owned_native_window(owner) {
+        return Err(NativeLoginError::Refused);
+    }
     let reservation = ModalReservation::acquire()?;
-    let template = login_template();
+    let template = prompt_template(trust);
     // SAFETY: native module handle and valid parent; DWORD-aligned static
     // Win32 standard dialog template lives through the blocking call.
     // No application pointer is accepted from a window message.
@@ -521,6 +622,31 @@ fn clear_edits(window: HWND) {
 mod tests {
     use super::*;
     #[test]
+    fn trust_port_and_digest_accept_only_bounded_literal_input() {
+        let digest = "aB".repeat(32);
+        let input = parse_trust_fields("48765", &digest).unwrap();
+        assert_eq!(input.port.get(), 48765);
+        assert_eq!(input.fingerprint, [0xab; 32]);
+        for port in [
+            "",
+            "0",
+            "65536",
+            "127.0.0.1:42",
+            " 42",
+            "+42",
+            "https://127.0.0.1",
+        ] {
+            assert!(parse_trust_fields(port, &digest).is_err());
+        }
+        for invalid in ["", "abc", &"G".repeat(64), &"1".repeat(65)] {
+            assert!(parse_trust_fields("42", invalid).is_err());
+        }
+        assert!(input
+            .select_public_ca(b"mismatched fixture".to_vec())
+            .is_err());
+        assert!(prompt_loopback_trust(null_mut()).is_err());
+    }
+    #[test]
     fn exact_trust_requires_matching_fingerprint_and_loopback() {
         let ca = b"fixture not usable as a real certificate".to_vec();
         let digest = Sha256::digest(&ca).into();
@@ -545,7 +671,7 @@ mod tests {
 
     #[test]
     fn template_has_only_blank_account_and_password_edits() {
-        let template = login_template();
+        let template = prompt_template(false);
         let words: Vec<u16> = template
             .iter()
             .flat_map(|v| [*v as u16, (*v >> 16) as u16])
