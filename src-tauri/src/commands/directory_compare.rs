@@ -91,14 +91,33 @@ pub async fn choose_and_preview_local_sync(
     state: State<'_, NativeDirectoryComparisonState>,
     transfer: State<'_, NativeTransferState>,
 ) -> Result<Option<diskforge_native::transfer::sync_preview::LocalSyncPreview>, String> {
+    run_local_sync(app, state, transfer, false).await
+}
+
+#[tauri::command]
+pub async fn choose_and_record_local_sync(
+    app: AppHandle,
+    state: State<'_, NativeDirectoryComparisonState>,
+    transfer: State<'_, NativeTransferState>,
+) -> Result<Option<diskforge_native::transfer::sync_preview::LocalSyncPreview>, String> {
+    run_local_sync(app, state, transfer, true).await
+}
+
+async fn run_local_sync(
+    app: AppHandle,
+    state: State<'_, NativeDirectoryComparisonState>,
+    transfer: State<'_, NativeTransferState>,
+    persist: bool,
+) -> Result<Option<diskforge_native::transfer::sync_preview::LocalSyncPreview>, String> {
     #[cfg(not(windows))]
     {
-        let _ = (app, state, transfer);
+        let _ = (app, state, transfer, persist);
         return Err("Aperçu SyncForge natif réservé à Windows NTFS local.".into());
     }
     #[cfg(windows)]
     {
         use diskforge_native::transfer::directory_compare::prepare_local_sync_preview;
+        use tauri::Manager;
         let transfer_permit = transfer.begin_selection()?;
         let permit = state.begin()?;
         tauri::async_runtime::spawn_blocking(move || {
@@ -135,9 +154,12 @@ pub async fn choose_and_preview_local_sync(
             if permit.is_cancelled() {
                 return Ok(None);
             }
+            let text=if persist{
+                format!("{}\n\nEnregistrer les versions dans l'index SQLite local : empreintes des noms et du contenu principal, types, tailles et révisions. Aucun nom en clair ni contenu de fichier stocké. Les empreintes restent sensibles. Historique conservé localement jusqu'à effacement explicite, aucune synchronisation réseau.",plan.sync_preview_text())
+            }else{plan.sync_preview_text()};
             if !app
                 .dialog()
-                .message(plan.sync_preview_text())
+                .message(text)
                 .title("SyncForge — confirmer l'aperçu en lecture seule")
                 .buttons(MessageDialogButtons::OkCancel)
                 .blocking_show()
@@ -147,9 +169,37 @@ pub async fn choose_and_preview_local_sync(
             if permit.is_cancelled() {
                 return Ok(None);
             }
-            permit.preview_sync(plan).map(Some)
+            if persist {
+                let db=app.path().app_local_data_dir().map_err(|_|"Dossier de données local indisponible.")?.join("sync-versions.sqlite3");
+                permit.record_sync(plan,&db).map(Some)
+            }else{permit.preview_sync(plan).map(Some)}
         })
         .await
         .map_err(|_| "Aperçu interrompu ; aucun résultat confirmé.".to_owned())?
+    }
+}
+
+// Explicit app-owned history purge only, not a filesystem operation on a user folder.
+#[tauri::command]
+pub async fn clear_local_sync_history(
+    app: AppHandle,
+    state: State<'_, NativeDirectoryComparisonState>,
+) -> Result<bool, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state);
+        return Err("Historique SyncForge réservé à Windows.".into());
+    }
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        let permit = state.begin()?;
+        tauri::async_runtime::spawn_blocking(move||{
+            if !app.dialog().message("Effacer toutes les observations et versions locales SyncForge ? Aucun fichier original, copie ou sauvegarde ne sera modifié. Cette action est irréversible pour l'historique.").title("SyncForge — effacer l'historique local").buttons(MessageDialogButtons::OkCancel).blocking_show(){return Ok(false);}
+            if permit.is_cancelled(){return Ok(false);}
+            let db=app.path().app_local_data_dir().map_err(|_|"Dossier de données local indisponible.")?.join("sync-versions.sqlite3");
+            diskforge_native::transfer::sync_versions::clear(&db)?;
+            Ok(true)
+        }).await.map_err(|_|"Effacement de l'historique interrompu.".to_owned())?
     }
 }

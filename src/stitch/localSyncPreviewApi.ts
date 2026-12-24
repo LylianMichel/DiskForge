@@ -4,14 +4,17 @@ import type {NativeApi} from "./nativeApi";
 const kinds=["source_only","destination_only","content_different","type_conflict","case_conflict"] as const;
 export type DifferenceKind=typeof kinds[number];
 export interface Difference {kind:DifferenceKind;source:string|null;destination:string|null}
+export interface VersionSummary {revision:number;new_versions:number;unchanged:number;absent:number;history_count:number}
 export interface LocalSyncPreview {
   source_entries:number;destination_entries:number;source_bytes:number;destination_bytes:number;
   equal:number;source_only:number;destination_only:number;different:number;conflicts:number;
-  preview:Difference[];preview_truncated:boolean;
+  preview:Difference[];preview_truncated:boolean;history?:VersionSummary;
 }
 export interface LocalSyncPreviewApi {
   chooseLocalSyncPreview():Promise<LocalSyncPreview|null>;
   cancelLocalSyncPreview():Promise<void>;
+  chooseAndRecordLocalSync?():Promise<LocalSyncPreview|null>;
+  clearLocalSyncHistory?():Promise<boolean>;
 }
 function integer(v:unknown,max:number):v is number {
   return typeof v==="number"&&Number.isSafeInteger(v)&&v>=0&&v<=max;
@@ -53,10 +56,19 @@ export function checkedLocalSyncPreview(value:unknown):LocalSyncPreview|null {
   }
   if(tally.source_only>counts.source_only||tally.destination_only>counts.destination_only||
      tally.content_different>counts.different||tally.type_conflict+tally.case_conflict>counts.conflicts)return fail();
-  return {...counts,source_bytes:r.source_bytes,destination_bytes:r.destination_bytes,preview,preview_truncated:total>100};
+  let history:VersionSummary|undefined;
+  if(r.history!==undefined && r.history!==null){
+    if(typeof r.history!=="object")return fail();
+    const h=r.history as Record<string,unknown>;
+    if(!integer(h.revision,1000000)||h.revision===0||!integer(h.new_versions,200000)||!integer(h.unchanged,200000)||!integer(h.absent,200000)||!integer(h.history_count,500000)||h.new_versions+h.unchanged!==counts.source_entries+counts.destination_entries||h.history_count<h.new_versions+h.unchanged)return fail();
+    history={revision:h.revision,new_versions:h.new_versions,unchanged:h.unchanged,absent:h.absent,history_count:h.history_count};
+  }
+  return {...counts,source_bytes:r.source_bytes,destination_bytes:r.destination_bytes,preview,preview_truncated:total>100,history};
 }
 const native:LocalSyncPreviewApi={
   chooseLocalSyncPreview:()=>invoke("choose_and_preview_local_sync"),
+  chooseAndRecordLocalSync:()=>invoke("choose_and_record_local_sync"),
+  clearLocalSyncHistory:()=>invoke("clear_local_sync_history"),
   // Existing shared read-only comparison permit; no arbitrary job IDs.
   cancelLocalSyncPreview:()=>invoke("cancel_directory_comparison"),
 };
