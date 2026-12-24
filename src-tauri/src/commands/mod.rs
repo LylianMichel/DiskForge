@@ -1,6 +1,8 @@
 //! Native IPC: no renderer-supplied path, no filesystem plugin permissions.
 pub mod directory_compare;
 pub mod fileforge;
+pub mod fileforge_edits;
+pub mod fileforge_search;
 pub(crate) mod reports;
 pub mod volume_browse;
 use diskforge_native::{

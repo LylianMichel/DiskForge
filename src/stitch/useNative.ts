@@ -1,12 +1,14 @@
 import {useVolumeBrowse} from "./useVolumeBrowse";
 import {isVolumeRoot} from "./volumeBrowseApi";
+import { useTransfer } from "./useTransfer";
 import { useFileForge } from "./useFileForge";
 import { useState, useRef, useEffect, useCallback } from "react";
 import { errorText, type NativeApi, type NativeVolume, type ScanSnapshot, type ScanStart, type FileSort, type FileFilters, type DuplicateSummary } from "./nativeApi";
 
 export function useNative(api: NativeApi | null) {
   const volumeBrowser=useVolumeBrowse(api?.volumeBrowseApi&&typeof api.volumeBrowseApi==="object"?api.volumeBrowseApi:null);
-  const fileForge=useFileForge(api?.fileForgeApi && typeof api.fileForgeApi==="object"?api.fileForgeApi:null);
+  const transfer=useTransfer(api);
+  const fileForge=useFileForge(api?.fileForgeApi && typeof api.fileForgeApi==="object"?api.fileForgeApi:null,api?.fileForgeEditApi&&typeof api.fileForgeEditApi==="object"?api.fileForgeEditApi:null);
   const [volumes,setVolumes] = useState<NativeVolume[] | null>(null);
   const [volumeLoading,setVolumeLoading] = useState(false);
   const [volumeError,setVolumeError] = useState("");
@@ -135,6 +137,6 @@ export function useNative(api: NativeApi | null) {
   const duplicateGroups=useCallback((id:number,page:number)=>api?api.duplicateGroups(id,page):Promise.reject("Moteur natif indisponible."),[api]);
   const duplicatePaths=useCallback((id:number,index:number,page:number)=>api?api.duplicatePaths(id,index,page):Promise.reject("Moteur natif indisponible."),[api]);
   const reviewGroup=useCallback((id:number,index:number,keepIndex:number|null,confirmed:boolean)=>api?api.reviewGroup(id,index,keepIndex,confirmed):Promise.reject("Moteur natif indisponible."),[api]);
-  return {volumeBrowser,chooseVolume,fileForge,reportsApi:api?.reportsApi??null,transferApi:api,reviewGroup,duplicate,duplicateBusy,duplicateError,startDuplicates,cancelDuplicates,duplicateGroups,duplicatePaths,retryDuplicates:()=>setDuplicateRetry(v=>v+1),cacheBusy,cacheMessage,cacheError,cacheAction,files,volumes,volumeLoading,volumeError,refresh,scan,report,scanError,choosing,cancelling,active,choose,cancel,pollError,retryScan};
+  return {volumeBrowser,chooseVolume,fileForge,transfer,reportsApi:api?.reportsApi??null,transferApi:api,reviewGroup,duplicate,duplicateBusy,duplicateError,startDuplicates,cancelDuplicates,duplicateGroups,duplicatePaths,retryDuplicates:()=>setDuplicateRetry(v=>v+1),cacheBusy,cacheMessage,cacheError,cacheAction,files,volumes,volumeLoading,volumeError,refresh,scan,report,scanError,choosing,cancelling,active,choose,cancel,pollError,retryScan};
 }
 export type NativeState = ReturnType<typeof useNative>;

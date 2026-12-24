@@ -1,7 +1,9 @@
 import {volumeBrowseApi,type VolumeBrowseApi} from "./volumeBrowseApi";
+import { fileForgeEditApi, type FileForgeEditApi } from "./fileForgeEditApi";
 import { fileForgeNativeApi, type FileForgeNativeApi } from "./fileForgeNativeApi";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { reportsApi, type ReportsApi } from "./reportsApi";
+import { fileForgeSearchApi, type FileForgeSearchApi } from "./fileForgeSearchApi";
 
 export interface NativeVolume {
   id: string;
@@ -53,8 +55,10 @@ export interface GameEntry { id:string; title:string; client:GameClient; install
 export interface GameLibraryReport { games:GameEntry[]; clients:GameClient[]; diagnostics:Array<{client:GameClient;manifest:string|null;message:string}>;source:string;complete:boolean }
 export interface NativeApi {
   volumeBrowseApi?:VolumeBrowseApi;
+  fileForgeSearchApi?: FileForgeSearchApi;
   reportsApi?: ReportsApi;
   fileForgeApi?: FileForgeNativeApi;
+  fileForgeEditApi?: FileForgeEditApi;
   chooseGameLibrary(client:GameClient):Promise<GameLibraryReport|null>;
   chooseTransfer():Promise<TransferRecord|null>;
   transferStatus():Promise<TransferRecord|null>;
@@ -77,8 +81,10 @@ export interface NativeApi {
 }
 export const nativeApi: NativeApi = {
   volumeBrowseApi,
+  fileForgeSearchApi,
   reportsApi,
   fileForgeApi:fileForgeNativeApi,
+  fileForgeEditApi,
   chooseGameLibrary:client=>invoke("choose_game_library",{client}),
   chooseTransfer:()=>invoke("choose_and_start_transfer"),
   transferStatus:()=>invoke("transfer_status"),
