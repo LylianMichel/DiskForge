@@ -42,6 +42,7 @@ fn steam_manifest_report_observes_contained_folder() {
     let r = fixture.read(GameClient::Steam);
     assert!(r.complete);
     assert_eq!(r.clients, vec![GameClient::Steam]);
+    assert!(r.observed_unix_seconds.is_some_and(|time| time > 0));
     assert_eq!(r.games.len(), 1);
     let game = &r.games[0];
     assert_eq!(game.id, "steam:42");

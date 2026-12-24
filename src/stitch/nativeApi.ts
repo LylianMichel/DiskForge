@@ -55,7 +55,7 @@ export interface GameMigrationPlan { decision:GameMigrationDecision; explanation
 export type GameDirectoryClassificationCode = "ordinary_folder_candidate"|"installed_application"|"protected"|"inaccessible_or_unsupported"|"unknown";
 export interface GameDirectoryClassification { code:GameDirectoryClassificationCode; explanation:string }
 export interface GameEntry { id:string; title:string; client:GameClient; installation_path:string|null; size_bytes:number|null; provenance:string; installed:boolean; migration_plan:GameMigrationPlan; directory_classification:GameDirectoryClassification }
-export interface GameLibraryReport { games:GameEntry[]; clients:GameClient[]; diagnostics:Array<{client:GameClient;manifest:string|null;message:string}>;source:string;complete:boolean }
+export interface GameLibraryReport { games:GameEntry[]; clients:GameClient[]; diagnostics:Array<{client:GameClient;manifest:string|null;message:string}>;source:string;complete:boolean;observed_unix_seconds?:number|null }
 export type GameDiscoveryStatus = "detected"|"no_games_observed"|"not_detected"|"partial"|"unavailable";
 export interface GameDiscoveryReport { reports:GameLibraryReport[]; clients:Array<{client:"steam"|"epic_games";status:GameDiscoveryStatus}>; issues:Array<{client:"steam"|"epic_games";code:string}> }
 export type BackupQuotaMiB=64|256|1024;

@@ -138,6 +138,8 @@ pub struct LibraryReport {
     pub clients: Vec<GameClient>,
     pub source: String,
     pub complete: bool,
+    /// Native observation time after bounded manifest inspection; unavailable on clock failure.
+    pub observed_unix_seconds: Option<u64>,
 }
 impl LibraryReport {
     fn notice(&mut self, client: GameClient, manifest: Option<String>, message: &str) {
@@ -492,6 +494,7 @@ fn inspect(dir: &Dir, root: &Path, client: GameClient) -> Result<LibraryReport, 
         clients: vec![],
         source,
         complete: true,
+        observed_unix_seconds: None,
     };
     let mut budget = MAX_TOTAL;
     let mut ids = BTreeSet::new();
@@ -565,6 +568,10 @@ fn inspect(dir: &Dir, root: &Path, client: GameClient) -> Result<LibraryReport, 
             .cmp(&b.title.to_lowercase())
             .then(a.id.cmp(&b.id))
     });
+    report.observed_unix_seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| crate::js_number(duration.as_secs()));
     Ok(report)
 }
 

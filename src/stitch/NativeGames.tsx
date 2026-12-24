@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertOctagon, FlaskConical, FolderOpen, Gamepad2, ShieldCheck, Sun } from "lucide-react";
 import { bytes, errorText, type GameClient, type GameEntry, type GameDirectoryClassification, type GameDirectoryClassificationCode, type GameMigrationPlan, type GameLibraryReport, type GameDiscoveryReport, type GameDiscoveryStatus, type NativeApi } from "./nativeApi";
 import { useView } from "./viewState";
+import {LocalGameForgeExport} from "./GameForgeHandoffPreview";
 
 const surface="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
@@ -71,7 +72,7 @@ function MigrationOverview({game,demo}:{game:GameEntry|undefined;demo:boolean}){
 }
 function disk(path:string|null){return path?.match(/^[a-zA-Z]:[\\/]/)?.[0].toUpperCase().replace("/","\\")??"Inconnu";}
 function rowKey(g:GameEntry):string{return `${g.id}\u0000${g.installation_path??""}`;}
-function GameContent({games,clients,complete,demo}: {games:GameEntry[];clients:GameClient[];complete:boolean;demo:boolean}){
+function GameContent({games,clients,complete,demo,observations}: {games:GameEntry[];clients:GameClient[];complete:boolean;demo:boolean;observations?:Map<string,number|null|undefined>}){
   const [filter,setFilter]=useState<GameClient|"all">("all"); const [drive,setDrive]=useState("all");const [query,setQuery]=useState("");const [selected,setSelected]=useState<string|null>(null);const [page,setPage]=useState(0); const [layout,setLayout]=useState<"table"|"grid">("table");
   const drives=[...new Set(games.map(g=>disk(g.installation_path)))].sort();
   const filtered=games.filter(g=>(filter==="all"||g.client===filter)&&(drive==="all"||disk(g.installation_path)===drive)&&g.title.toLocaleLowerCase("fr-FR").includes(query.trim().toLocaleLowerCase("fr-FR")));
@@ -124,6 +125,7 @@ function GameContent({games,clients,complete,demo}: {games:GameEntry[];clients:G
           <p className={"text-body-sm mt-gutter-xs "+muted}>Un manifeste indique une gestion par un client, pas une installation fonctionnelle ni un droit de déplacement.</p>
         </div>}
         <MigrationOverview game={selectedGame} demo={demo}/>
+        {!demo&&<LocalGameForgeExport game={selectedGame} observed={selectedGame?observations?.get(rowKey(selectedGame)):null} complete={complete&&!duplicateIds}/>}
         <button type="button" disabled className={primary+" self-end"}>Migration assistée indisponible</button>
       </aside>
     </div>
@@ -167,7 +169,8 @@ export function NativeGames({api}:{api:NativeApi|null}) {
   const reportsBySource=new Map<string,GameLibraryReport>();
   for(const report of [...(detection?.reports??[]),...manual]) reportsBySource.set(sourceKey(report.source),report);
   const reports=[...reportsBySource.values()].slice(-16);const truncated=reports.length!==reportsBySource.size;
-  const map=new Map<string,GameEntry>();for(const report of reports)for(const game of report.games)map.set(rowKey(game),game);const games=[...map.values()];
+  const observations=new Map<string,number|null|undefined>();
+  const map=new Map<string,GameEntry>();for(const report of reports)for(const game of report.games){map.set(rowKey(game),game);observations.set(rowKey(game),report.observed_unix_seconds);}const games=[...map.values()];
   const clients=[...new Set(reports.flatMap(r=>r.clients))];
   const repeatedRows=reports.reduce((n,r)=>n+r.games.length,0)!==games.length;
   const complete=!truncated&&!repeatedRows&&reports.every(r=>r.complete)&&!detection?.clients.some(c=>c.status==="partial"||c.status==="unavailable");
@@ -178,7 +181,7 @@ export function NativeGames({api}:{api:NativeApi|null}) {
       {detection&&<section aria-label="Résultat de détection" className="text-body-sm flex flex-col gap-gutter-xs"><p>Dernière détection automatique (périmètre borné) :</p>{detection.clients.map(c=><p key={c.client} data-discovery-client={c.client} data-discovery-status={c.status}>{clientNames[c.client]} : {detectionLabels[c.status]}</p>)}{detection.issues.map((issue,i)=><p key={i} className="text-light-warning dark:text-dark-warning">{clientNames[issue.client]} : {Object.prototype.hasOwnProperty.call(discoveryIssues,issue.code)?discoveryIssues[issue.code]:"Incident de détection."}</p>)}<p className={muted}>Non détecté ne signifie pas absent de l’ordinateur.</p></section>}
       {reports.length>0&&<p className={"text-mono-sm "+muted}>{reports.length} dossier(s) consulté(s) dans cette session (16 maximum) ; données non actualisées automatiquement.</p>}
     </section>
-    <GameContent games={games} clients={clients} demo={false} complete={complete}/>
+    <GameContent games={games} clients={clients} demo={false} complete={complete} observations={observations}/>
     {reports.some(r=>r.diagnostics.length>0)&&<section className={surface+" p-gutter-md"}><h2 className="font-title text-title-md">Manifestes non reconnus et incidents de lecture</h2><p className={"text-body-sm "+muted}>Ces entrées ne prouvent pas un jeu installé ; aucune taille ni identité de jeu ne leur est attribuée.</p>{reports.flatMap(r=>r.diagnostics).slice(0,128).map((d,i)=><p key={i} className="text-body-sm break-all text-light-warning dark:text-dark-warning">{clientNames[d.client]} {d.manifest??""} : {d.message}</p>)}</section>}
   </>;
 }
