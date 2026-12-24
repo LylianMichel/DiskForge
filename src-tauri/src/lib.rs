@@ -44,6 +44,7 @@ pub fn run() {
             commands::directory_compare::choose_and_preview_local_sync,
             commands::directory_compare::cancel_directory_comparison,
             commands::choose_game_library,
+            commands::games_discovery::discover_game_libraries,
             commands::reports::list_reports,
             commands::reports::export_report,
             commands::reports::restore_report,

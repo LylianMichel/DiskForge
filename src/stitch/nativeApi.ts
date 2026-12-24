@@ -53,12 +53,15 @@ export type GameDirectoryClassificationCode = "ordinary_folder_candidate"|"insta
 export interface GameDirectoryClassification { code:GameDirectoryClassificationCode; explanation:string }
 export interface GameEntry { id:string; title:string; client:GameClient; installation_path:string|null; size_bytes:number|null; provenance:string; installed:boolean; migration_plan:GameMigrationPlan; directory_classification:GameDirectoryClassification }
 export interface GameLibraryReport { games:GameEntry[]; clients:GameClient[]; diagnostics:Array<{client:GameClient;manifest:string|null;message:string}>;source:string;complete:boolean }
+export type GameDiscoveryStatus = "detected"|"no_games_observed"|"not_detected"|"partial"|"unavailable";
+export interface GameDiscoveryReport { reports:GameLibraryReport[]; clients:Array<{client:"steam"|"epic_games";status:GameDiscoveryStatus}>; issues:Array<{client:"steam"|"epic_games";code:string}> }
 export interface NativeApi {
   volumeBrowseApi?:VolumeBrowseApi;
   fileForgeSearchApi?: FileForgeSearchApi;
   reportsApi?: ReportsApi;
   fileForgeApi?: FileForgeNativeApi;
   fileForgeEditApi?: FileForgeEditApi;
+  discoverGameLibraries?():Promise<GameDiscoveryReport>;
   chooseGameLibrary(client:GameClient):Promise<GameLibraryReport|null>;
   chooseTransfer():Promise<TransferRecord|null>;
   transferStatus():Promise<TransferRecord|null>;
@@ -85,6 +88,7 @@ export const nativeApi: NativeApi = {
   reportsApi,
   fileForgeApi:fileForgeNativeApi,
   fileForgeEditApi,
+  discoverGameLibraries:()=>invoke("discover_game_libraries"),
   chooseGameLibrary:client=>invoke("choose_game_library",{client}),
   chooseTransfer:()=>invoke("choose_and_start_transfer"),
   transferStatus:()=>invoke("transfer_status"),
