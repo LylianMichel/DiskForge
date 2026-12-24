@@ -4,12 +4,14 @@ Projet 07/31 — analyse et gestion locale du stockage. DiskForge aide à visual
 l'espace occupé, détecter les doublons et préparer des copies vérifiées. Stack :
 Rust, Tauri 2, React/TypeScript et SQLite.
 
-> **Candidat de validation cloud S5–S7, non publiable.** Le socle fonctionnel V0.4
-> a été intégré dans `main` ; la version technique des manifests reste `0.1.0`.
-> Les fonctionnalités et tests S5–S7 sont réunis ici dans une branche temporaire
-> de validation, distincte de `dev` et de `main`. Les gates manuels et la
-> décision de publication restent ouverts. Aucun tag V1.0 ni installateur
-> final n'est affirmé dans ce document.
+> **Développement intégré sur `dev`, version technique `0.1.0`, non publié.**
+> Le socle DiskForge V0.4 a été livré historiquement par #204 ; la validation
+> cloud S5–S7 [#212](https://github.com/LylianMichel/DiskForge/pull/212) a ensuite été intégrée dans `dev`. DiskForge Ultimate ajoute
+> des parcours locaux FileForge et SyncForge et des préparations HomeCloud.
+> Référence de cette mise à jour documentaire : `44e0e39b04f2c4af4d34732d12b47348e1b6a467`.
+> CI de la dernière PR [#495](https://github.com/LylianMichel/DiskForge/actions/runs/51661236762) verte sur l'arbre de ce commit. Les gates de recette,
+> l'installation propre de l'Ultimate, la licence et la décision #44/#198
+> restent ouverts. Aucun tag stable, release ou installateur final approuvé.
 
 ## Fonctionnalités et limites du socle vérifié
 
@@ -20,11 +22,11 @@ Rust, Tauri 2, React/TypeScript et SQLite.
 | Doublons | Candidats par taille, SHA-256 en streaming, pagination, choix de conservation sans suppression automatique. |
 | Transfert | Copie d'un fichier ordinaire par blocs, entre sous-dossiers NTFS locaux Windows, confirmation native, vérification taille/SHA-256, publication sans remplacement et journal. Original conservé. |
 
-### Fonctionnalités du candidat S5–S7 (validation finale en attente)
+### Fonctionnalités S5–S7 intégrées (validation finale en attente)
 
-| Fonction | Périmètre implémenté dans cette branche temporaire |
+| Fonction | Périmètre intégré sur dev |
 | --- | --- |
-| Bibliothèques de jeux | Lecture ciblée des manifestes Steam/Epic via sélection explicite, tailles déclarées et chemins non corroborés distingués ; classification conservatrice. Aucune migration autonome ni exécution de client. |
+| Bibliothèques de jeux | Détection ciblée à la demande ou sélection manuelle des manifestes Steam/Epic, tailles déclarées et chemins non corroborés distingués ; classification conservatrice. Aucune migration autonome ni exécution de client. |
 | Comparaison de dossiers | Vérification de chemins relatifs, dossiers vides, tailles et SHA-256 en lecture seule ; refus des divergences ou entrées ambiguës. Aucune copie ni opération destructive de dossier. |
 | Rapports et restauration | Rapport local des 100 dernières copies, export JSON/CSV de la ligne choisie sans chemin, nom, empreinte ou erreur brute. Restauration d'une sauvegarde correspondant au journal local, dans un dossier vide, NTFS local, jusqu'à 1 Gio. Original et sauvegarde conservés, aucun écrasement. Aucun import de rapport ni retour automatique au chemin d'origine. |
 | Installation | Workflow de candidats NSIS par architecture native x64 et ARM64, non signés. Les résultats d'installation sur le candidat intégré doivent rester distincts des preuves de compilation et des anciens packages V0.4. |
@@ -36,26 +38,53 @@ déplacé arbitrairement. Les fonctionnalités sont en validation : ne pas
 assimiler une maquette, un test avec IPC simulée ou un artefact CI à une
 preuve de parcours utilisateur réel.
 
-## Installation utilisateur — candidat en préparation
+### DiskForge Ultimate : périmètre intégré, sans extension des droits
 
-La cible initiale est Windows 11 ; les architectures prévues pour les packages
-candidats sont **x64 et ARM64**. Seuls Linux (tests automatisés) et Windows ARM64
-(compilation et certains parcours natifs) disposent de preuves dans le socle
-ci-dessus. Aucun package x64 testé sur une installation propre n'est encore
-attesté par ce README.
+| Module | Parcours réellement raccordés / limites |
+| --- | --- |
+| FileForge local | Catalogue par volume NTFS choisi et confirmé (métadonnées bornées, rapport toujours partiel), navigation/onglets/double panneau, recherche et filtres dans les périmètres observés. Copie avec le moteur commun, création/renommage seulement depuis une racine d'opérations autorisée distincte. Le glisser-déposer interne crée une intention ; le sélecteur natif et la confirmation de la copie restent indépendants. Aucun déplacement de source par ce geste. |
+| Transferts | Copie vérifiée et journal commun ; contrôle de pause/reprise dans la session, annulation et refus après engagement de la publication. Pas de file multi-tâches persistante ni de reprise automatique après redémarrage. |
+| SyncForge local | Prévisualisation de deux dossiers explicitement choisis ; observations/versionnement locaux et watcher opt-in borné, comparaison/conflits et conservation de copies distinctes avec sélections natives séparées, journal/export, observation planifiée locale, sauvegarde et récupération **mono-fichier**. Aucun appairage inter-PC, synchronisation réseau automatique ou suppression distante. |
+| HomeCloud | Moteur Rust, tests de stockage et HTTPS loopback expérimentaux, contrats de client et d'hôte natif non activés. La récupération logique DFHCBK02 en fixture vers nouvelle cible privée ne prouve pas une restauration autonome de serveur durable v5. Pas de service desktop actif, NAS/LAN, transport distant ni garantie de chiffrement au repos. |
+| Jeux et autres options | Steam/Epic locales uniquement ; aperçu GameForge minimisé (pas de transmission ni migration automatique). Santé SMART : adaptateur compilé uniquement pour tests, carte non montée. Inventaire applications/désinstallation et intégrations IA : préparations désactivées, aucune exécution/élévation/envoi automatique ; PCForge reste indépendant. |
+| Interface | Tableau de bord personnalisable, notifications locales opt-in, aide et thèmes. Des contrôles clavier/contrastes et gestes internes ont été réalisés sur des versions précises ; recette complète de l'Ultimate encore à mener. |
 
-- L'exécutable ARM64 de test de la CI V0.4 n'est **pas** un installateur final.
-- Les futurs packages candidats ne seront pas signés tant qu'aucune procédure
-  de signature n'a été validée. Vérifier origine, architecture et SHA-256 ;
-  une empreinte publiée ne remplace pas une signature ni une décision de
-  confiance. Ne désactiver aucune protection Windows.
-- WebView2 Runtime est nécessaire au desktop Windows ; son mode
-  d'installation dépendra du packaging réellement validé. Node, npm, Rust et
-  Visual Studio ne doivent pas être nécessaires pour lancer l'application
-  installée : c'est un critère du test sur machine propre, à confirmer.
-- Le comportement de mise à jour, désinstallation et persistance reste à
-  vérifier par architecture sur le candidat final. Ne désinstaller aucune
-  installation existante pour le prouver : utiliser un environnement de test.
+Détails : [catalogue volumes](docs/ultimate/DFU-036-explorateur-volumes.md),
+[pause de copie](docs/fileforge/P11-022-pause-transfert-natif.md),
+[SyncForge local](docs/syncforge/P14-011-versions-natives.md),
+[sauvegarde mono-fichier](docs/P14-033-sauvegarde-et-recuperation.md),
+[HomeCloud](docs/homecloud/README.md) et
+[santé disque inactive](docs/ultimate/DFU-024-sante-lecture-seule.md).
+Les vues d'information et fixtures ne sont pas assimilées à un service actif.
+
+## Installation utilisateur — aucune release finale approuvée
+
+Cibles envisagées : Windows 11 **x64 et ARM64**. Preuve historique réelle sur
+le candidat S5–S7 `0a12c73106d57e2f24c681d149afa36fe0db3a27`, [workflow
+installateurs/QA 51473779895](https://github.com/LylianMichel/DiskForge/actions/runs/51473779895) :
+6/6 jobs verts, packages NSIS des deux architectures, SHA-256 du payload
+installé et architecture PE concordants, installation par utilisateur,
+fenêtre observée/fermeture gracieuse, désinstallation/réinstallation et
+témoins de persistance synthétiques intacts. Le [rapport #212](https://github.com/LylianMichel/DiskForge/pull/212) donne les hashes et
+artefacts historiques non signés (leur disponibilité peut expirer).
+
+**Limites** : ces runners Windows étaient éphémères mais prééquipés, avec
+jeton administrateur. Ils ne constituent pas une preuve de VM propre sous
+compte standard, de conservation/restauration du journal réel ni du build
+Ultimate actuel. Le [contrôle de la PR #495](https://github.com/LylianMichel/DiskForge/actions/runs/51661236762)
+a réussi Linux/Windows ARM64, compilation Tauri et tests, pas un nouvel
+installateur final. Refaire le packaging et la recette #42 depuis l'arbre
+final sélectionné, pour chaque architecture revendiquée.
+
+- Aucun installateur signé, vérifié et approuvé pour une release stable
+  n'est annoncé. Une empreinte publiée ne remplace ni signature ni confiance
+  dans l'éditeur ; ne contourner aucune protection Windows.
+- WebView2 Runtime est nécessaire au desktop. Node, npm, Rust et MSVC sont
+  des outils de développement, non des dépendances du desktop installé ;
+  confirmer ce comportement sur une machine propre.
+- Installation, lancement, arrêt, réinstallation/désinstallation,
+  persistance du journal et restauration doivent être reproduits dans une
+  VM ou machine de test autorisée, sans altérer une installation existante.
 
 Voir [état, version et checklist de publication](docs/versioning-release-v1.md).
 
@@ -128,8 +157,9 @@ dépendances sont verrouillées par les fichiers `package-lock.json` et
    sous-dossier de destination NTFS local. Lire les précontrôles et la
    confirmation native, vérifier l'état final « copie vérifiée et publiée »
    puis consulter l'historique. Une cible déjà présente doit être refusée.
-5. Dans **Bibliothèques de jeux**, choisir un dossier de manifestes autorisé
-   (Steam/Epic), examiner provenance, classification, état et éventuel guide
+5. Dans **Bibliothèques de jeux**, déclencher la détection à la demande ou
+   choisir un dossier de manifestes autorisé (Steam/Epic), examiner provenance,
+   classification, état et éventuel guide
    officiel. Aucun déplacement de jeu n'est exécuté par DiskForge.
 6. Dans **Assistant de transfert**, la comparaison de dossiers est une
    vérification en lecture seule ; sélectionner deux dossiers artificiels,
@@ -141,7 +171,7 @@ dépendances sont verrouillées par les fichiers `package-lock.json` et
    utiliser un rapport JSON/CSV comme instruction de restauration. Voir
    [contrat de restauration](docs/rapports-v0.9.md).
 
-Ces parcours S5/S6 font partie du candidat, mais leurs validations manuelles
+Ces parcours S5/S6 sont intégrés dans dev, mais leurs validations manuelles
 restent distinctes des tests automatisés. La démo web ne permet aucune
 opération native.
 
@@ -173,24 +203,24 @@ Test-Path -LiteralPath $copied
 ```
 
 Recommencer vers la même destination : la collision doit être refusée, et
-les empreintes rester identiques. Ce scénario est un guide de reproduction
-du parcours #40 ; la validation E2E complète reste distincte des tests
-effectués sur V0.4. Ne pas débrancher un disque pendant une écriture et ne
+les empreintes rester identiques. Ce scénario reproduit le parcours #40 sur données synthétiques ; il doit
+être rejoué sur l’artefact final, distinct des anciennes preuves V0.4/S5–S7. Ne pas débrancher un disque pendant une écriture et ne
 pas tester sur des fichiers personnels.
 
 ## Confidentialité, erreurs et limites
 
 Le scanner ne suit pas les liens et ne doit pas parcourir une installation
-protégée ou une racine arbitraire. Les permissions ordinaires sont conservées.
+protégée ou une racine arbitraire. La navigation par volume FileForge exclut
+les zones système/profils non autorisés et conserve un état partiel. Les permissions ordinaires sont conservées.
 Ne pas contourner les refus ni interpréter une valeur inconnue comme zéro.
 
 Le cache de scan et le journal SQLite sont locaux à l'application ; ils
 peuvent contenir des chemins et empreintes de fichier. Ils ne constituent ni
 des sauvegardes des fichiers, ni des preuves perpétuelles. Ne pas les publier
-et ne pas les exporter vers un tiers sans examiner leur contenu. La version
-V0.4 ne chiffre pas ces bases elle-même.
+et ne pas les exporter vers un tiers sans examiner leur contenu. Aucun chiffrement applicatif de ces bases au repos
+n’est revendiqué pour cette version.
 
-La copie V0.4 traite le flux principal d'un fichier ordinaire, pas les ACL,
+La copie vérifiée locale traite le flux principal d'un fichier ordinaire, pas les ACL,
 flux NTFS secondaires ou autres métadonnées étendues. Après interruption,
 un partiel peut subsister et le journal peut être non terminal : ne pas
 écraser, effacer ou reprendre automatiquement. Une nouvelle copie doit être
@@ -235,8 +265,9 @@ a ensuite passé ses jobs Linux et Windows ARM64.
 
 ## FAQ
 
-- **Pourquoi la sélection de la racine du disque est-elle refusée ?** Choisir
-  un sous-dossier ordinaire local autorisé, par exemple un dossier de test.
+- **Pourquoi le sélecteur de dossier refuse-t-il la racine du disque ?** Ce
+  sélecteur demande un sous-dossier autorisé. Le catalogue FileForge par
+  volume est un parcours distinct, limité aux métadonnées et toujours partiel.
 - **Les doublons peuvent-ils être effacés d'un clic ?** Non, leur vérification
   est en lecture seule et les choix n'effectuent aucune purge.
 - **Que faire si la cible de transfert existe ?** Ne pas l'écraser. Choisir
@@ -268,4 +299,4 @@ recensées puis vérifiées avant release.
 
 ## Module HomeCloud (préparation)
 
-[Objectif, environnement et périmètre](docs/homecloud/README.md). Aucun serveur activé et aucun second desktop.
+[Objectif, environnement et périmètre](docs/homecloud/README.md). Le service expérimental loopback et ses fixtures ne sont pas un serveur desktop actif ; aucun second desktop, connexion LAN ou accès distant activé.
