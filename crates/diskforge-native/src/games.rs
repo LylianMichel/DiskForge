@@ -660,3 +660,6 @@ pub fn inspect_selected_library(
 
 #[cfg(test)]
 mod tests;
+
+// DFU-028: optional inventory projection; no IPC is registered for this module.
+pub mod ultimate_inventory;
