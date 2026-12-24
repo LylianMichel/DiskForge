@@ -1,3 +1,4 @@
+import {storageTone} from "./storageVisuals";
 import type { NativeFileForge } from "./useFileForge";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { ArrowDownUp, ChevronLeft, ChevronRight, Crosshair, FolderTree } from "lucide-react";
@@ -66,8 +67,8 @@ export function NativeTreemap({report,fileForge}: {report:ScanSnapshot|null;file
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg">
       <div className={surface+" lg:col-span-8 p-gutter-md flex flex-col gap-gutter-sm"}>
         <div className="relative min-h-80 h-96 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low overflow-hidden" aria-label="Treemap des tailles connues">
-          {rectangles.map(({block,index,x,y,w,h})=><button key={index} type="button" data-native-block={index} aria-pressed={selected===index} aria-label={block.label+" : "+bytes(block.logical_bytes)} className={"absolute border rounded-sm overflow-hidden p-gutter-sm text-left flex flex-col justify-between hover:border-accent focus-visible:ring-2 focus-visible:ring-accent "+(selected===index||index===0?"bg-light-primary-container dark:bg-dark-primary-container border-accent":"bg-light-surface-container-high dark:bg-dark-surface-container-high border-light-outline-variant dark:border-dark-outline-variant")} style={{left:x+"%",top:y+"%",width:w+"%",height:h+"%"}} onClick={()=>setSelected(index)}>
-            <span className="font-title text-title-md truncate w-full">{block.label}</span><span className="font-mono text-mono-sm text-accent whitespace-nowrap">{bytes(block.logical_bytes)}</span>
+          {rectangles.map(({block,index,x,y,w,h})=><button key={index} type="button" data-native-block={index} aria-pressed={selected===index} aria-label={block.label+" : "+bytes(block.logical_bytes)} className={"absolute border rounded-sm overflow-hidden p-gutter-sm text-left flex flex-col justify-between hover:border-accent focus-visible:ring-2 focus-visible:ring-accent "+storageTone(index)+" "+(selected===index?"border-accent ring-2 ring-accent":"border-light-outline-variant dark:border-dark-outline-variant")} style={{left:x+"%",top:y+"%",width:w+"%",height:h+"%"}} onClick={()=>setSelected(index)}>
+            <span className="font-title text-title-md truncate w-full">{block.label}</span><span className="font-mono text-mono-sm whitespace-nowrap">{bytes(block.logical_bytes)}</span>
           </button>)}
           {rectangles.length===0&&<p className={muted+" p-gutter-lg"}>Cartographie indisponible : aucune surface positive représentable.</p>}
         </div>
