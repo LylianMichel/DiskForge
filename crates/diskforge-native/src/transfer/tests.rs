@@ -574,3 +574,43 @@ fn disconnected_destination_at_publication_is_journaled_and_source_is_preserved(
     );
     assert_eq!(f.source_bytes(), expected);
 }
+
+#[test]
+fn ambiguous_unicode_in_any_path_component_refused() {
+    for c in [
+        '\u{061c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}',
+        '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{2028}', '\u{2029}', '\n',
+    ] {
+        assert!(!journal::safe_name(&format!("file{c}.txt")));
+        assert!(!journal::safe_display_path(&PathBuf::from(format!(
+            "folder{c}/file.txt"
+        ))));
+    }
+    assert!(journal::safe_name("été.txt"));
+    assert!(journal::safe_display_path(&PathBuf::from(
+        "dossier été/file.txt"
+    )));
+}
+
+#[cfg(unix)]
+#[test]
+fn existing_partial_and_final_symlinks_refused_without_modifying_target() {
+    let mut f = Fixture::new(b"source");
+    let sentinel = f.root.join("sentinel");
+    fs::write(&sentinel, b"keep").unwrap();
+    let part = ".diskforge-000000000000002a.part";
+    std::os::unix::fs::symlink(&sentinel, f.root.join("dest").join(part)).unwrap();
+    assert!(copy_to_partial(
+        &mut f.source,
+        &f.dest,
+        42,
+        6,
+        SPACE,
+        &CancellationToken::default(),
+        |_| {}
+    )
+    .is_err());
+    std::os::unix::fs::symlink(&sentinel, f.root.join("dest/final.txt")).unwrap();
+    assert!(journal::require_absent(&f.dest, "final.txt").is_err());
+    assert_eq!(fs::read(sentinel).unwrap(), b"keep");
+}

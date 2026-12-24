@@ -13,12 +13,13 @@ import { Fichiers } from "./stitch/Fichiers";
 import { Doublons } from "./stitch/Doublons";
 import { Transfert } from "./stitch/Transfert";
 import { Historique } from "./stitch/Historique";
+import { ReportsDemo } from "./stitch/NativeReports";
 import { GamesDemo } from "./stitch/NativeGames";
 import { Sidebar } from "./stitch/Sidebar";
 import { defaultSelection, ViewContext, type Page, type Theme, type ViewStatus } from "./stitch/viewState";
 
 const pages = { dashboard: Dashboard, disques: Disques, treemap: Treemap, explorateur: Explorateur,
-  "fichiers-volumineux": Fichiers, doublons: Doublons, transfert: Transfert, historique: Historique, jeux: GamesDemo };
+  "fichiers-volumineux": Fichiers, doublons: Doublons, transfert: Transfert, historique: Historique, jeux: GamesDemo, rapports: ReportsDemo };
 function currentPage():Page {
   const id = location.hash.slice(2);
   return Object.prototype.hasOwnProperty.call(pages,id) ? id as Page : "dashboard";

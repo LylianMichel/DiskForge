@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 
-export type Page = "dashboard" | "disques" | "treemap" | "explorateur" | "fichiers-volumineux" | "doublons" | "transfert" | "historique" | "jeux";
+export type Page = "dashboard" | "disques" | "treemap" | "explorateur" | "fichiers-volumineux" | "doublons" | "transfert" | "historique" | "jeux" | "rapports";
 export type ViewStatus = "normal" | "loading" | "error" | "unavailable";
 export type Theme = "dark" | "light";
 export type Selection = { name:string; path:string; size:string; pct:string; files:string };

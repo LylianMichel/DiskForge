@@ -62,6 +62,8 @@ jobs:
           cargo +stable fmt --manifest-path src-tauri/Cargo.toml --all -- --check
       - name: Vérifier les fixtures d’intégration
         run: python3 tests/fixtures/integrations/check_fixtures.py
+      - name: Vérifier les frontières IPC et la confidentialité
+        run: python3 tests/e2e/p07_041_static_checks.py
       - name: Mini-exercice et tests du domaine
         run: |
           cargo +stable test --locked --manifest-path exercises/size-demo/Cargo.toml

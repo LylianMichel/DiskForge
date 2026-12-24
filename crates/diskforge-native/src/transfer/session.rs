@@ -30,6 +30,9 @@ impl PreparedTransfer {
 pub fn prepare_transfer(source: PathBuf, dest: PathBuf) -> Result<PreparedTransfer, String> {
     #[cfg(windows)]
     {
+        if !journal::safe_display_path(&source) || !journal::safe_display_path(&dest) {
+            return Err("Chemin de confirmation ambigu ou non représentable.".into());
+        }
         let file = windows::open_source(&source)?;
         let dir = windows::open_destination(&dest)?;
         let name = source
@@ -37,9 +40,6 @@ pub fn prepare_transfer(source: PathBuf, dest: PathBuf) -> Result<PreparedTransf
             .and_then(|n| n.to_str())
             .ok_or("Nom source invalide")?
             .to_owned();
-        if source.to_str().is_none() || dest.to_str().is_none() {
-            return Err("Chemin non représentable.".into());
-        }
         journal::require_absent(&dir, &name).map_err(|e| format!("Destination refusée : {e}"))?;
         let size = file.metadata().map_err(|e| e.to_string())?.len();
         let available = windows::available(&dir, &dest)?;

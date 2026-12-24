@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Copy, FileWarning, FolderTree, Gamepad2, HardDrive, History, LayoutDashboard, LayoutGrid, PanelLeftClose } from "lucide-react";
+import { ArrowLeftRight, Copy, FileWarning, FolderTree, FileSpreadsheet, Gamepad2, HardDrive, History, LayoutDashboard, LayoutGrid, PanelLeftClose } from "lucide-react";
 import type { Page } from "./viewState";
 export function Sidebar({page,expanded,toggleSidebar,native=false}: {page: Page;expanded:boolean;toggleSidebar:()=>void;native?:boolean}) {
 return (
@@ -60,10 +60,14 @@ return (
 <Gamepad2 className="w-4 h-4 shrink-0" aria-hidden="true" />
 <span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>Bibliothèques de jeux</span>
 </a>
+<a href="#/rapports" aria-label="Rapports et restauration" title="Rapports et restauration" aria-current={page === "rapports" ? "page" : undefined} className={"flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded transition-colors duration-state-change" + (page === "rapports" ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
+<FileSpreadsheet className="w-4 h-4 shrink-0" aria-hidden="true" />
+<span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>Rapports et restauration</span>
+</a>
 </nav>
 </div>
 <div className="p-gutter-md border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-xs">
-<div className="flex items-center gap-gutter-sm"><span className="w-2 h-2 rounded-full bg-light-success dark:bg-dark-success shrink-0" aria-hidden="true"/><span data-sidebar-label="" hidden={!expanded} className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{native?"Mode natif • lecture seule":"Mode démonstration • local"}</span></div>
+<div className="flex items-center gap-gutter-sm"><span className="w-2 h-2 rounded-full bg-light-success dark:bg-dark-success shrink-0" aria-hidden="true"/><span data-sidebar-label="" hidden={!expanded} className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{native?"Mode natif • actions confirmées":"Mode démonstration • local"}</span></div>
 <span className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" data-sidebar-label="" hidden={!expanded}>{native?"DiskForge • Tauri":"DiskForge • aperçu Stitch"}</span>
 </div>
 </aside>

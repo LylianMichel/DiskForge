@@ -18,7 +18,8 @@ use windows_sys::{
         },
         Storage::FileSystem::{
             GetDiskFreeSpaceExW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
-            GetVolumeInformationByHandleW, BY_HANDLE_FILE_INFORMATION, FILE_SHARE_READ,
+            GetVolumeInformationByHandleW, BY_HANDLE_FILE_INFORMATION, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
         },
         System::{
             Threading::{WaitForSingleObject, INFINITE},
@@ -87,6 +88,9 @@ fn final_path(handle: HANDLE) -> io::Result<PathBuf> {
     Ok(std::ffi::OsString::from_wide(&buf[..n]).into())
 }
 fn checked_directory(path: &Path) -> Result<Dir, String> {
+    if !journal::safe_display_path(path) {
+        return Err("Chemin de confirmation ambigu ou non représentable.".into());
+    }
     crate::volume::validate_local_folder(path)?;
     let dir = diskforge_scanner::open_selected_root(path)
         .map_err(|e| format!("Dossier refusé : {e:?}"))?;
@@ -161,6 +165,34 @@ pub(super) fn revalidate_source(source: &File, chosen: &Path, expected: u64) -> 
         || fresh.metadata().map_err(|e| e.to_string())?.len() != expected
     {
         return Err("Source modifiée depuis la sélection.".into());
+    }
+    Ok(())
+}
+
+/// Re-open the expected part without following a link, compare its identity
+/// to the held part handle. The second handle only requests READ access; its
+/// generous sharing flags permit coexistence with the already exclusive
+/// writer/delete handle, not concurrent modifications of that original handle.
+pub(super) fn revalidate_partial(dir: &Dir, partial: &PartialCopy) -> io::Result<()> {
+    use cap_fs_ext::OsMetadataExt;
+    let metadata = dir.symlink_metadata(&partial.name)?;
+    if !metadata.is_file() || metadata.is_symlink() || metadata.file_attributes() & 0x400 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Partiel non ordinaire",
+        ));
+    }
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .follow(FollowSymlinks::No)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    let observed = dir.open_with(&partial.name, &options)?;
+    if file_id(observed.as_raw_handle())? != file_id(partial.file.as_raw_handle())? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Identité du partiel modifiée",
+        ));
     }
     Ok(())
 }

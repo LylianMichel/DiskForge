@@ -35,6 +35,9 @@ pub fn run() {
             commands::directory_compare::choose_and_compare_directories,
             commands::directory_compare::cancel_directory_comparison,
             commands::choose_game_library,
+            commands::reports::list_reports,
+            commands::reports::export_report,
+            commands::reports::restore_report,
         ])
         .run(tauri::generate_context!())
         .expect("Impossible de lancer DiskForge");
