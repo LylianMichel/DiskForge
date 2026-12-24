@@ -167,3 +167,199 @@ pub fn normalize_read(
         counters,
     }
 }
+
+/// Seconde étape : liaison attestée au volume sur une seule session.
+/// Le token ne contient pas la lettre du lecteur et n'autorise aucun accès.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VolumeRef {
+    pub session: u64,
+    pub token: u64,
+}
+
+impl VolumeRef {
+    fn valid(self) -> bool {
+        self.session != 0 && self.token != 0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VolumeAssociation {
+    pub volume: VolumeRef,
+    pub disk: DiskRef,
+}
+
+/// Durée maximale d'affichage d'une observation comme courante (secondes UTC).
+pub const MAX_READING_AGE: i64 = 15 * 60;
+pub const MAX_HISTORY: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VolumeHealthError {
+    MissingOrAmbiguousAssociation,
+    MissingOrAmbiguousReading,
+    ChangedIdentity,
+    InvalidTime,
+    OutOfOrder,
+}
+
+/// Associe seulement sur une relation fournie par le futur adaptateur local.
+/// Aucun rapprochement sur une lettre, une taille, un nom ou un numéro physique.
+pub fn link_volume(
+    volume: VolumeRef,
+    associations: &[VolumeAssociation],
+    readings: &[HealthReading],
+) -> Result<HealthReading, VolumeHealthError> {
+    let mut matches = associations.iter().filter(|link| link.volume == volume);
+    let Some(link) = matches.next() else {
+        return Err(VolumeHealthError::MissingOrAmbiguousAssociation);
+    };
+    if matches.next().is_some()
+        || !volume.valid()
+        || !link.disk.valid()
+        || link.disk.session != volume.session
+    {
+        return Err(VolumeHealthError::MissingOrAmbiguousAssociation);
+    }
+    let mut matches = readings.iter().filter(|r| r.disk == link.disk);
+    let Some(reading) = matches.next() else {
+        return Err(VolumeHealthError::MissingOrAmbiguousReading);
+    };
+    if matches.next().is_some() {
+        return Err(VolumeHealthError::MissingOrAmbiguousReading);
+    }
+    Ok(*reading)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InformationalAlert {
+    WarningReported,
+    UnhealthyReported,
+    MaxOperatingTemperatureReached,
+    EstimatedWearLimitReached,
+}
+
+pub fn reading_is_current(reading: &HealthReading, now: i64) -> bool {
+    reading
+        .observed_at
+        .filter(|at| *at > 0)
+        .and_then(|at| now.checked_sub(at))
+        .is_some_and(|age| (0..=MAX_READING_AGE).contains(&age))
+}
+
+/// Information uniquement : aucune action, notification externe ou réparation.
+pub fn informational_alerts(reading: &HealthReading, now: i64) -> Vec<InformationalAlert> {
+    if !reading_is_current(reading, now) {
+        return vec![];
+    }
+    let mut alerts = Vec::new();
+    match reading.state {
+        HealthState::Warning => alerts.push(InformationalAlert::WarningReported),
+        HealthState::Unhealthy => alerts.push(InformationalAlert::UnhealthyReported),
+        _ => {}
+    }
+    if reading
+        .counters
+        .temperature_celsius
+        .zip(reading.counters.max_operating_temperature_celsius)
+        .is_some_and(|(temp, max)| temp >= max)
+    {
+        alerts.push(InformationalAlert::MaxOperatingTemperatureReached);
+    }
+    if reading.counters.wear_percent == Some(100) {
+        alerts.push(InformationalAlert::EstimatedWearLimitReached);
+    }
+    alerts
+}
+
+/// Historique borné en mémoire d'un seul volume et du disque associé.
+/// Une disparition ou un changement d'identité impose l'abandon de l'historique.
+#[derive(Debug)]
+pub struct VolumeHistory {
+    volume: VolumeRef,
+    disk: DiskRef,
+    source: ReadingSource,
+    invalidated: bool,
+    samples: std::collections::VecDeque<HealthReading>,
+}
+
+impl VolumeHistory {
+    pub fn from_observation(
+        volume: VolumeRef,
+        associations: &[VolumeAssociation],
+        readings: &[HealthReading],
+        now: i64,
+    ) -> Result<Self, VolumeHealthError> {
+        let reading = link_volume(volume, associations, readings)?;
+        if !reading_is_current(&reading, now) {
+            return Err(VolumeHealthError::InvalidTime);
+        }
+        Ok(Self {
+            volume,
+            disk: reading.disk,
+            source: reading.source,
+            invalidated: false,
+            samples: std::collections::VecDeque::from([reading]),
+        })
+    }
+
+    /// En cas de perte d'association/identité, invalider aussi les anciennes
+    /// observations ; ne jamais laisser une carte saine ancienne rester active.
+    pub fn observe(
+        &mut self,
+        volume: VolumeRef,
+        associations: &[VolumeAssociation],
+        readings: &[HealthReading],
+        now: i64,
+    ) -> Result<(), VolumeHealthError> {
+        if self.invalidated {
+            return Err(VolumeHealthError::ChangedIdentity);
+        }
+        let result = link_volume(volume, associations, readings);
+        let reading = match result {
+            Ok(reading)
+                if volume == self.volume
+                    && reading.disk == self.disk
+                    && reading.source == self.source =>
+            {
+                reading
+            }
+            Ok(_) => {
+                self.samples.clear();
+                self.invalidated = true;
+                return Err(VolumeHealthError::ChangedIdentity);
+            }
+            Err(error) => {
+                self.samples.clear();
+                self.invalidated = true;
+                return Err(error);
+            }
+        };
+        if !reading_is_current(&reading, now) {
+            self.samples.clear();
+            self.invalidated = true;
+            return Err(VolumeHealthError::InvalidTime);
+        }
+        if self
+            .samples
+            .back()
+            .is_some_and(|previous| reading.observed_at <= previous.observed_at)
+        {
+            // Les retours tardifs ne peuvent pas rendre le dernier état plus ancien.
+            return Err(VolumeHealthError::OutOfOrder);
+        }
+        if self.samples.len() == MAX_HISTORY {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(reading);
+        Ok(())
+    }
+
+    pub fn samples(&self) -> impl Iterator<Item = &HealthReading> {
+        self.samples.iter()
+    }
+
+    pub fn current(&self, now: i64) -> Option<&HealthReading> {
+        self.samples
+            .back()
+            .filter(|reading| reading_is_current(reading, now))
+    }
+}
