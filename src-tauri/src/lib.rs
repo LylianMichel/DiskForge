@@ -8,6 +8,7 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(diskforge_native::fileforge_search::NativeFileForgeSearchState::default())
+        .manage(diskforge_native::fileforge_session::LayoutStore::default())
         .manage(diskforge_native::NativeScanState::default())
         .manage(diskforge_native::volume_browse::NativeVolumeBrowseState::default())
         .manage(diskforge_native::fileforge_live::NativeFileForgeState::default())
@@ -95,6 +96,9 @@ pub fn run() {
             commands::fileforge::fileforge_inspect,
             commands::fileforge::fileforge_breadcrumb,
             commands::fileforge::fileforge_close,
+            commands::fileforge_session::fileforge_layout_load,
+            commands::fileforge_session::fileforge_layout_save,
+            commands::fileforge_session::fileforge_layout_clear,
             commands::volume_browse::fileforge_volume_options,
             commands::volume_browse::fileforge_select_volume,
             commands::volume_browse::fileforge_volume_list,

@@ -1,7 +1,7 @@
 import { FileForgeEditControls, type EditControls } from "./FileForgeEditControls";
-import {useEffect,useMemo,useState,type PointerEvent,type MouseEvent} from "react";
+import {useEffect,useMemo,useRef,useState,type PointerEvent,type MouseEvent} from "react";
 import {ChevronLeft, ChevronRight, Folder, File, Link2} from "lucide-react";
-import {fixtureCatalog,FIXTURE_ROOT,isFileItem,type EntryRef,type FileCatalog,type FileDetailsCatalog,type FileItem,type ListPage} from "./fileForgeCatalog";
+import {fixtureCatalog,FIXTURE_ROOT,isEntryRef,isFileItem,type EntryRef,type FileCatalog,type FileDetailsCatalog,type FileItem,type ListPage} from "./fileForgeCatalog";
 import {displayedEntries,entryName,pageRecommendations,type LibraryFilter,type PageSort} from "./fileForgeIntelligence";
 import {FileForgeMetadata} from "./FileForgeMetadata";
 import {FileForgePresentation,type FileForgeViewMode} from "./fileforge/FileForgePresentation";
@@ -11,13 +11,42 @@ const button="px-gutter-sm py-gutter-xs rounded-md border border-light-outline-v
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 const pageSize=50;
 type CopyIntentControls={start(event:PointerEvent<HTMLButtonElement>):void;choose(event:MouseEvent<HTMLButtonElement>):void};
+const MAX_VISITS=64;
+const sameRef=(left:EntryRef|null,right:EntryRef|null)=>left===null?right===null:right!==null&&left.root_id===right.root_id&&left.id===right.id;
+type Visit={entries:(EntryRef|null)[];cursor:number};
+type Navigation={kind:"visit";ref:EntryRef|null}|{kind:"history";ref:EntryRef|null;cursor:number};
+const catalogKeys=new WeakMap<FileCatalog,number>();
+let lastCatalogKey=0;
+function catalogKey(catalog:FileCatalog){
+  let key=catalogKeys.get(catalog);
+  if(key===undefined){key=++lastCatalogKey;catalogKeys.set(catalog,key);}
+  return key;
+}
+/** A fresh origin in the same catalogue also starts a fresh navigation scope. */
+export function fileForgeScopeKey(catalog:FileCatalog,rootId:string,mode:"fixture"|"native",initialParent:EntryRef|null=null){
+  const origin=isEntryRef(initialParent,rootId)?initialParent.id:null;
+  return JSON.stringify([catalogKey(catalog),rootId,mode,origin]);
+}
+type PaginationProps={catalog:FileCatalog;rootId:string;mode:"fixture"|"native";detailsCatalog?:FileDetailsCatalog;initialParent?:EntryRef|null;edits?:EditControls;copyIntent?:CopyIntentControls;viewMode?:FileForgeViewMode;onViewModeChange?:(mode:FileForgeViewMode)=>void};
 type Outcome={catalog:FileCatalog;requestKey:string;page:ListPage;error?:never}|{catalog:FileCatalog;requestKey:string;page?:never;error:string};
 
 /** Pure renderer, supplied with an explicit read-only adapter. No default
  * fixture here: native consumers cannot accidentally fall back to demo data. */
-export function FileForgePagination({catalog,rootId,mode,detailsCatalog,initialParent=null,edits,copyIntent}:{catalog:FileCatalog;rootId:string;mode:"fixture"|"native";detailsCatalog?:FileDetailsCatalog;initialParent?:EntryRef|null;edits?:EditControls;copyIntent?:CopyIntentControls}) {
+export function FileForgePagination(props:PaginationProps) {
+  // A replaced catalogue, root or mode revokes old references even when IDs coincide.
+  return <ScopedPagination key={fileForgeScopeKey(props.catalog,props.rootId,props.mode,props.initialParent)} {...props}/>;
+}
+function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null,edits,copyIntent,viewMode,onViewModeChange}:PaginationProps) {
   const activeDetails=detailsCatalog===catalog?detailsCatalog:undefined;
-  const [parent,setParent]=useState<EntryRef|null>(initialParent?.root_id===rootId?initialParent:null);
+  const [initialRef]=useState<EntryRef|null>(()=>isEntryRef(initialParent,rootId)?initialParent:null);
+  const [history,setHistory]=useState<Visit|null>(null);
+  const [navigation,setNavigation]=useState<Navigation|null>(null);
+  // Only a freshly validated listing commits a cursor. While loading or after
+  // a refusal, the old listing is never exposed as an authority.
+  const committed=history===null?initialRef:history.entries[history.cursor];
+  const parent=navigation===null?committed:navigation.ref;
+  const heading=useRef<HTMLHeadingElement>(null);
+  const focusAfterNavigation=useRef(false);
   const [offset,setOffset]=useState(0);
   const [query,setQuery]=useState("");
   const [library,setLibrary]=useState<LibraryFilter>("all");
@@ -25,10 +54,14 @@ export function FileForgePagination({catalog,rootId,mode,detailsCatalog,initialP
   const [favorites,setFavorites]=useState<FileItem[]>([]);
   const scopedFavorites=favorites.filter(item=>item.entry_ref.root_id===rootId);
   const toggleFavorite=(item:FileItem)=>setFavorites(v=>v.some(old=>old.entry_ref.root_id===item.entry_ref.root_id&&old.entry_ref.id===item.entry_ref.id)?v.filter(old=>old.entry_ref.root_id!==item.entry_ref.root_id||old.entry_ref.id!==item.entry_ref.id):[...v,{...item}]);
-  const [presentationMode,setPresentationMode]=useState<FileForgeViewMode>("list");
+  const [localMode,setLocalMode]=useState<FileForgeViewMode>("list");
+  const presentationMode=viewMode??localMode;
+  const setPresentationMode=(mode:FileForgeViewMode)=>{setLocalMode(mode);onViewModeChange?.(mode);};
   const [selected,setSelected]=useState<EntryRef|null>(null);
   const [detailRevision,setDetailRevision]=useState(0);
   const [retry,setRetry]=useState(0);
+  const intentRevision=useRef(0);
+  const renew=()=>setRetry(++intentRevision.current);
   const [outcome,setOutcome]=useState<Outcome|null>(null);
   const requestKey=JSON.stringify([rootId,parent?.root_id,parent?.id,offset,retry]);
   const result=outcome?.catalog===catalog&&outcome.requestKey===requestKey?outcome:null;
@@ -37,28 +70,66 @@ export function FileForgePagination({catalog,rootId,mode,detailsCatalog,initialP
     const request={root_id:rootId,parent:parent?.root_id===rootId?parent:null,offset,limit:pageSize};
     void Promise.resolve().then(()=>catalog.list(request)).then(page=>{
       if(!Number.isSafeInteger(page.total)||page.total<0||page.offset!==offset||page.items.length>pageSize||page.items.length>Math.max(0,page.total-offset)||page.items.some(item=>!isFileItem(item,rootId)) || new Set(page.items.map(item=>item.entry_ref.id)).size!==page.items.length) throw new Error("Page incohérente.");
-      if(active)setOutcome({catalog,requestKey,page});
+      if(active&&intentRevision.current===retry){
+        setOutcome({catalog,requestKey,page});
+        setHistory(previous=>{
+          if(navigation?.kind==="history"&&previous&&sameRef(previous.entries[navigation.cursor],parent))return {...previous,cursor:navigation.cursor};
+          if(!previous)return {entries:[parent],cursor:0};
+          if(sameRef(previous.entries[previous.cursor],parent))return previous;
+          const entries=[...previous.entries.slice(0,previous.cursor+1),parent].slice(-MAX_VISITS);
+          return {entries,cursor:entries.length-1};
+        });
+        setNavigation(null);
+      }
     }).catch(()=>{
-      if(active)setOutcome({catalog,requestKey,error:"Dossier inaccessible ou données indisponibles."});
+      if(active&&intentRevision.current===retry)setOutcome({catalog,requestKey,error:"Dossier inaccessible ou données indisponibles."});
     });
     return()=>{active=false;};
-  },[catalog,rootId,parent,offset,retry,requestKey]);
-  const enter=(ref:EntryRef|null)=>{setQuery("");setLibrary("all");setParent(ref);setSelected(null);setDetailRevision(v=>v+1);setOffset(0);setRetry(v=>v+1);};
+  },[catalog,requestKey]);
+  useEffect(()=>{
+    if(!result||!focusAfterNavigation.current)return;
+    focusAfterNavigation.current=false;
+    const target=heading.current;
+    const container=target?.closest('[aria-label="FileForge navigation"]');
+    const focused=document.activeElement;
+    if(target&&!target.closest("[hidden]")&&(focused===document.body||container?.contains(focused)))target.focus();
+  },[result]);
+  const startNavigation=(next:Navigation)=>{
+    if(next.ref!==null&&!isEntryRef(next.ref,rootId))return;
+    focusAfterNavigation.current=true;
+    setNavigation(next);setQuery("");setLibrary("all");setSelected(null);setDetailRevision(v=>v+1);setOffset(0);renew();
+  };
+  const enter=(ref:EntryRef|null)=>startNavigation({kind:"visit",ref});
+  const moveHistory=(step:number)=>{
+    if(!history)return;
+    const cursor=history.cursor+step;
+    if(cursor>=0&&cursor<history.entries.length)startNavigation({kind:"history",ref:history.entries[cursor],cursor});
+  };
+  const returnToLastVisit=()=>{
+    if(history)startNavigation({kind:"history",ref:history.entries[history.cursor],cursor:history.cursor});
+  };
   const page=result?.page;
   const visible=page?displayedEntries(page.items,query,library,sort):[];
   const recommendations=mode==="native"&&page?pageRecommendations(page.items):[];
-  // Only an explicitly fictional composition can enable the new grid.
-  // Never reuse this fixture visual on a native route or start another list request.
-  const grid=mode==="fixture"&&presentationMode==="grid";
+  // Both projections use exactly the same validated page and capabilities.
+  const grid=presentationMode==="grid";
   const inspect=(ref:EntryRef)=>{setSelected(ref);setDetailRevision(v=>v+1);};
+  const secondaryActions=(item:FileItem)=><>
+    {item.kind==="directory"&&<button type="button" className={button} aria-label={"Favori "+entryName(item)} aria-pressed={scopedFavorites.some(f=>f.entry_ref.id===item.entry_ref.id)} onClick={()=>toggleFavorite(item)}>★</button>}
+    {mode==="native"&&copyIntent&&item.kind==="file"&&<button type="button" className={button+" cursor-grab active:cursor-grabbing touch-none select-none"} data-copy-intent-source="" draggable={false} onPointerDown={copyIntent.start} onClick={copyIntent.choose} aria-label={"Marquer une intention de copie : "+entryName(item)}>Intention de copie</button>}
+  </>;
   return <section className={surface+" flex flex-col gap-gutter-md p-gutter-md"} aria-label="FileForge navigation">
     <header className="flex items-start justify-between gap-gutter-md flex-wrap">
-      <div><h2 className="font-headline text-headline-md">Navigation FileForge</h2><p className={muted+" text-body-sm"}>{mode==="fixture"?"Données fictives • aucune lecture du disque":"Navigation locale • lecture seule"}</p></div>
+      <div><h2 ref={heading} tabIndex={-1} className="font-headline text-headline-md focus-visible:ring-2 focus-visible:ring-accent">Navigation FileForge</h2><p className={muted+" text-body-sm"}>{mode==="fixture"?"Données fictives • aucune lecture du disque":"Navigation locale • lecture seule"}</p></div>
       <div className="flex flex-wrap gap-gutter-xs">
-      {mode==="fixture"&&<div role="group" aria-label="Mode d’affichage FileForge" className="flex gap-gutter-xs">
+      {<div role="group" aria-label="Mode d’affichage FileForge" className="flex gap-gutter-xs">
         <button type="button" className={button+(presentationMode==="list"?" bg-light-primary-container dark:bg-dark-primary-container":"")} aria-pressed={presentationMode==="list"} onClick={()=>setPresentationMode("list")}>Liste</button>
         <button type="button" className={button+(presentationMode==="grid"?" bg-light-primary-container dark:bg-dark-primary-container":"")} aria-pressed={presentationMode==="grid"} onClick={()=>setPresentationMode("grid")}>Grille</button>
       </div>}
+      <div role="group" aria-label="Historique des dossiers" className="flex flex-wrap gap-gutter-xs">
+        <button type="button" className={button} disabled={!history||history.cursor===0} onClick={()=>moveHistory(-1)}><ChevronLeft aria-hidden="true" className="w-4 h-4 inline"/>Dossier précédent</button>
+        <button type="button" className={button} disabled={!history||history.cursor===history.entries.length-1} onClick={()=>moveHistory(1)}>Dossier suivant<ChevronRight aria-hidden="true" className="w-4 h-4 inline"/></button>
+      </div>
       <button type="button" className={button} disabled={!parent} onClick={()=>enter(null)}>Revenir à la racine</button>
       </div>
     </header>
@@ -73,9 +144,9 @@ export function FileForgePagination({catalog,rootId,mode,detailsCatalog,initialP
       {scopedFavorites.length>0&&<div role="group" aria-label="Favoris de la session" className="flex flex-wrap gap-gutter-xs">{scopedFavorites.map(item=><span key={item.entry_ref.id} className="inline-flex gap-gutter-xs"><button className={button} type="button" onClick={()=>enter(item.entry_ref)}>{entryName(item)}</button><button className={button} type="button" aria-label={"Retirer le favori "+entryName(item)} onClick={()=>toggleFavorite(item)}>×</button></span>)}</div>}
     </div>
     {mode==="native"&&edits&&page&&<FileForgeEditControls controls={edits} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={visible.find(item=>item.entry_ref.id===selected?.id&&item.entry_ref.root_id===selected?.root_id)??null}/>}
-    <FileForgeMetadata catalog={activeDetails} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={selected?.root_id===rootId?selected:null} onNavigate={enter} revision={detailRevision}/>
+    {page&&<FileForgeMetadata catalog={activeDetails} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={selected?.root_id===rootId?selected:null} onNavigate={enter} revision={detailRevision}/>}
     {!result&&<p role="status" aria-busy="true">Chargement…</p>}
-    {result?.error&&<div role="alert" className="p-gutter-md rounded border border-light-error dark:border-dark-error"><p>{result.error}</p><button className={button} type="button" onClick={()=>setRetry(v=>v+1)}>Réessayer</button></div>}
+    {result?.error&&<div role="alert" className="p-gutter-md rounded border border-light-error dark:border-dark-error"><p>{result.error}</p><button className={button} type="button" onClick={renew}>Réessayer</button>{history&&<button className={button} type="button" onClick={returnToLastVisit}>Revenir au dernier dossier validé</button>}</div>}
     {mode==="native"&&recommendations.length>0&&<section aria-label="Recommandations de vérification" className={surface+" p-gutter-md"}>
       <h3 className="font-headline text-title-md">À examiner • fichiers volumineux observés</h3>
       <p className={muted+" text-body-sm"}>Risque : usage et impact inconnus. Taille logique observée, espace récupérable non estimable. Aucune action automatique ni suppression.</p>
@@ -83,20 +154,20 @@ export function FileForgePagination({catalog,rootId,mode,detailsCatalog,initialP
     </section>}
     {page&&<>
       {!grid&&visible.length===0&&<p role="status">Aucune entrée disponible sur cette page.</p>}
-      {grid?<FileForgePresentation state={{kind:"ready",items:visible}} mode="grid" onModeChange={setPresentationMode} showModePicker={false} selectedRef={selected} onSelect={inspect} onEnter={enter} onInspect={activeDetails?inspect:undefined}/>:<div className="overflow-auto"><table className="w-full text-left text-body-sm">
+      {grid?<FileForgePresentation state={{kind:"ready",items:visible}} mode="grid" onModeChange={setPresentationMode} showModePicker={false} selectedRef={selected} onSelect={inspect} onEnter={enter} onInspect={activeDetails?inspect:undefined} provenance={mode} renderActions={secondaryActions}/>:<div className="overflow-auto"><table className="w-full text-left text-body-sm">
         <thead className={muted+" text-label-sm"}><tr><th scope="col" className="p-gutter-sm">Nom affiché</th><th scope="col" className="p-gutter-sm">Type</th><th scope="col" className="p-gutter-sm">Taille logique</th><th scope="col" className="p-gutter-sm">Métadonnées</th></tr></thead>
-        <tbody>{visible.map(item=><tr data-fileforge-row="" key={item.entry_ref.id} className="border-t border-light-outline-variant dark:border-dark-outline-variant">
+        <tbody>{visible.map(item=><tr data-fileforge-row="" key={item.entry_ref.id} className={"border-t border-light-outline-variant dark:border-dark-outline-variant"+(selected?.root_id===item.entry_ref.root_id&&selected?.id===item.entry_ref.id?" bg-light-primary-container dark:bg-dark-primary-container":"")}>
           <td className="p-gutter-sm break-all">{item.kind==="directory"?<button type="button" className="text-accent flex items-center gap-gutter-sm text-left focus-visible:ring-2 focus-visible:ring-accent" onClick={()=>enter(item.entry_ref)}><Folder aria-hidden="true" className="w-4 h-4 shrink-0"/>{item.display_path}</button>:<span className="flex items-center gap-gutter-sm">{item.kind==="symlink"?<Link2 aria-hidden="true" className="w-4 h-4"/>:<File aria-hidden="true" className="w-4 h-4"/>}{item.display_path}</span>}</td>
           <td className="p-gutter-sm">{item.kind==="directory"?"Dossier":item.kind==="file"?"Fichier":item.kind==="symlink"?"Lien non suivi":"Autre"}</td>
           <td className="p-gutter-sm font-mono">{item.size_bytes===null?"Indisponible":item.size_bytes.toLocaleString("fr-FR")+" octets"}</td>
-          <td className="p-gutter-sm"><button type="button" data-fileforge-details={item.entry_ref.id} className={button} disabled={!activeDetails} aria-label={"Métadonnées de l’entrée "+item.entry_ref.id} onClick={()=>inspect(item.entry_ref)}>Détails</button>{item.kind==="directory"&&<button type="button" className={button} aria-label={"Favori "+entryName(item)} aria-pressed={scopedFavorites.some(f=>f.entry_ref.id===item.entry_ref.id)} onClick={()=>toggleFavorite(item)}>★</button>}{mode==="native"&&copyIntent&&item.kind==="file"&&<button type="button" className={button+" cursor-grab active:cursor-grabbing touch-none select-none"} data-copy-intent-source="" draggable={false} onPointerDown={copyIntent.start} onClick={copyIntent.choose} aria-label={"Marquer une intention de copie : "+entryName(item)}>Intention de copie</button>}</td>
+          <td className="p-gutter-sm"><button type="button" data-fileforge-details={item.entry_ref.id} aria-pressed={selected?.root_id===item.entry_ref.root_id&&selected?.id===item.entry_ref.id} className={button} disabled={!activeDetails} aria-label={"Métadonnées de l’entrée "+item.entry_ref.id} onClick={()=>inspect(item.entry_ref)}>Détails</button>{secondaryActions(item)}</td>
         </tr>)}</tbody>
       </table></div>}
       <footer className="flex justify-between items-center flex-wrap gap-gutter-sm">
         <span role="status" className={muted+" text-body-sm"}>{page.items.length?offset+1:0}–{offset+page.items.length} / {page.total} entrées</span>
         <div className="flex items-center gap-gutter-sm">
-          <button type="button" className={button+" inline-flex items-center gap-gutter-xs"} disabled={offset===0} onClick={()=>{setSelected(null);setDetailRevision(v=>v+1);setOffset(v=>Math.max(0,v-pageSize));}}><ChevronLeft className="w-4 h-4" aria-hidden="true"/>Précédent</button>
-          <button type="button" className={button+" inline-flex items-center gap-gutter-xs"} disabled={offset+pageSize>=page.total} onClick={()=>{setSelected(null);setDetailRevision(v=>v+1);setOffset(v=>v+pageSize);}}>Suivant<ChevronRight className="w-4 h-4" aria-hidden="true"/></button>
+          <button type="button" className={button+" inline-flex items-center gap-gutter-xs"} disabled={offset===0} onClick={()=>{setSelected(null);setDetailRevision(v=>v+1);setOffset(v=>Math.max(0,v-pageSize));renew();}}><ChevronLeft className="w-4 h-4" aria-hidden="true"/>Précédent</button>
+          <button type="button" className={button+" inline-flex items-center gap-gutter-xs"} disabled={offset+pageSize>=page.total} onClick={()=>{setSelected(null);setDetailRevision(v=>v+1);setOffset(v=>v+pageSize);renew();}}>Suivant<ChevronRight className="w-4 h-4" aria-hidden="true"/></button>
         </div>
       </footer>
     </>}

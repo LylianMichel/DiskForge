@@ -169,6 +169,7 @@ async fn tls_connect(
 struct Reply {
     status: u16,
     body: Vec<u8>,
+    headers: String,
 }
 async fn request(
     connector: &TlsConnector,
@@ -218,7 +219,11 @@ async fn request(
     if let Some(len) = content_length {
         assert_eq!(len, body.len());
     }
-    Reply { status, body }
+    Reply {
+        status,
+        body,
+        headers: headers.to_owned(),
+    }
 }
 async fn login(
     connector: &TlsConnector,
@@ -1425,4 +1430,145 @@ async fn typed_client_real_tls_explicit_upload_roundtrip_scope_and_uncertainty()
         .unwrap();
     assert_eq!(restored, original);
     assert_eq!(hex(&Sha256::digest(&restored)), independent);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn actual_https_admission_counts_before_body_and_ignores_spoofed_peer() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
+    let fixture = Fixture::new();
+    let root = fixture.dir("store");
+    let certificates = certs(&fixture);
+    let mut store = DurableService::initialize(&root).unwrap();
+    store
+        .provision_account(
+            &AccountId::new("fixture-a").unwrap(),
+            PASSWORD_A.as_bytes(),
+            &DisplayName::new("fixture-a").unwrap(),
+            256,
+        )
+        .unwrap();
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let addr = server.address();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let trusted = connector(Some(&certificates.join("ca.pem")));
+    for n in 1..=3 {
+        let spoof = format!("192.0.2.{n}");
+        let forwarded = format!("for={spoof}");
+        let reply = request(
+            &trusted,
+            addr,
+            "POST",
+            "/v1/login",
+            &[
+                ("Content-Type", "application/json"),
+                ("Forwarded", &forwarded),
+                ("X-Forwarded-For", &spoof),
+            ],
+            b"not-json",
+        )
+        .await;
+        assert_eq!(reply.status, 400);
+    }
+    let large = request(
+        &trusted,
+        addr,
+        "POST",
+        "/v1/login",
+        &[("Content-Type", "application/json")],
+        &vec![b'a'; 513],
+    )
+    .await;
+    assert_eq!(large.status, 413);
+    let bad = serde_json::to_vec(&serde_json::json!({"account":"fixture-a","password":PASSWORD_B}))
+        .unwrap();
+    assert_eq!(
+        request(
+            &trusted,
+            addr,
+            "POST",
+            "/v1/login",
+            &[("Content-Type", "application/json")],
+            &bad
+        )
+        .await
+        .status,
+        401
+    );
+    let token = login(&trusted, addr, "fixture-a", PASSWORD_A).await;
+    let assert_limited = |reply: Reply| {
+        assert_eq!(reply.status, 429);
+        let headers = reply.headers.to_ascii_lowercase();
+        assert!(headers.lines().any(|line| line == "retry-after: 60"));
+        assert!(headers
+            .lines()
+            .any(|line| line == "cache-control: no-store"));
+        assert!(reply.body.is_empty());
+    };
+    assert_limited(
+        request(
+            &trusted,
+            addr,
+            "POST",
+            "/v1/login",
+            &[
+                ("Content-Type", "application/json"),
+                ("Forwarded", "for=192.0.2.222"),
+                ("X-Forwarded-For", "192.0.2.221"),
+            ],
+            &bad,
+        )
+        .await,
+    );
+    // Authentication and content windows are independent; even an unknown
+    // route and unauthenticated health call consume the content budget.
+    assert_eq!(
+        request(
+            &trusted,
+            addr,
+            "GET",
+            "/v1/roots",
+            &[("Authorization", token.as_str())],
+            b""
+        )
+        .await
+        .status,
+        200
+    );
+    assert_eq!(
+        request(&trusted, addr, "GET", "/unknown", &[], b"")
+            .await
+            .status,
+        404
+    );
+    for _ in 2..120 {
+        assert_eq!(
+            request(&trusted, addr, "GET", "/v1/health", &[], b"")
+                .await
+                .status,
+            200
+        );
+    }
+    assert_limited(
+        request(
+            &trusted,
+            addr,
+            "GET",
+            "/v1/roots",
+            &[
+                ("Authorization", token.as_str()),
+                ("X-Forwarded-For", "192.0.2.123"),
+            ],
+            b"",
+        )
+        .await,
+    );
+    assert!(tx.send(()).is_ok());
+    task.await.unwrap().unwrap();
 }

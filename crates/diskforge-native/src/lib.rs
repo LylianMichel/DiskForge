@@ -835,4 +835,5 @@ pub mod fileforge;
 pub mod fileforge_edits;
 pub mod fileforge_live;
 pub mod fileforge_search;
+pub mod fileforge_session;
 pub mod fileforge_session_fixture;
