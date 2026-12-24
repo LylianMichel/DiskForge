@@ -1,6 +1,6 @@
 import {useEffect} from "react";
 import {HardDrive,RefreshCw,FolderOpen} from "lucide-react";
-import {FileForgePagination} from "./FileForgePagination";
+import {FileForgeWorkspace} from "./NativeFileForge";
 import {volumeUnavailableMessages} from "./volumeBrowseApi";
 import type {NativeVolumeBrowse} from "./useVolumeBrowse";
 const surface="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container dark:bg-dark-surface-container";
@@ -29,7 +29,7 @@ export function NativeVolumeBrowser({session,choose,blocked,showCatalog}:{sessio
       <div className="flex items-center justify-between flex-wrap gap-gutter-xs"><p className="font-title"><FolderOpen className="inline w-4 h-4 text-accent"/> {session.selection.root} • navigation locale en lecture seule</p>
       {showCatalog?<button type="button" className={button} disabled={session.busy} onClick={()=>void session.close()}>Fermer navigation du lecteur</button>:<a href="#/explorateur" className={button}>Retour à l’explorateur</a>}</div>
       <p className={muted+" text-body-sm"}>{session.selection.profile_included?"Dossiers personnels conventionnels du compte courant inclus si accessibles.":"Profil courant non confirmé sur ce lecteur ; ses dossiers sont exclus. Utilisez le choix explicite d’un dossier précis si nécessaire."} Aucun droit d’écriture obtenu.</p>
-      {showCatalog&&!session.busy&&<FileForgePagination key={session.selection.root_id} catalog={session.api} detailsCatalog={session.api} rootId={session.selection.root_id} mode="native"/>}
+      {showCatalog&&!session.busy&&<FileForgeWorkspace key={session.selection.root_id} api={session.api} selection={{root_id:session.selection.root_id,initial_parent:null}}/>}
     </div>}
   </section>;
 }
