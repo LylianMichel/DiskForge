@@ -23,3 +23,5 @@ pub mod share_audit;
 mod backup;
 
 pub mod transport_policy;
+
+pub mod rate_limit;
