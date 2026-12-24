@@ -8,3 +8,5 @@ publish = false
 argon2 = { version = "=0.5.3", features = ["zeroize"] }
 rand_core = { version = "=0.6.4", features = ["getrandom"] }
 diskforge-domain = { path = "../diskforge-domain" }
+sha2 = "=0.11.3"
+zeroize = "=1.9.2"
