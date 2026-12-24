@@ -13,6 +13,10 @@ pub(super) struct ScanIndexData {
 }
 
 impl ScanIndexData {
+    pub(super) fn directories(&self) -> &[String] {
+        &self.directories
+    }
+
     pub(super) fn from_report(report: &ScanReport) -> Self {
         if report.status == ScanStatus::Failed {
             return Self::default();
