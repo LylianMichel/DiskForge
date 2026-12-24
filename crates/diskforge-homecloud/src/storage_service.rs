@@ -6,7 +6,7 @@ use crate::{
     local_service::{FolderView, LocalError, LocalService},
     metadata::{FileObservation, FolderObservation, FolderRow, MetadataError, OrganizationError},
     sessions::SessionToken,
-    shares::{CreatedShare, ShareError, SharePermission, ShareStore},
+    shares::{CreatedShare, GrantId, ShareError, SharePermission, ShareStore},
 };
 use cap_std::fs::Dir;
 use diskforge_domain::{
@@ -397,6 +397,25 @@ impl StorageService {
             label,
             size_bytes: bytes,
         })
+    }
+
+    /// Revoke one grant using a distinct non-secret ID. Never accept share
+    /// bearer as owner authority; explicit confirmation required.
+    pub fn revoke_share(
+        &mut self,
+        bearer: &[u8],
+        id: GrantId,
+        confirmed: bool,
+    ) -> Result<(), ShareError> {
+        if !confirmed {
+            return Err(ShareError::Refused);
+        }
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(|_| ShareError::Refused)?;
+        self.shares.revoke(&owner, id, std::time::Instant::now())
     }
 
     pub fn logout(&mut self, bearer: &[u8]) -> Result<(), StorageError> {
@@ -1669,5 +1688,69 @@ pub(crate) mod tests {
             Err(ShareError::Refused)
         );
         assert!(out.is_empty());
+    }
+    #[test]
+    fn share_revocation_owner_only_and_immediate() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let f = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "share.txt",
+                1,
+                proof(b"s").as_str(),
+                &mut &b"s"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = service.observe_file(ta.bearer(), &f).unwrap().revision;
+        let grant = service
+            .create_share(
+                ta.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let fresh = service
+            .create_share(
+                ta.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        assert_eq!(
+            service.revoke_share(tb.bearer(), grant.id, true),
+            Err(ShareError::Refused)
+        );
+        assert_eq!(
+            service.revoke_share(ta.bearer(), grant.id, false),
+            Err(ShareError::Refused)
+        );
+        assert_eq!(
+            service.revoke_share(grant.token.bearer(), grant.id, true),
+            Err(ShareError::Refused)
+        );
+        service.revoke_share(ta.bearer(), grant.id, true).unwrap();
+        assert_eq!(
+            service.revoke_share(ta.bearer(), grant.id, true),
+            Err(ShareError::Refused)
+        );
+        let mut out = Vec::new();
+        assert_eq!(
+            service.shared_download(grant.token.bearer(), &f, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert!(out.is_empty());
+        service
+            .shared_download(fresh.token.bearer(), &f, SharePermission::Read, &mut out)
+            .unwrap();
+        assert_eq!(out, b"s");
     }
 }
