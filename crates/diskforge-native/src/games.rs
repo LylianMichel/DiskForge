@@ -151,7 +151,9 @@ impl LibraryReport {
     }
 }
 fn nice_text(s: &str, max: usize) -> bool {
-    !s.trim().is_empty() && s.encode_utf16().count() <= max && !s.chars().any(|c| c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    !s.trim().is_empty()
+        && s.encode_utf16().count() <= max
+        && !s.chars().any(crate::path_policy::control_or_bidi)
 }
 fn safe_component(s: &str) -> bool {
     if !nice_text(s, 255)
@@ -189,7 +191,7 @@ fn ordinary(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use cap_fs_ext::OsMetadataExt;
-        if meta.file_attributes() & (0x4 | 0x400 | 0x1000 | 0x4000 | 0x40000 | 0x400000) != 0 {
+        if crate::path_policy::forbidden_content_attributes(meta.file_attributes()) {
             return false;
         }
     }
@@ -208,7 +210,7 @@ fn child_dir(dir: &Dir, name: &str) -> io::Result<Dir> {
     {
         use std::os::windows::fs::MetadataExt;
         let meta = child.try_clone()?.into_std_file().metadata()?;
-        if meta.file_attributes() & (0x4 | 0x400 | 0x1000 | 0x4000 | 0x40000 | 0x400000) != 0 {
+        if crate::path_policy::forbidden_content_attributes(meta.file_attributes()) {
             return Err(io::Error::other("attribut interdit"));
         }
     }
@@ -242,7 +244,7 @@ fn open_manifest(dir: &Dir, name: &str) -> io::Result<File> {
         use windows_sys::Win32::Storage::FileSystem::{
             GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
         };
-        if native.file_attributes() & (0x4 | 0x400 | 0x1000 | 0x4000 | 0x40000 | 0x400000) != 0 {
+        if crate::path_policy::forbidden_content_attributes(native.file_attributes()) {
             return Err(io::Error::other("attribut interdit"));
         }
         let mut info = BY_HANDLE_FILE_INFORMATION::default(); // SAFETY: valid borrowed file handle and writable initialized struct.

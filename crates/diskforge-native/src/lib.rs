@@ -1,9 +1,12 @@
 //! Native scan sessions. The renderer never supplies a filesystem path.
 mod cache;
+pub mod contracts;
 pub mod directory_classification;
 mod duplicates;
 pub mod games;
 pub mod migration_policy;
+pub mod path_policy;
+mod scan_index;
 pub mod transfer;
 pub use duplicates::{DuplicatePage, DuplicatePaths, DuplicateSummary, GroupDecision};
 mod visualization;
@@ -12,13 +15,14 @@ use diskforge_domain::{EntryKind, ScanStatus};
 use diskforge_scanner::{
     start_scan, validate_selected_directory, CancellationToken, ScanLimits, ScanReport,
 };
+use scan_index::ScanIndexData;
+pub use scan_index::ScanIndexReader;
 use serde::Serialize;
 use std::{
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     thread::JoinHandle,
 };
-use visualization::IndexedFile;
 pub use visualization::{FileFilters, FilePage, Visualization};
 pub use volume::{list_native_volumes, NativeVolume};
 
@@ -184,8 +188,7 @@ struct Inner {
     last_id: u64,
     active: Option<ActiveScan>,
     latest: Option<ScanSnapshot>,
-    latest_files: Vec<IndexedFile>,
-    latest_dirs: Vec<String>,
+    index: ScanIndexData,
     last_duplicate_id: u64,
     duplicate_active: Option<duplicates::ActiveDuplicates>,
     duplicate_result: Option<(u64, u64, Result<diskforge_scanner::DuplicateReport, ()>)>,
@@ -212,31 +215,11 @@ impl Inner {
             if let Some(active) = self.active.take() {
                 self.latest = Some(match active.worker.join() {
                     Ok(report) => {
-                        self.latest_files = if report.status == ScanStatus::Failed {
-                            Vec::new()
-                        } else {
-                            report
-                                .entries
-                                .iter()
-                                .filter(|entry| entry.kind == EntryKind::File)
-                                .map(IndexedFile::from)
-                                .collect()
-                        };
-                        self.latest_dirs = if report.status == ScanStatus::Failed {
-                            Vec::new()
-                        } else {
-                            report
-                                .entries
-                                .iter()
-                                .filter(|entry| entry.kind == EntryKind::Directory)
-                                .map(|entry| entry.path.clone())
-                                .collect()
-                        };
+                        self.index = ScanIndexData::from_report(&report);
                         ScanSnapshot::from_report(active.id, active.root, report)
                     }
                     Err(_) => {
-                        self.latest_files.clear();
-                        self.latest_dirs.clear();
+                        self.index = ScanIndexData::default();
                         let mut failed = ScanSnapshot::running(active.id, active.root);
                         failed.status = "failed";
                         failed.issue(failed.root.clone(), "WorkerFailed");
@@ -283,20 +266,13 @@ impl NativeScanState {
         })
     }
 
+    /// Metadata-only shared reader; no picker, filesystem or cache mutation.
+    pub fn index_reader(&self) -> ScanIndexReader<'_> {
+        ScanIndexReader::new(self)
+    }
+
     pub fn snapshot(&self, id: u64) -> Result<ScanSnapshot, String> {
-        let mut inner = self.lock()?;
-        inner.refresh();
-        if let Some(active) = &inner.active {
-            if active.id == id {
-                return Ok(ScanSnapshot::running(id, active.root.clone()));
-            }
-        }
-        inner
-            .latest
-            .as_ref()
-            .filter(|snapshot| snapshot.scan_id == id)
-            .cloned()
-            .ok_or_else(|| "Identifiant de scan inconnu.".into())
+        self.index_reader().snapshot(id)
     }
 
     pub fn files(
@@ -307,16 +283,8 @@ impl NativeScanState {
         large_only: bool,
         filters: &FileFilters,
     ) -> Result<FilePage, String> {
-        let mut inner = self.lock()?;
-        inner.refresh();
-        if !inner
-            .latest
-            .as_ref()
-            .is_some_and(|s| s.scan_id == id && s.status != "failed")
-        {
-            return Err("Résultat de scan indisponible.".into());
-        }
-        visualization::page_files(id, &inner.latest_files, sort, page, large_only, filters)
+        self.index_reader()
+            .files(id, sort, page, large_only, filters)
     }
 
     /// Persist only a complete, explicitly requested scan to the app-owned DB.
@@ -331,15 +299,7 @@ impl NativeScanState {
             .as_ref()
             .filter(|s| s.scan_id == id && s.complete && s.status == "completed")
             .ok_or("Seul un scan complet peut être enregistré.")?;
-        if snapshot.entry_count != inner.latest_files.len() + inner.latest_dirs.len() {
-            return Err("Certaines entrées ne peuvent pas être enregistrées.".into());
-        }
-        let data = cache::CacheData {
-            root: snapshot.root.clone(),
-            scanned_at: snapshot.scanned_at.ok_or("Date du scan indisponible.")?,
-            files: inner.latest_files.clone(),
-            directories: inner.latest_dirs.clone(),
-        };
+        let data = inner.index.to_cache_data(snapshot)?;
         cache::save(db, &data)
     }
 
@@ -364,14 +324,15 @@ impl NativeScanState {
         snapshot.cached = true;
         snapshot.allocated_bytes = None;
         inner.last_id = id;
-        inner.latest_files = data.files;
-        inner.latest_dirs = data.directories;
+        inner.index = ScanIndexData::from_cache(data);
         inner.latest = Some(snapshot.clone());
         inner.duplicate_result = None;
         inner.duplicate_decisions.clear();
         Ok(Some(snapshot))
     }
 
+    /// Transactionally invalidate the on-disk cache; preserve the displayed in-memory
+    /// report as before. A subsequent load cannot resurrect cleared metadata.
     pub fn clear_cache(&self, db: &Path) -> Result<(), String> {
         let _inner = self.lock()?;
         cache::clear(db)
@@ -427,8 +388,7 @@ impl SelectionPermit {
         inner.latest = None; // Never keep previous result paths alongside a new scan.
         inner.duplicate_result = None;
         inner.duplicate_decisions.clear();
-        inner.latest_files.clear();
-        inner.latest_dirs.clear();
+        inner.index = ScanIndexData::default();
         inner.active = Some(ActiveScan {
             id,
             root: root.clone(),

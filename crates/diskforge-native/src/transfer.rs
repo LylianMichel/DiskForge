@@ -2,6 +2,7 @@
 pub mod directory_compare;
 pub mod directory_verify;
 mod journal;
+pub mod operations;
 pub mod reports;
 mod session;
 pub use journal::TransferRecord;
@@ -87,7 +88,7 @@ pub fn copy_to_partial(
             .map_err(before_write)?
             .file_attributes();
         // Système, reparse point, offline, chiffré, rappel cloud.
-        if attributes & (0x4 | 0x400 | 0x1000 | 0x4000 | 0x40000 | 0x400000) != 0 {
+        if crate::path_policy::forbidden_content_attributes(attributes) {
             return Err(before_write(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Attribut source non pris en charge",
