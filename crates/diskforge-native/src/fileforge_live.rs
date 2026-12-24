@@ -1,0 +1,542 @@
+//! Runtime FileForge read-only navigation. The only root authority is a folder
+//! chosen by the trusted native picker. Scan/duplicate selections supply only
+//! navigation hints resolved from a current complete native report on the Rust side.
+use crate::{fileforge::NativeCatalog, visualization, FileFilters, NativeScanState};
+use diskforge_domain::{
+    fileforge::{
+        EntryRef, FileCatalog, FileError, FileItem, Identifier, ListRequest, MAX_PAGE_ITEMS,
+    },
+    EntryKind,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AnalysisOrigin {
+    Treemap {
+        scan_id: u64,
+        block_index: usize,
+    },
+    FileResult {
+        scan_id: u64,
+        sort: String,
+        page: usize,
+        large_only: bool,
+        filters: FileFilters,
+        row_index: usize,
+    },
+    Duplicate {
+        scan_id: u64,
+        job_id: u64,
+        group_index: usize,
+        member_index: usize,
+    },
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntryReference {
+    pub root_id: String,
+    pub id: String,
+}
+impl EntryReference {
+    pub(crate) fn domain(&self) -> Result<EntryRef, FileError> {
+        EntryRef::new(&self.root_id, &self.id)
+    }
+}
+impl From<&EntryRef> for EntryReference {
+    fn from(entry: &EntryRef) -> Self {
+        Self {
+            root_id: entry.root_id.as_str().into(),
+            id: entry.id.as_str().into(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PageRequest {
+    pub root_id: String,
+    pub parent: Option<EntryReference>,
+    pub offset: usize,
+    pub limit: usize,
+}
+#[derive(Debug, Serialize)]
+pub struct CatalogueEntry {
+    pub entry_ref: EntryReference,
+    pub display_path: String,
+    pub kind: &'static str,
+    pub size_bytes: Option<u64>,
+    pub modified_unix_seconds: Option<i64>,
+}
+fn kind_label(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::File => "file",
+        EntryKind::Directory => "directory",
+        EntryKind::Symlink => "symlink",
+        EntryKind::Unknown => "unknown",
+    }
+}
+impl From<&FileItem> for CatalogueEntry {
+    fn from(item: &FileItem) -> Self {
+        Self {
+            entry_ref: item.entry_ref().into(),
+            display_path: item.display_path().into(),
+            kind: kind_label(item.kind()),
+            size_bytes: item.size_bytes(),
+            modified_unix_seconds: item.modified_unix_seconds(),
+        }
+    }
+}
+#[derive(Debug, Serialize)]
+pub struct CataloguePage {
+    pub items: Vec<CatalogueEntry>,
+    pub offset: usize,
+    pub total: usize,
+}
+#[derive(Debug, Serialize)]
+pub struct EntryMetadata {
+    pub entry_ref: EntryReference,
+    pub label: String,
+    pub kind: &'static str,
+    pub size_bytes: Option<u64>,
+    pub modified_unix_seconds: Option<i64>,
+}
+#[derive(Debug, Serialize)]
+pub struct Breadcrumb {
+    pub label: String,
+    pub entry_ref: Option<EntryReference>,
+}
+#[derive(Debug, Serialize)]
+pub struct LiveSelection {
+    pub root_id: String,
+    pub initial_parent: Option<EntryReference>,
+}
+#[derive(Default)]
+struct Session {
+    selecting: bool,
+    catalog: Option<NativeCatalog>,
+}
+#[derive(Clone, Default)]
+pub struct NativeFileForgeState(Arc<Mutex<Session>>);
+
+fn message(error: FileError) -> String {
+    // Don't expose raw OS errors, unselected names or paths.
+    match error {
+        FileError::AccessDenied => "Accès au dossier refusé.",
+        FileError::OutsideRoot => "La référence ne correspond pas au dossier sélectionné.",
+        FileError::NotFound | FileError::NotDirectory => "Entrée ou dossier indisponible.",
+        FileError::InvalidId | FileError::InvalidPage | FileError::InvalidDisplay => {
+            "Référence, nom ou pagination non pris en charge."
+        }
+        _ => "Dossier indisponible, modifié ou limite de navigation atteinte.",
+    }
+    .into()
+}
+impl NativeFileForgeState {
+    fn lock(&self) -> Result<MutexGuard<'_, Session>, String> {
+        self.0
+            .lock()
+            .map_err(|_| "Session FileForge indisponible.".into())
+    }
+    pub fn begin_selection(&self) -> Result<NativeSelectionPermit, String> {
+        let mut session = self.lock()?;
+        if session.selecting {
+            return Err("Une sélection FileForge est déjà en cours.".into());
+        }
+        session.selecting = true;
+        Ok(NativeSelectionPermit {
+            state: self.clone(),
+            committed: false,
+        })
+    }
+    fn with_catalog<T>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&NativeCatalog) -> Result<T, FileError>,
+    ) -> Result<T, String> {
+        let session = self.lock()?;
+        if session.selecting {
+            return Err("Sélection FileForge en cours.".into());
+        }
+        let catalog = session
+            .catalog
+            .as_ref()
+            .filter(|catalog| catalog.root_id().as_str() == id)
+            .ok_or("Sélection FileForge absente ou obsolète.")?;
+        f(catalog).map_err(message)
+    }
+    pub fn list(&self, input: PageRequest) -> Result<CataloguePage, String> {
+        let request = ListRequest::new(
+            Identifier::new(&input.root_id).map_err(message)?,
+            input
+                .parent
+                .as_ref()
+                .map(EntryReference::domain)
+                .transpose()
+                .map_err(message)?,
+            input.offset,
+            input.limit,
+        )
+        .map_err(message)?;
+        self.with_catalog(&input.root_id, |catalog| {
+            let page = catalog.list(&request)?;
+            Ok(CataloguePage {
+                items: page.items.iter().map(Into::into).collect(),
+                offset: page.offset,
+                total: page.total,
+            })
+        })
+    }
+    pub fn inspect(&self, reference: EntryReference) -> Result<EntryMetadata, String> {
+        let entry = reference.domain().map_err(message)?;
+        self.with_catalog(&reference.root_id, |catalog| {
+            let item = catalog.metadata(&entry)?;
+            let label = Path::new(item.display_path())
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or(FileError::InvalidDisplay)?
+                .to_owned();
+            Ok(EntryMetadata {
+                entry_ref: reference.clone(),
+                label,
+                kind: kind_label(item.kind()),
+                size_bytes: item.size_bytes(),
+                modified_unix_seconds: item.modified_unix_seconds(),
+            })
+        })
+    }
+    pub fn breadcrumb(
+        &self,
+        root_id: String,
+        parent: Option<EntryReference>,
+    ) -> Result<Vec<Breadcrumb>, String> {
+        let domain = parent
+            .as_ref()
+            .map(EntryReference::domain)
+            .transpose()
+            .map_err(message)?;
+        self.with_catalog(&root_id, |catalog| {
+            Ok(catalog
+                .breadcrumb(domain.as_ref())?
+                .into_iter()
+                .map(|(label, entry)| Breadcrumb {
+                    label,
+                    entry_ref: entry.as_ref().map(Into::into),
+                })
+                .collect())
+        })
+    }
+    pub fn close(&self, root_id: String) -> Result<(), String> {
+        let mut session = self.lock()?;
+        if session.selecting
+            || !session
+                .catalog
+                .as_ref()
+                .is_some_and(|c| c.root_id().as_str() == root_id)
+        {
+            return Err("Sélection FileForge absente ou obsolète.".into());
+        }
+        session.catalog = None;
+        Ok(())
+    }
+}
+impl NativeFileForgeState {
+    /// Hold the selected catalog while a metadata-only service checks its
+    /// existing root binding. This path remains Rust-side and never grants
+    /// permission to read file contents or create a new scan.
+    pub(crate) fn with_validated_root<T>(
+        &self,
+        id: &str,
+        callback: impl FnOnce(&Path) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.with_catalog(id, |catalog| {
+            let path = catalog.checked_root_path()?;
+            Ok(callback(path))
+        })?
+    }
+}
+pub struct NativeSelectionPermit {
+    state: NativeFileForgeState,
+    committed: bool,
+}
+impl NativeSelectionPermit {
+    /// Pass only a path returned by the native chooser. An observed result is
+    /// checked again *after* chooser returns; it cannot choose the root itself.
+    pub fn finish(
+        mut self,
+        selected_root: &Path,
+        origin: Option<AnalysisOrigin>,
+        scans: &NativeScanState,
+    ) -> Result<LiveSelection, String> {
+        let resolved = origin
+            .as_ref()
+            .map(|hint| resolve_origin(scans, hint))
+            .transpose()?;
+        if resolved.as_ref().is_some_and(|r| selected_root != r.root) {
+            return Err("Sélectionnez exactement la racine du scan natif actuel.".into());
+        }
+        let catalog = NativeCatalog::from_selected_root(selected_root).map_err(message)?;
+        let parent = match &resolved {
+            Some(target) => resolve_in_catalog(&catalog, selected_root, target).map_err(message)?,
+            None => {
+                catalog
+                    .list(
+                        &ListRequest::new(catalog.root_id().clone(), None, 0, 1)
+                            .map_err(message)?,
+                    )
+                    .map_err(message)?;
+                None
+            }
+        };
+        // Reconfirm the report has not changed during inspection.
+        if let Some(hint) = &origin {
+            if Some(resolve_origin(scans, hint)?) != resolved {
+                return Err("Analyse devenue obsolète.".into());
+            }
+        }
+        let output = LiveSelection {
+            root_id: catalog.root_id().as_str().into(),
+            initial_parent: parent.as_ref().map(Into::into),
+        };
+        let mut session = self.state.lock()?;
+        if !session.selecting {
+            return Err("Sélection expirée.".into());
+        }
+        session.catalog = Some(catalog);
+        session.selecting = false;
+        self.committed = true;
+        Ok(output)
+    }
+}
+impl Drop for NativeSelectionPermit {
+    fn drop(&mut self) {
+        if !self.committed {
+            if let Ok(mut session) = self.state.lock() {
+                session.selecting = false;
+            }
+        }
+    }
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ResolvedOrigin {
+    root: PathBuf,
+    target_name: PathBuf,
+    file: bool,
+}
+// Backend-owned lookups only: no renderer path field. Every index is bound
+// to the same complete, uncached native scan; duplicate jobs must also match.
+fn resolve_origin(
+    scans: &NativeScanState,
+    hint: &AnalysisOrigin,
+) -> Result<ResolvedOrigin, String> {
+    let mut inner = scans.lock()?;
+    inner.refresh();
+    let scan_id = match hint {
+        AnalysisOrigin::Treemap { scan_id, .. }
+        | AnalysisOrigin::FileResult { scan_id, .. }
+        | AnalysisOrigin::Duplicate { scan_id, .. } => *scan_id,
+    };
+    if inner.selecting || inner.active.is_some() {
+        return Err("Analyse devenue obsolète.".into());
+    }
+    let report = inner
+        .latest
+        .as_ref()
+        .filter(|s| s.scan_id == scan_id && s.status == "completed" && s.complete && !s.cached)
+        .ok_or("Un scan natif complet et actuel est requis.")?;
+    let (observed, file) = match hint {
+        AnalysisOrigin::Treemap { block_index, .. } => (
+            report
+                .visualization
+                .as_ref()
+                .and_then(|v| v.folders.get(*block_index))
+                .and_then(|b| b.path.clone())
+                .ok_or("Bloc de dossier indisponible.")?,
+            false,
+        ),
+        AnalysisOrigin::FileResult {
+            sort,
+            page,
+            large_only,
+            filters,
+            row_index,
+            ..
+        } => (
+            visualization::page_files(
+                scan_id,
+                &inner.index.files,
+                sort,
+                *page,
+                *large_only,
+                filters,
+            )?
+            .files
+            .get(*row_index)
+            .map(|file| file.path.clone())
+            .ok_or("Résultat indisponible.")?,
+            true,
+        ),
+        AnalysisOrigin::Duplicate {
+            job_id,
+            group_index,
+            member_index,
+            ..
+        } => (
+            inner
+                .duplicate_result
+                .as_ref()
+                .filter(|(id, source_scan, _)| id == job_id && *source_scan == scan_id)
+                .and_then(|(_, _, result)| result.as_ref().ok())
+                .filter(|result| result.complete)
+                .and_then(|result| result.groups.get(*group_index))
+                .and_then(|group| group.paths.get(*member_index))
+                .cloned()
+                .ok_or("Résultat de doublons incomplet ou indisponible.")?,
+            true,
+        ),
+    };
+    Ok(ResolvedOrigin {
+        root: PathBuf::from(&report.root),
+        target_name: PathBuf::from(observed),
+        file,
+    })
+}
+fn find_observed(
+    catalog: &NativeCatalog,
+    parent: Option<EntryRef>,
+    name: &str,
+) -> Result<FileItem, FileError> {
+    let mut offset = 0;
+    loop {
+        let page = catalog.list(&ListRequest::new(
+            catalog.root_id().clone(),
+            parent.clone(),
+            offset,
+            MAX_PAGE_ITEMS,
+        )?)?;
+        for entry in &page.items {
+            if Path::new(entry.display_path())
+                .file_name()
+                .and_then(|n| n.to_str())
+                == Some(name)
+            {
+                return catalog.metadata(entry.entry_ref());
+            }
+        }
+        offset += page.items.len();
+        if offset >= page.total || page.items.is_empty() {
+            return Err(FileError::NotFound);
+        }
+    }
+}
+fn resolve_in_catalog(
+    catalog: &NativeCatalog,
+    root: &Path,
+    target: &ResolvedOrigin,
+) -> Result<Option<EntryRef>, FileError> {
+    let suffix = target
+        .target_name
+        .strip_prefix(root)
+        .map_err(|_| FileError::OutsideRoot)?;
+    let names = suffix
+        .components()
+        .map(|component| match component {
+            Component::Normal(name) => name.to_str().ok_or(FileError::InvalidDisplay),
+            _ => Err(FileError::OutsideRoot),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if names.len() > 64 || (target.file && names.is_empty()) {
+        return Err(FileError::OutsideRoot);
+    }
+    let mut parent = None;
+    for (index, name) in names.iter().enumerate() {
+        let entry = find_observed(catalog, parent.clone(), name)?;
+        if target.file && index + 1 == names.len() {
+            if entry.kind() != EntryKind::File {
+                return Err(FileError::NotFound);
+            }
+        } else {
+            if entry.kind() != EntryKind::Directory {
+                return Err(FileError::NotDirectory);
+            }
+            parent = Some(entry.entry_ref().clone());
+        }
+    }
+    // Never open a file; merely list its revalidated parent.
+    catalog.list(&ListRequest::new(
+        catalog.root_id().clone(),
+        parent.clone(),
+        0,
+        1,
+    )?)?;
+    Ok(parent)
+}
+
+impl NativeFileForgeState {
+    /// Confirm only a plan prepared inside the current chosen catalog. The
+    /// caller is the native dialog, never a renderer-supplied confirmation.
+    pub fn edit(
+        &self,
+        request: crate::fileforge_edits::NativeEditRequest,
+        confirm: impl FnOnce(&crate::fileforge_edits::EditPreview) -> bool,
+    ) -> Result<crate::fileforge_edits::NativeEditResult, String> {
+        let name = request.validated_name()?;
+        #[cfg(not(windows))]
+        {
+            let _ = (name, confirm);
+            return Err("Création et renommage natifs réservés à Windows NTFS local.".into());
+        }
+        #[cfg(windows)]
+        {
+            use crate::fileforge_edits::NativeEditResult;
+            // Reuse the catalog reservation: no other root can replace this
+            // selection or expose stale observations while confirmation waits.
+            let permit = self.begin_selection()?;
+            let root_id = request.root_id().to_owned();
+            let plan = {
+                let session = self.lock()?;
+                let catalog = session
+                    .catalog
+                    .as_ref()
+                    .filter(|c| c.root_id().as_str() == root_id)
+                    .ok_or("Sélection FileForge absente ou obsolète.")?;
+                catalog.prepare_edit(&request, &name)?
+            };
+            if !confirm(plan.preview()) {
+                return Ok(NativeEditResult {
+                    root_id,
+                    status: "cancelled",
+                    selection_revoked: false,
+                    message: "Action annulée avant toute écriture.",
+                });
+            }
+            let mut session = self.lock()?;
+            let catalog = session
+                .catalog
+                .as_ref()
+                .filter(|c| c.root_id().as_str() == root_id)
+                .ok_or("Sélection FileForge absente ou obsolète.")?;
+            plan.revalidate(catalog)?;
+            // After any attempted kernel mutation, invalidate the entire
+            // catalog, including when publication cannot be verified.
+            let success = plan.apply().is_ok();
+            session.catalog = None;
+            drop(session);
+            drop(permit);
+            Ok(NativeEditResult {
+                root_id,
+                status: if success { "applied" } else { "uncertain" },
+                selection_revoked: true,
+                message: if success {
+                    "Action vérifiée. Sélectionnez de nouveau la racine."
+                } else {
+                    "Résultat non confirmé ou action refusée. Resélectionnez la racine et vérifiez les noms ; aucun second essai automatique."
+                },
+            })
+        }
+    }
+}

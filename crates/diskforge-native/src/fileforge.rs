@@ -1,10 +1,12 @@
 //! P11-011: read-only catalog scoped to one explicitly selected directory.
 //! Identifiers correlate bounded observations; they are not filesystem authority.
-//! No IPC registration or file-content open. Re-selection creates a new catalog.
+//! Read-only catalog; no file-content open. Re-selection creates a new catalog.
 #[cfg(windows)]
 use crate::path_policy::forbidden_content_attributes;
 use crate::path_policy::{conservative_subfolder_syntax, unsafe_confirmation_char};
 use cap_fs_ext::DirExt;
+#[cfg(windows)]
+pub(crate) mod edits;
 #[cfg(windows)]
 use cap_fs_ext::OsMetadataExt;
 use cap_std::fs::{Dir, Metadata};
@@ -38,6 +40,8 @@ struct Observed {
     parent: Option<String>,
     name: String,
     directory: Option<Identity>,
+    #[cfg(windows)]
+    file_identity: Option<Identity>,
 }
 #[derive(Default)]
 struct Observations {
@@ -50,6 +54,9 @@ pub struct NativeCatalog {
     root: Dir,
     root_identity: Identity,
     display: String,
+    volume_scope: Option<diskforge_scanner::volume_scope::VolumeScope>,
+    #[cfg(windows)]
+    volume_binding: Option<crate::volume_browse::VolumeBinding>,
     data: Mutex<Observations>,
 }
 fn io_error(error: io::Error) -> FileError {
@@ -183,8 +190,8 @@ fn open_child(dir: &Dir, name: &str) -> Result<Dir, FileError> {
 }
 impl NativeCatalog {
     /// Called only with a folder chosen by a trusted native interaction. Never
-    /// expose as a renderer path argument. This constructor does not pick or
-    /// register a Tauri command; deployment remains gated by S8/S9 checks.
+    /// expose as a renderer path argument. The separate session owns native
+    /// selection; this catalog does not pick or register a Tauri command.
     pub fn from_selected_root(path: &Path) -> Result<Self, FileError> {
         conservative_subfolder_syntax(path).map_err(|_| FileError::OutsideRoot)?;
         for component in path.components() {
@@ -202,6 +209,37 @@ impl NativeCatalog {
             diskforge_scanner::open_selected_root(path).map_err(|_| FileError::AccessDenied)?;
         #[cfg(windows)]
         require_ntfs(&root)?;
+        Self::new_catalog(
+            root,
+            display,
+            None,
+            #[cfg(windows)]
+            None,
+        )
+    }
+    #[cfg(windows)]
+    pub(crate) fn from_verified_volume(
+        binding: &crate::volume_browse::VolumeBinding,
+        root: Dir,
+        scope: diskforge_scanner::volume_scope::VolumeScope,
+    ) -> Result<Self, FileError> {
+        let display = binding
+            .root()
+            .to_str()
+            .ok_or(FileError::InvalidDisplay)?
+            .to_owned();
+        if identity(&root)? != binding.identity() || !scope.permits_directory(binding.root(), &root)
+        {
+            return Err(FileError::Unavailable);
+        }
+        Self::new_catalog(root, display, Some(scope), Some(binding.clone()))
+    }
+    fn new_catalog(
+        root: Dir,
+        display: String,
+        volume_scope: Option<diskforge_scanner::volume_scope::VolumeScope>,
+        #[cfg(windows)] volume_binding: Option<crate::volume_browse::VolumeBinding>,
+    ) -> Result<Self, FileError> {
         let root_identity = identity(&root)?;
         let mut sequence = NEXT_ROOT.load(Ordering::Relaxed);
         loop {
@@ -221,12 +259,69 @@ impl NativeCatalog {
             root,
             root_identity,
             display,
+            volume_scope,
+            #[cfg(windows)]
+            volume_binding,
             data: Mutex::new(Observations::default()),
         })
     }
     pub fn root_id(&self) -> &Identifier {
         &self.root_id
     }
+    /// Re-open the selected name using the scanner's component-by-component
+    /// no-follow reader. A moved, unplugged or substituted root is unavailable
+    /// even if the old held handle happens to remain usable.
+    pub(crate) fn checked_root_path(&self) -> Result<&Path, FileError> {
+        if self.volume_scope.is_some() {
+            return Err(FileError::AccessDenied);
+        }
+        self.validate_root_binding()?;
+        Ok(Path::new(&self.display))
+    }
+
+    fn validate_root_binding(&self) -> Result<(), FileError> {
+        #[cfg(windows)]
+        if let Some(binding) = &self.volume_binding {
+            let current = binding.reopen().map_err(|_| FileError::Unavailable)?;
+            if identity(&current)? != self.root_identity {
+                return Err(FileError::Unavailable);
+            }
+            return Ok(());
+        }
+        let path = Path::new(&self.display);
+        crate::volume::validate_local_folder(path).map_err(|_| FileError::Unavailable)?;
+        let current =
+            diskforge_scanner::open_selected_root(path).map_err(|_| FileError::Unavailable)?;
+        if identity(&current)? != self.root_identity {
+            return Err(FileError::Unavailable);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn breadcrumb(
+        &self,
+        parent: Option<&EntryRef>,
+    ) -> Result<Vec<(String, Option<EntryRef>)>, FileError> {
+        if let Some(reference) = parent {
+            self.checked_ref(reference)?;
+        }
+        let data = self.data.lock().map_err(|_| FileError::Unavailable)?;
+        self.open_observed_directory(&data, parent.map(|r| r.id.as_str()))?;
+        let mut result = Vec::new();
+        let mut next = parent.map(|r| r.id.as_str());
+        while let Some(id) = next {
+            if result.len() >= MAX_DEPTH {
+                return Err(FileError::Unavailable);
+            }
+            let entry = data.entries.get(id).ok_or(FileError::NotFound)?;
+            result.push((entry.name.clone(), Some(entry.item.entry_ref().clone())));
+            next = entry.parent.as_deref();
+        }
+        result.push(("Racine sélectionnée".into(), None));
+        result.reverse();
+        Ok(result)
+    }
+
     fn checked_ref(&self, r: &EntryRef) -> Result<(), FileError> {
         if r.root_id != self.root_id {
             Err(FileError::OutsideRoot)
@@ -239,6 +334,7 @@ impl NativeCatalog {
         data: &Observations,
         parent: Option<&str>,
     ) -> Result<(Dir, PathBuf), FileError> {
+        self.validate_root_binding()?;
         let mut chain = Vec::new();
         let mut next = parent;
         while let Some(id) = next {
@@ -263,8 +359,15 @@ impl NativeCatalog {
             if identity(&child)? != expected || expected.0 != self.root_identity.0 {
                 return Err(FileError::Unavailable);
             }
-            current = child;
             display.push(&entry.name);
+            if self
+                .volume_scope
+                .as_ref()
+                .is_some_and(|scope| !scope.permits_directory(&display, &child))
+            {
+                return Err(FileError::AccessDenied);
+            }
+            current = child;
         }
         Ok((current, display))
     }
@@ -282,16 +385,48 @@ impl FileCatalog for NativeCatalog {
         let (dir, display) = self.open_observed_directory(&data, key.as_deref())?;
         if !data.pages.contains_key(&key) {
             let mut candidates = Vec::new();
+            let mut visited = 0usize;
             for entry in dir.entries().map_err(io_error)? {
+                visited += 1;
+                if self.volume_scope.is_some() && visited > MAX_OBSERVATIONS {
+                    return Err(FileError::Unavailable);
+                }
                 // Fail entire snapshot rather than silently omit observations.
                 if candidates.len() + data.entries.len() >= MAX_OBSERVATIONS {
                     return Err(FileError::Unavailable);
                 }
-                let entry = entry.map_err(io_error)?;
-                let name = checked_name(&entry.file_name())?.to_owned();
-                let meta = dir.symlink_metadata(&name).map_err(io_error)?;
+                let entry = match entry {
+                    Ok(v) => v,
+                    Err(_) if self.volume_scope.is_some() => continue,
+                    Err(e) => return Err(io_error(e)),
+                };
+                let filename = entry.file_name();
+                let name = match checked_name(&filename) {
+                    Ok(n) => n.to_owned(),
+                    Err(_) if self.volume_scope.is_some() => continue,
+                    Err(e) => return Err(e),
+                };
                 let mut path = display.clone();
                 path.push(&name);
+                if self
+                    .volume_scope
+                    .as_ref()
+                    .is_some_and(|scope| !scope.permits_path(&path))
+                {
+                    continue;
+                }
+                let meta = match dir.symlink_metadata(&name) {
+                    Ok(m) => m,
+                    Err(_) if self.volume_scope.is_some() => continue,
+                    Err(e) => return Err(io_error(e)),
+                };
+                if self
+                    .volume_scope
+                    .as_ref()
+                    .is_some_and(|scope| !scope.permits_metadata(&path, &meta))
+                {
+                    continue;
+                }
                 let text = path
                     .to_str()
                     .filter(|s| s.len() <= MAX_DISPLAY_BYTES)
@@ -312,24 +447,50 @@ impl FileCatalog for NativeCatalog {
                 // directory handle only; an inaccessible directory stays listed.
                 let directory = if kind == EntryKind::Directory {
                     open_child(&dir, &name)
-                        .and_then(|d| identity(&d))
+                        .and_then(|d| {
+                            if self
+                                .volume_scope
+                                .as_ref()
+                                .is_some_and(|scope| !scope.permits_directory(&path, &d))
+                            {
+                                return Err(FileError::AccessDenied);
+                            }
+                            identity(&d)
+                        })
                         .ok()
                         .filter(|id| id.0 == self.root_identity.0)
                 } else {
                     None
                 };
+                if self.volume_scope.is_some()
+                    && kind == EntryKind::Directory
+                    && directory.is_none()
+                {
+                    continue;
+                }
                 let size = if kind == EntryKind::File && meta.len() <= MAX_SAFE_INTEGER {
                     Some(meta.len())
                 } else {
                     None
                 };
-                candidates.push((name, text, kind, size, directory));
+                // A Windows mutation may later identify an ordinary file only
+                // if its metadata-only no-follow handle was observed here.
+                // No file content is read; an unavailable identity disables edits.
+                #[cfg(windows)]
+                let file_identity = if kind == EntryKind::File && self.volume_scope.is_none() {
+                    edits::observe_file(&dir, &name, meta.len())
+                } else {
+                    None
+                };
+                #[cfg(not(windows))]
+                let file_identity = ();
+                candidates.push((name, text, kind, size, directory, file_identity));
             }
             candidates.sort_by(|a, b| a.0.cmp(&b.0));
             let mut pending = Vec::with_capacity(candidates.len());
             let mut ids = Vec::with_capacity(candidates.len());
             let mut next = data.next;
-            for (name, text, kind, size, directory) in candidates {
+            for (name, text, kind, size, directory, _file_identity) in candidates {
                 next = next.checked_add(1).ok_or(FileError::Unavailable)?;
                 let id = format!("entry-{next}");
                 // Last modification deliberately unavailable until metadata
@@ -348,6 +509,8 @@ impl FileCatalog for NativeCatalog {
                         parent: key.clone(),
                         name,
                         directory,
+                        #[cfg(windows)]
+                        file_identity: _file_identity,
                     },
                 ));
                 ids.push(id);
@@ -384,8 +547,16 @@ impl FileCatalog for NativeCatalog {
         // A new no-follow metadata observation, still not an identity proof
         // for regular files and never launch authority. Changed measurements or
         // disappeared names invalidate this observed entry.
-        let (dir, _) = self.open_observed_directory(&data, observed.parent.as_deref())?;
+        let (dir, display) = self.open_observed_directory(&data, observed.parent.as_deref())?;
+        let path = display.join(&observed.name);
         let meta = dir.symlink_metadata(&observed.name).map_err(io_error)?;
+        if self
+            .volume_scope
+            .as_ref()
+            .is_some_and(|scope| !scope.permits_metadata(&path, &meta))
+        {
+            return Err(FileError::AccessDenied);
+        }
         let kind = if meta.is_symlink() {
             EntryKind::Symlink
         } else if excluded(&meta) {
@@ -407,7 +578,12 @@ impl FileCatalog for NativeCatalog {
         }
         if let Some(expected) = observed.directory {
             let child = open_child(&dir, &observed.name)?;
-            if identity(&child)? != expected {
+            if identity(&child)? != expected
+                || self
+                    .volume_scope
+                    .as_ref()
+                    .is_some_and(|scope| !scope.permits_directory(&path, &child))
+            {
                 return Err(FileError::Unavailable);
             }
         }
@@ -447,6 +623,60 @@ mod tests {
         limit: usize,
     ) -> ListRequest {
         ListRequest::new(c.root_id().clone(), parent, offset, limit).unwrap()
+    }
+    #[cfg(unix)]
+    #[test]
+    fn separate_volume_catalog_omits_protected_and_replaced_profiles() {
+        use diskforge_scanner::volume_scope::{directory_identity, OwnProfile, VolumeScope};
+        let f = Fixture::new();
+        let base = &f.0;
+        for path in [
+            "Users/Synthetic/Documents",
+            "Users/Synthetic/AppData",
+            "Users/Other/Documents",
+            "Windows/System32",
+            "Projects",
+        ] {
+            fs::create_dir_all(base.join(path)).unwrap();
+            fs::write(base.join(path).join("example.txt"), b"abc").unwrap();
+        }
+        let root = diskforge_scanner::open_selected_root(base).unwrap();
+        let users = root.open_dir_nofollow("Users").unwrap();
+        let profile = users.open_dir_nofollow("Synthetic").unwrap();
+        let scope = VolumeScope::new(
+            base.clone(),
+            directory_identity(&root).unwrap(),
+            Some(OwnProfile {
+                name: "Synthetic".into(),
+                users_identity: directory_identity(&users).unwrap(),
+                profile_identity: directory_identity(&profile).unwrap(),
+            }),
+        );
+        let c =
+            NativeCatalog::new_catalog(root, base.to_str().unwrap().into(), Some(scope)).unwrap();
+        assert!(matches!(
+            c.checked_root_path(),
+            Err(FileError::AccessDenied)
+        ));
+        let page = c.list(&request(&c, None, 0, 20)).unwrap();
+        assert_eq!(page.total, 2);
+        let users = page
+            .items
+            .iter()
+            .find(|i| i.display_path().ends_with("Users"))
+            .unwrap()
+            .entry_ref()
+            .clone();
+        let own = c.list(&request(&c, Some(users), 0, 20)).unwrap();
+        assert_eq!(own.total, 1);
+        assert!(own.items[0].display_path().ends_with("Synthetic"));
+        let selected = own.items[0].entry_ref().clone();
+        let personal = c.list(&request(&c, Some(selected.clone()), 0, 20)).unwrap();
+        assert_eq!(personal.total, 1);
+        assert!(personal.items[0].display_path().ends_with("Documents"));
+        fs::rename(base.join("Users/Synthetic"), base.join("Users/Former")).unwrap();
+        fs::create_dir_all(base.join("Users/Synthetic/Documents")).unwrap();
+        assert!(c.list(&request(&c, Some(selected), 0, 20)).is_err());
     }
     #[test]
     fn bounded_pages_unicode_metadata_and_scope() {

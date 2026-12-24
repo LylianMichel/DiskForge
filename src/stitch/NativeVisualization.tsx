@@ -1,3 +1,5 @@
+import {storageTone} from "./storageVisuals";
+import type { NativeFileForge } from "./useFileForge";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { ArrowDownUp, ChevronLeft, ChevronRight, Crosshair, FolderTree } from "lucide-react";
 import { bytes, errorText, type FilePage, type FileSort, type FileFilters, type ScanSnapshot, type VisualBlock } from "./nativeApi";
@@ -45,7 +47,7 @@ function TerminalNotice({report}: {report:ScanSnapshot}) {
   </div>;
 }
 
-export function NativeTreemap({report}: {report:ScanSnapshot|null}) {
+export function NativeTreemap({report,fileForge}: {report:ScanSnapshot|null;fileForge?:NativeFileForge}) {
   const [mode,setMode]=useState<"folders"|"types">("folders");
   const [selected,setSelected]=useState<number|null>(null);
   const blocks=report?.visualization?.[mode]??[];
@@ -65,8 +67,8 @@ export function NativeTreemap({report}: {report:ScanSnapshot|null}) {
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg">
       <div className={surface+" lg:col-span-8 p-gutter-md flex flex-col gap-gutter-sm"}>
         <div className="relative min-h-80 h-96 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low overflow-hidden" aria-label="Treemap des tailles connues">
-          {rectangles.map(({block,index,x,y,w,h})=><button key={index} type="button" data-native-block={index} aria-pressed={selected===index} aria-label={block.label+" : "+bytes(block.logical_bytes)} className={"absolute border rounded-sm overflow-hidden p-gutter-sm text-left flex flex-col justify-between hover:border-accent focus-visible:ring-2 focus-visible:ring-accent "+(selected===index||index===0?"bg-light-primary-container dark:bg-dark-primary-container border-accent":"bg-light-surface-container-high dark:bg-dark-surface-container-high border-light-outline-variant dark:border-dark-outline-variant")} style={{left:x+"%",top:y+"%",width:w+"%",height:h+"%"}} onClick={()=>setSelected(index)}>
-            <span className="font-title text-title-md truncate w-full">{block.label}</span><span className="font-mono text-mono-sm text-accent whitespace-nowrap">{bytes(block.logical_bytes)}</span>
+          {rectangles.map(({block,index,x,y,w,h})=><button key={index} type="button" data-native-block={index} aria-pressed={selected===index} aria-label={block.label+" : "+bytes(block.logical_bytes)} className={"absolute border rounded-sm overflow-hidden p-gutter-sm text-left flex flex-col justify-between hover:border-accent focus-visible:ring-2 focus-visible:ring-accent "+storageTone(index)+" "+(selected===index?"border-accent ring-2 ring-accent":"border-light-outline-variant dark:border-dark-outline-variant")} style={{left:x+"%",top:y+"%",width:w+"%",height:h+"%"}} onClick={()=>setSelected(index)}>
+            <span className="font-title text-title-md truncate w-full">{block.label}</span><span className="font-mono text-mono-sm whitespace-nowrap">{bytes(block.logical_bytes)}</span>
           </button>)}
           {rectangles.length===0&&<p className={muted+" p-gutter-lg"}>Cartographie indisponible : aucune surface positive représentable.</p>}
         </div>
@@ -78,7 +80,7 @@ export function NativeTreemap({report}: {report:ScanSnapshot|null}) {
           <div className={surface+" p-gutter-sm"}><dt className={muted}>Taille logique</dt><dd className="font-mono text-accent">{bytes(detail.logical_bytes)}</dd></div>
           <div className={surface+" p-gutter-sm"}><dt className={muted}>Part affichée</dt><dd className="font-mono">{detail.logical_bytes!==null&&total>0?(detail.logical_bytes/total*100).toLocaleString("fr-FR",{maximumFractionDigits:1})+" %":"Indisponible"}</dd></div>
           <div className={surface+" p-gutter-sm col-span-2"}><dt className={muted}>Fichiers observés</dt><dd className="font-mono">{detail.file_count.toLocaleString("fr-FR")}</dd></div>
-        </dl></>:<p className={muted}>Sélectionnez un bloc pour afficher ses informations.</p>}
+        </dl>{fileForge?.api&&mode==="folders"&&detail.path!==null&&selected!==null&&report.complete&&!report.cached&&report.status==="completed"&&<button className={secondary} disabled={fileForge.busy} type="button" onClick={()=>void fileForge.choose({kind:"treemap",scan_id:report.scan_id,block_index:selected})}>Ouvrir dans FileForge (lecture seule)</button>}</>:<p className={muted}>Sélectionnez un bloc pour afficher ses informations.</p>}
       </aside>
     </div>
     <div className={surface+" overflow-auto"}><table className="w-full text-left text-body-sm"><thead><tr><th className="p-gutter-md">Groupe</th><th className="p-gutter-md">Fichiers</th><th className="p-gutter-md">Taille logique</th></tr></thead><tbody>
@@ -98,22 +100,24 @@ export function NativeFileTable({state,largeOnly=false}: {state:NativeState;larg
   const [applied,setApplied]=useState<FileFilters>({});
   const [filterError,setFilterError]=useState("");
   const [page,setPage]=useState(0);
-  const [result,setResult]=useState<FilePage|null>(null);
+  const [response,setResponse]=useState<{key:string;value:FilePage}|null>(null);
   const [error,setError]=useState("");
   const [retry,setRetry]=useState(0);
   const scanId=report?.scan_id;
   const ready=!!report&&report.status!=="running"&&report.status!=="failed";
+  const requestKey=JSON.stringify([scanId,ready,sort,page,largeOnly,applied,retry]);
+  const result=response?.key===requestKey?response.value:null;
   useEffect(()=>{
     let cancelled=false;
-    setResult(null);setError("");
+    setResponse(null);setError("");
     if(scanId!==undefined&&ready) state.files(scanId,sort,page,largeOnly,applied).then(data=>{
       if(!cancelled) {
         if(data.scan_id!==scanId||data.page!==page) setError("Page reçue pour un autre scan.");
-        else setResult(data);
+        else setResponse({key:requestKey,value:data});
       }
     }).catch(e=>{if(!cancelled)setError(errorText(e));});
     return()=>{cancelled=true;};
-  },[state.files,scanId,ready,sort,page,largeOnly,applied,retry]);
+  },[state.files,scanId,ready,sort,page,largeOnly,applied,retry,requestKey]);
   const changeSort=(field:"size"|"path"|"date")=>{
     const current=sort.startsWith(field);
     setSort((field+"-"+(current&&sort.endsWith("desc")?"asc":field==="size"||field==="date"?"desc":current?"desc":"asc")) as FileSort);
@@ -161,7 +165,7 @@ export function NativeFileTable({state,largeOnly=false}: {state:NativeState;larg
         <th className="p-gutter-md" aria-sort={sort==="date-asc"?"ascending":sort==="date-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs" onClick={()=>changeSort("date")}>Modifié (UTC) <ArrowDownUp className="w-4 h-4"/></button></th>
         <th className="p-gutter-md text-right" aria-sort={sort==="size-asc"?"ascending":sort==="size-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs text-accent" onClick={()=>changeSort("size")}>Taille <ArrowDownUp className="w-4 h-4"/></button></th>
       </tr></thead><tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-        {result.files.map(file=><tr key={file.path} className="hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high"><td className="p-gutter-md"><span className="text-body-md font-medium break-all">{file.path.split(/[\\/]/).pop()}</span><p className={"font-mono text-mono-sm break-all "+muted}>{file.path}</p></td><td className="p-gutter-md whitespace-nowrap font-mono text-mono-sm">{dateLabel(file.mtime)}</td><td className="p-gutter-md text-right whitespace-nowrap font-mono text-accent">{bytes(file.size)}</td></tr>)}
+        {result.files.map((file,rowIndex)=><tr key={file.path} className="hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high"><td className="p-gutter-md"><span className="text-body-md font-medium break-all">{file.path.split(/[\\/]/).pop()}</span><p className={"font-mono text-mono-sm break-all "+muted}>{file.path}</p>{state.fileForge.api&&report.complete&&!report.cached&&report.status==="completed"&&<button className={secondary} type="button" disabled={state.fileForge.busy} onClick={()=>void state.fileForge.choose({kind:"file_result",scan_id:report.scan_id,sort,page,large_only:largeOnly,filters:applied,row_index:rowIndex})}>Dossier dans FileForge</button>}</td><td className="p-gutter-md whitespace-nowrap font-mono text-mono-sm">{dateLabel(file.mtime)}</td><td className="p-gutter-md text-right whitespace-nowrap font-mono text-accent">{bytes(file.size)}</td></tr>)}
       </tbody></table>
       {result.files.length===0&&<p className={muted+" p-gutter-lg"}>Aucun fichier correspondant.</p>}
       <footer className="flex items-center justify-between p-gutter-md gap-gutter-md">
