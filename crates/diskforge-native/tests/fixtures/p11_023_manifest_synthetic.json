@@ -1,0 +1,38 @@
+{
+  "schema": "draft-synthetic-manifest-v1",
+  "notice": "In-memory data recipes only; no files or real volumes accessed, volume aliases are fictitious.",
+  "source_volume": "fixture_volume_a",
+  "target_volume": "fixture_volume_b",
+  "samples": [
+    {
+      "id": "zero",
+      "recipe": "empty",
+      "byte_length": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "three",
+      "recipe": "ascii_abc",
+      "byte_length": 3,
+      "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    },
+    {
+      "id": "one_block",
+      "recipe": "byte_5a_repeat",
+      "byte_length": 65536,
+      "sha256": "944044fe482bc4e91085c15c5a923a1b9e02eac98d3bce04997d6dbecd2a5b8d"
+    },
+    {
+      "id": "block_plus_one",
+      "recipe": "byte_a5_repeat",
+      "byte_length": 65537,
+      "sha256": "a3253bfa7d790dc6f5d41b75421bcc2c606e8043f9fad4331e8aae0a6c504cfa"
+    },
+    {
+      "id": "collision_sentinel",
+      "recipe": "ascii_existing",
+      "byte_length": 8,
+      "sha256": "afafb16ac47b9b3da9825787ce354896fce376ae6cb1b5a157fa682a122011a1"
+    }
+  ]
+}

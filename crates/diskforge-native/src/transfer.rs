@@ -1,6 +1,7 @@
 //! Copie native par blocs. Le partiel n'est jamais publié par ce module.
 pub mod directory_compare;
 pub mod directory_verify;
+pub mod fileforge_job_view;
 mod journal;
 pub mod operations;
 pub mod reports;
