@@ -76,16 +76,10 @@ pub(crate) struct VolumeBinding {
 #[cfg(windows)]
 impl VolumeBinding {
     fn observe(root: &Path) -> Result<(Self, Dir), VolumeUnavailableReason> {
-        use std::{
-            fs::OpenOptions,
-            os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
-            ptr::null_mut,
-        };
+        use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
         use windows_sys::Win32::Storage::FileSystem::{
-            GetFileInformationByHandle, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
-            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-            FILE_TRAVERSE, SYNCHRONIZE, VOLUME_NAME_GUID,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, SYNCHRONIZE,
         };
         use VolumeUnavailableReason as Reason;
         let raw = root.to_str().ok_or(Reason::InvalidRoot)?;
@@ -112,60 +106,7 @@ impl VolumeBinding {
             .open(root)
             .map_err(|_| Reason::RootOpen)?;
         let dir = Dir::from_std_file(file);
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        let mut filesystem = [0u16; 64];
-        let mut final_name = [0u16; 128];
-        // SAFETY: held read-only directory handle, initialized writable buffers.
-        let n = unsafe {
-            GetFinalPathNameByHandleW(
-                dir.as_raw_handle(),
-                final_name.as_mut_ptr(),
-                final_name.len() as u32,
-                VOLUME_NAME_GUID,
-            )
-        };
-        if n == 0
-            || n as usize >= final_name.len()
-            || !String::from_utf16(&final_name[..n as usize])
-                .ok()
-                .is_some_and(|s| root_guid_matches(&s, &guid))
-        {
-            return Err(Reason::FinalGuid);
-        }
-        if unsafe { GetFileInformationByHandle(dir.as_raw_handle(), &mut info) } == 0 {
-            return Err(Reason::RootInfo);
-        }
-        if unsafe {
-            GetVolumeInformationByHandleW(
-                dir.as_raw_handle(),
-                null_mut(),
-                0,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                filesystem.as_mut_ptr(),
-                filesystem.len() as u32,
-            )
-        } == 0
-        {
-            return Err(Reason::FilesystemInfo);
-        }
-        let end = filesystem
-            .iter()
-            .position(|v| *v == 0)
-            .ok_or(Reason::FilesystemInfo)?;
-        let filesystem =
-            String::from_utf16(&filesystem[..end]).map_err(|_| Reason::FilesystemInfo)?;
-        let file_id = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
-        // CI diagnostic only: no path, volume GUID or identity is emitted.
-        #[cfg(test)]
-        eprintln!("DFU-036 root attribute mask: 0x{:08X}", info.dwFileAttributes);
-        let identity = root_metadata_identity(
-            &filesystem,
-            info.dwFileAttributes,
-            info.dwVolumeSerialNumber,
-            file_id,
-        )?;
+        let identity = root_handle_identity(&dir, &guid)?;
         crate::volume::validate_local_folder(root).map_err(|_| Reason::VolumeChanged)?;
         if !volume_guid(raw)
             .map_err(|_| Reason::VolumeChanged)?
@@ -193,12 +134,95 @@ impl VolumeBinding {
         }
         Ok(dir)
     }
+    /// Revalidate the held handle against this explicitly selected volume,
+    /// never grant this anchor policy to a descendant or generic folder.
+    pub(crate) fn verify_held_root(&self, dir: &Dir) -> Result<(u64, u64), String> {
+        use VolumeUnavailableReason as Reason;
+        let raw = self
+            .root
+            .to_str()
+            .ok_or_else(|| Reason::InvalidRoot.message().to_owned())?;
+        let verify_mapping = || {
+            crate::volume::validate_local_folder(&self.root)?;
+            if !volume_guid(raw)?.eq_ignore_ascii_case(&self.guid) {
+                return Err(Reason::VolumeChanged.message().to_owned());
+            }
+            Ok(())
+        };
+        verify_mapping()?;
+        let identity = root_handle_identity(dir, &self.guid).map_err(|r| r.message().to_owned())?;
+        if identity != self.identity {
+            return Err(Reason::RootIdentity.message().to_owned());
+        }
+        verify_mapping()?;
+        Ok(identity)
+    }
     pub(crate) fn root(&self) -> &Path {
         &self.root
     }
     pub(crate) fn identity(&self) -> (u64, u64) {
         self.identity
     }
+}
+#[cfg(windows)]
+fn root_handle_identity(dir: &Dir, guid: &str) -> Result<(u64, u64), VolumeUnavailableReason> {
+    use std::{os::windows::io::AsRawHandle, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
+        BY_HANDLE_FILE_INFORMATION, VOLUME_NAME_GUID,
+    };
+    use VolumeUnavailableReason as Reason;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    let mut filesystem = [0u16; 64];
+    let mut final_name = [0u16; 128];
+    // SAFETY: held read-only directory handle, initialized writable buffers.
+    let n = unsafe {
+        GetFinalPathNameByHandleW(
+            dir.as_raw_handle(),
+            final_name.as_mut_ptr(),
+            final_name.len() as u32,
+            VOLUME_NAME_GUID,
+        )
+    };
+    if n == 0
+        || n as usize >= final_name.len()
+        || !String::from_utf16(&final_name[..n as usize])
+            .ok()
+            .is_some_and(|s| root_guid_matches(&s, guid))
+    {
+        return Err(Reason::FinalGuid);
+    }
+    if unsafe { GetFileInformationByHandle(dir.as_raw_handle(), &mut info) } == 0 {
+        return Err(Reason::RootInfo);
+    }
+    if unsafe {
+        GetVolumeInformationByHandleW(
+            dir.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            filesystem.as_mut_ptr(),
+            filesystem.len() as u32,
+        )
+    } == 0
+    {
+        return Err(Reason::FilesystemInfo);
+    }
+    let end = filesystem
+        .iter()
+        .position(|v| *v == 0)
+        .ok_or(Reason::FilesystemInfo)?;
+    let filesystem = String::from_utf16(&filesystem[..end]).map_err(|_| Reason::FilesystemInfo)?;
+    let file_id = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
+    let identity = root_metadata_identity(
+        &filesystem,
+        info.dwFileAttributes,
+        info.dwVolumeSerialNumber,
+        file_id,
+    )?;
+    Ok(identity)
 }
 #[cfg(any(windows, test))]
 fn root_guid_matches(final_name: &str, guid: &str) -> bool {
@@ -217,7 +241,15 @@ fn root_metadata_identity(
     if filesystem != "NTFS" {
         return Err(Reason::UnsupportedFormat);
     }
-    if attributes & 0x10 == 0 || crate::path_policy::forbidden_content_attributes(attributes) {
+    // A real NTFS drive root is a directory anchor, not a catalog entry.
+    // ARM64 CI measured 0x16 (DIRECTORY | HIDDEN | SYSTEM). Only the
+    // GUID-verified local root handle may carry these flags. Descendants
+    // continue through the strict normal directory/content policies.
+    // Explicit allowlist also rejects devices, reparse, offline, encrypted,
+    // recall and unknown flags instead of interpreting them as ordinary.
+    const DIRECTORY: u32 = 0x10;
+    const ANCHOR_FLAGS: u32 = DIRECTORY | 0x1 | 0x2 | 0x4 | 0x20;
+    if attributes & DIRECTORY == 0 || attributes & !ANCHOR_FLAGS != 0 {
         return Err(Reason::RootAttributes);
     }
     if file_id == 0 {
@@ -610,7 +642,15 @@ mod tests {
             root_metadata_identity("exFAT", 0x10, 4, 5),
             Err(Reason::UnsupportedFormat)
         );
-        for attr in [0x4, 0x400, 0x1000, 0x4000, 0x40000, 0x400000] {
+        assert_eq!(root_metadata_identity("NTFS", 0x16, 4, 5), Ok((4, 5)));
+        for flags in [0x11, 0x12, 0x14, 0x30, 0x36] {
+            assert_eq!(root_metadata_identity("NTFS", flags, 4, 5), Ok((4, 5)));
+        }
+        // Every other bit is rejected, including DEVICE, REPARSE and unknown.
+        for attr in [
+            0x40, 0x80, 0x100, 0x200, 0x400, 0x800, 0x1000, 0x2000, 0x4000, 0x8000, 0x10000,
+            0x40000, 0x400000, 0x80000000,
+        ] {
             assert_eq!(
                 root_metadata_identity("NTFS", 0x10 | attr, 4, 5),
                 Err(Reason::RootAttributes)
@@ -639,11 +679,28 @@ mod tests {
         };
         let root = PathBuf::from(format!("{}:\\", char::from(letter)));
         // No listing, scan, profile discovery or content access.
-        let (binding, _held) =
+        let (binding, held) =
             VolumeBinding::observe(&root).expect("Identité NTFS du lecteur de test");
-        assert_eq!(binding.root(), root);
-        assert_ne!(binding.identity().1, 0);
-        let _reopened = binding.reopen().expect("Réouverture de la même identité");
+        assert!(binding.root() == root);
+        assert!(binding.identity().1 != 0);
+        let reopened = binding.reopen().expect("Réouverture de la même identité");
+        assert!(binding.verify_held_root(&held).unwrap() == binding.identity());
+        assert!(binding.verify_held_root(&reopened).unwrap() == binding.identity());
+        let mut wrong_id = binding.clone();
+        wrong_id.identity.1 ^= 1;
+        assert!(wrong_id.verify_held_root(&held).is_err());
+        let mut wrong_guid = binding.clone();
+        wrong_guid.guid = r"\\?\Volume{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}\".into();
+        assert!(wrong_guid.verify_held_root(&held).is_err());
+        let scope = VolumeScope::new(binding.root().to_owned(), binding.identity(), None);
+        let catalog = NativeCatalog::from_verified_volume(&binding, held, scope)
+            .expect("Catalogue de racine en lecture seule");
+        assert_eq!(catalog.breadcrumb(None).unwrap().len(), 1);
+        assert!(
+            catalog.checked_root_path().is_err(),
+            "Pas d'autorité d’écriture"
+        );
+        // Neither the real drive contents nor user profile are enumerated.
     }
     #[test]
     fn forged_path_or_unissued_token_cannot_select_a_volume() {
