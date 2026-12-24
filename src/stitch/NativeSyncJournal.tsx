@@ -1,9 +1,14 @@
 import {useEffect,useRef,useState} from "react";
 import type {LocalSyncPreviewApi} from "./localSyncPreviewApi";
-import type {ReportRow} from "./reportsApi";
+import type {ReportRow,ReportStatus} from "./reportsApi";
 import {NativeSyncBackup} from "./NativeSyncBackup";
 import {bytes} from "./nativeApi";
 const states=["planned","copying","verified","published","interrupted","failed","verified_unpublished"];
+const statusLabels:Record<ReportStatus,string>={
+  planned:"Planifiée",copying:"Copie en cours",verified:"Vérifiée, publication non confirmée",
+  published:"Publiée",interrupted:"Interrompue",failed:"Échec ou résultat incertain",
+  verified_unpublished:"Vérifiée, publication refusée"
+};
 export function checkedSyncJournal(value:unknown):ReportRow[]{
   if(!Array.isArray(value)||value.length>100)throw Error("Journal SyncForge invalide.");
   let last=Infinity;
@@ -36,7 +41,7 @@ export function NativeSyncJournal({api,disabled,onBusyChange}:{api:LocalSyncPrev
       {(["json","csv"] as const).map(f=><button key={f} type="button" className={button} disabled={disabled||busy||!rows?.length} onClick={()=>void run(f)}>Exporter le journal {f.toUpperCase()}</button>)}
     </div>
     {rows&&<p role="status">{rows.length} opérations identifiées. L’export relit l’état actuel après sélection native, puis demande confirmation.</p>}
-    {!!rows?.length&&<div className="overflow-auto"><table className="w-full text-body-sm"><thead><tr><th scope="col">Opération</th><th scope="col">Statut</th><th scope="col">Octets copiés / total</th></tr></thead><tbody>{rows.map(r=><tr key={r.id}><td>#{r.id}</td><td>{r.status}</td><td>{bytes(r.copied_bytes)} / {bytes(r.total_bytes)}</td></tr>)}</tbody></table></div>}
+    {!!rows?.length&&<div className="overflow-auto"><table className="w-full text-body-sm"><thead><tr><th scope="col">Opération</th><th scope="col">Statut</th><th scope="col">Octets copiés / total</th></tr></thead><tbody>{rows.map(r=><tr key={r.id}><td>#{r.id}</td><td>{statusLabels[r.status]}</td><td>{bytes(r.copied_bytes)} / {bytes(r.total_bytes)}</td></tr>)}</tbody></table></div>}
     {busy&&<p role="status">Attente du journal ou de la confirmation native…</p>}{message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}
   </section>;
 }

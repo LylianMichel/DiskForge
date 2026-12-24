@@ -7,22 +7,22 @@ type Layout={module:"SyncForge"|"HomeCloud";title:string;description:string;tabl
 
 const layouts:Record<string,Layout>={
   synchronisation:{
-    module:"SyncForge",title:"Synchronisation locale C: / D: & appareils",description:"Préparation des paires et observation locale. Aucun appairage, aucune tâche automatique.",
+    module:"SyncForge",title:"Synchronisation locale C: / D: & appareils",description:"Observation locale et préparation des paires. Aucun appairage ni synchronisation automatique.",
     tableTitle:"Paires de synchronisation",columns:["Source / destination","Mode","Taille","État"],empty:"Aucune paire persistante configurée : l’appairage n’est pas encore disponible.",
-    inspector:"Inspecteur de paire",inspectorText:"La comparaison manuelle ne constitue pas un plan exécutable. Aucune surveillance, politique d’exclusion, débit ou appareil connecté n’est supposé.",
-    action:"Nouvelle paire",cards:[{title:"Dossiers locaux",note:"Choix manuel des racines pour l’aperçu."},{title:"Autre appareil",note:"Appairage non disponible."},{title:"Cloud / NAS",note:"Transport non disponible."}]
+    inspector:"Inspecteur de paire",inspectorText:"La comparaison, la surveillance temporaire et l’observation planifiée restent locales et bornées lorsqu’elles sont proposées. Aucune propagation automatique, paire permanente ni appareil connecté n’est supposé.",
+    action:"Nouvelle paire",cards:[{title:"Dossiers locaux",note:"Observation et copies distinctes avec sélection et confirmation natives, sur une installation compatible."},{title:"Autre appareil",note:"Appairage non disponible."},{title:"Cloud / NAS",note:"Transport non disponible."}]
   },
   conflits:{
-    module:"SyncForge",title:"Aperçu des différences & conflits",description:"Observer les différences de noms, types et contenu principal sans écriture.",
+    module:"SyncForge",title:"Aperçu des différences & conflits",description:"Observer les différences de noms, types et contenu principal sans écriture ; conserver des copies distinctes sur décision explicite si la preuve est disponible.",
     tableTitle:"Différences observées",columns:["État","Source relative","Destination relative","Type"],empty:"Aucun rapport de comparaison sélectionné.",
-    inspector:"Résolution des conflits",inspectorText:"Pas de lecture de diff textuel ni de décision exécutable. Conserver une version, dupliquer, propager ou supprimer reste indisponible.",
-    action:"Résoudre les conflits"
+    inspector:"Résolution des conflits",inspectorText:"L’assistant de conservation distincte, lorsqu’il est proposé, demande une confirmation native pour chaque copie. La fusion automatique, la propagation et la suppression restent indisponibles.",
+    action:"Résoudre les conflits automatiquement"
   },
   sauvegardes:{
-    module:"SyncForge",title:"Sauvegardes & historique des versions",description:"Prévu : instantanés, versions, quotas et reprise vérifiée. Aucune sauvegarde de dossier n'est exécutée ici.",
-    tableTitle:"Historique des instantanés",columns:["Instantané","Date / heure","Delta","État"],empty:"Historique de versions indisponible ; aucun instantané confirmé dans ce module.",
-    inspector:"Versions du fichier",inspectorText:"La rétention, les versions et la restauration versionnée ne sont pas encore raccordées. Aucune version fictive affichée.",
-    action:"Nouvel instantané",cards:[{title:"Sauvegardes locales",note:"Versionnement non disponible."},{title:"Système & configuration",note:"Sauvegarde non disponible."},{title:"Archive distante",note:"Transport non disponible."}]
+    module:"SyncForge",title:"Sauvegardes & historique des versions",description:"Les observations de versions et les copies mono-fichier avec quota sont proposées depuis Synchronisation locale sur une installation native compatible. Les instantanés complets de dossiers ne sont pas raccordés ici.",
+    tableTitle:"Historique des instantanés",columns:["Instantané","Date / heure","Delta","État"],empty:"Aucun instantané de dossier confirmé dans cette vue. Le journal des copies mono-fichier est accessible depuis Synchronisation locale.",
+    inspector:"Versions du fichier",inspectorText:"Le journal local propose la récupération d’une copie mono-fichier publiée vers un nouveau dossier vide, après confirmation. La restauration d’instantanés complets reste indisponible.",
+    action:"Nouvel instantané",cards:[{title:"Sauvegardes locales",note:"Copies mono-fichier et observations locales : voir Synchronisation locale."},{title:"Système & configuration",note:"Sauvegarde non disponible."},{title:"Archive distante",note:"Transport non disponible."}]
   },
   homecloud:{
     module:"HomeCloud",title:"Explorateur Cloud & NAS",description:"Stockage réseau à intégrer : navigation, hors-ligne, quota et chiffrement attestés.",
@@ -56,7 +56,7 @@ export function StorageModuleScreen({route,preview}:{route:string;preview?:React
       <button type="button" disabled className="rounded px-gutter-md py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant opacity-70 cursor-not-allowed text-label-lg" aria-label={layout.action+" — indisponible"}>{layout.action} · Indisponible</button>
     </header>
     <main className="flex-1 p-gutter-lg flex flex-col gap-gutter-md">
-      <p role="status" className={panel+" p-gutter-md text-body-md"}>{livePreview?<><ShieldCheck className="w-4 h-4 inline text-accent me-gutter-xs" aria-hidden="true"/>Aperçu local disponible. Synchronisation et actions de résolution indisponibles.</>:<>Indisponible. {layout.description} Cette vue ne lance aucune opération.</>}</p>
+      <p role="status" className={panel+" p-gutter-md text-body-md"}>{livePreview?<><ShieldCheck className="w-4 h-4 inline text-accent me-gutter-xs" aria-hidden="true"/>Aperçu local disponible. Les opérations sur les fichiers nécessitent une sélection et une confirmation natives ; aucune synchronisation automatique ni connexion réseau.</>:<>Indisponible. {layout.description} Cette vue ne lance aucune opération.</>}</p>
       {layout.cards&&<section aria-label="État des services du module" className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-gutter-md">
         {layout.cards.map(c=><article className={panel+" p-gutter-md flex flex-col gap-gutter-sm"} key={c.title}><header className="flex items-center gap-gutter-sm"><Database className="w-4 h-4 text-accent" aria-hidden="true"/><h2 className="font-title text-title-md">{c.title}</h2></header><p className={muted+" text-body-sm"}>{c.note}</p></article>)}
       </section>}
@@ -71,13 +71,14 @@ export function StorageModuleScreen({route,preview}:{route:string;preview?:React
         <aside className={panel+" p-gutter-md flex flex-col gap-gutter-md"} aria-label={layout.inspector}>
           <div className="flex gap-gutter-sm items-center border-b border-light-outline-variant dark:border-dark-outline-variant pb-gutter-sm"><Icon className="w-4 h-4 text-accent" aria-hidden="true"/><h2 className="font-title text-title-md">{layout.inspector}</h2></div>
           <p className={muted+" text-body-sm"}>{layout.inspectorText}</p>
-          <div className="p-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high rounded"><p className="text-label-lg">Aucun effet autorisé</p><p className={muted+" text-body-sm"}>Les actions futures restent désactivées tant que leur moteur réel n’est pas validé.</p></div>
+          <div className="p-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high rounded"><p className="text-label-lg">{livePreview?"Actions locales explicites":"Aucun effet autorisé"}</p><p className={muted+" text-body-sm"}>{livePreview?"Les écritures proposées exigent une confirmation native. Les actions futures restent désactivées.":"Les actions futures restent désactivées tant que leur moteur réel n’est pas validé."}</p></div>
         </aside>
       </div>
+      {key==="sauvegardes"&&<a href="#/synchronisation" className="text-accent underline self-start">Accéder aux copies et au journal SyncForge</a>}
       <a href="#/dashboard" className="text-accent underline self-start">Retour au tableau de bord</a>
     </main>
     <footer className="sticky bottom-0 flex justify-between flex-wrap gap-gutter-sm px-gutter-lg py-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-      <span>{layout.module} • {livePreview?"Aperçu local, lecture seule":"Moteur non disponible"}</span><span>DiskForge Ultimate • aucune télémétrie fictive</span>
+      <span>{layout.module} • {livePreview?"Outils locaux, actions à confirmer":key==="sauvegardes"?"Instantanés complets non raccordés":"Moteur non disponible"}</span><span>DiskForge Ultimate • aucune télémétrie fictive</span>
     </footer>
   </div>;
 }
