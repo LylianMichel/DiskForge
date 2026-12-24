@@ -25,3 +25,6 @@ mod backup;
 pub mod transport_policy;
 
 pub mod rate_limit;
+
+#[cfg(target_os = "linux")]
+pub mod durable;
