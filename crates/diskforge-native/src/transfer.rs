@@ -2,6 +2,7 @@
 pub mod directory_compare;
 pub mod directory_verify;
 mod journal;
+pub mod operations;
 pub mod reports;
 mod session;
 pub use journal::TransferRecord;
