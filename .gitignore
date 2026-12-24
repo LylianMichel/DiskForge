@@ -29,3 +29,8 @@ exports/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# HomeCloud : environnement de serveur local dédié (jamais de données réelles dans Git)
+.homecloud-local/
+homecloud-local/
+*.pgpass

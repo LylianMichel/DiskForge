@@ -139,3 +139,5 @@ impl Inventory for FixtureInventory {
 }
 
 pub mod syncforge;
+
+pub mod homecloud;
