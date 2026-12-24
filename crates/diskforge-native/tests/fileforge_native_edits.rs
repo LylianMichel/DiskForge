@@ -367,6 +367,7 @@ fn ntfs_move_stale_or_linked_source_and_stale_destination_refused() {
     fs::create_dir(f.0.join("target")).unwrap();
     let state = NativeFileForgeState::default();
     let root = select(&state, &f);
+    let source = row(&state, &root, "source.txt");
     let linked = row(&state, &root, "linked.txt");
     let target = row(&state, &root, "target");
     assert!(state
