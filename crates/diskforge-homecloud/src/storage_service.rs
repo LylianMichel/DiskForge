@@ -1869,4 +1869,109 @@ pub(crate) mod tests {
             Err(ShareError::Refused)
         );
     }
+    #[test]
+    fn share_idor_matrix_never_leaks_global_or_same_owner_siblings() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let f = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "share.txt",
+                1,
+                proof(b"s").as_str(),
+                &mut &b"s"[..],
+            )
+            .unwrap()
+            .file;
+        let sibling = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "sibling.txt",
+                1,
+                proof(b"x").as_str(),
+                &mut &b"x"[..],
+            )
+            .unwrap()
+            .file;
+        let foreign = service
+            .upload(
+                tb.bearer(),
+                &fb,
+                "foreign.txt",
+                1,
+                proof(b"y").as_str(),
+                &mut &b"y"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = service.observe_file(ta.bearer(), &f).unwrap().revision;
+        let grant = service
+            .create_share(
+                ta.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let token = grant.token.bearer();
+        let missing = FileId::new("nonexistent-fixture").unwrap();
+        let mut out = Vec::new();
+        for other in [&sibling, &foreign, &missing] {
+            assert_eq!(
+                service.shared_download(token, other, SharePermission::Read, &mut out),
+                Err(ShareError::Refused)
+            );
+        }
+        for raw in [
+            "../secret",
+            "/etc/passwd",
+            "C:\\path",
+            "..%2fsecret",
+            "a/b",
+            "a\\b",
+        ] {
+            assert!(FileId::new(raw).is_err());
+        }
+        assert_eq!(service.roots(token), Err(StorageError::Refused));
+        assert_eq!(service.files(token, &fa), Err(StorageError::Refused));
+        assert_eq!(service.files(token, &fb), Err(StorageError::Refused));
+        assert_eq!(
+            service.observe_file(token, &f),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.list_versions(token, &f),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(service.list_trash(token), Err(OrganizationError::Refused));
+        assert_eq!(
+            service.download(token, &f, &mut out),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            service.trash_file(token, &f, rev, true),
+            Err(OrganizationError::Refused)
+        );
+        assert!(out.is_empty());
+        service
+            .shared_download(token, &f, SharePermission::Read, &mut out)
+            .unwrap();
+        assert_eq!(out, b"s");
+        let updated = service
+            .organize_file(ta.bearer(), &f, rev, &fa, "renamed.txt")
+            .unwrap();
+        assert!(updated.revision > rev);
+        out.clear();
+        assert_eq!(
+            service.shared_download(token, &f, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert!(out.is_empty());
+        assert_eq!(service.share_audit(tb.bearer()).unwrap(), Vec::new());
+    }
 }
