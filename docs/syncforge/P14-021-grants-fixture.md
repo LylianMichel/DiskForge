@@ -1,0 +1,5 @@
+# #159 P14-021 — dossier par appareil (simulation)
+S18 P0 IA; dépend #158/#157. MockGrant vérifie paire active fictive, requester, local_side, share et dossier scoped, génération, révision, expiration, révocation, opération metadata/send/receive et sens A→B/B→A/bidirectionnel. DELETE toujours refusé. EligibleFixtureOnly signifie corrélation d'observations synthétiques, pas grant/permission OS; ni chemins, handles, grants réels ni tokens persistés. 3 tests purs ciblés. Futur adapter natif revalide root/identité/cert/grants à chaque effet après consentement distinct, sans utiliser ce résultat mock comme autorité. Pas de réseau/transport.
+
+
+Préparation test-only : `crates/diskforge-native/tests/support/syncforge_transport_mock/` dans le même runner fixture S17/18. Contrats S15 réutilisés, limites S17 importées, aucune nouvelle permission, socket, transport ou crypto. Rejeu : `cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --test syncforge_protocol_preparation`. Les résultats historiques du harness privé ne sont pas une preuve native Windows ni une validation de cette branche. PENDING.
