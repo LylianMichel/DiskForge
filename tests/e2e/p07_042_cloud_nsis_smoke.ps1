@@ -149,6 +149,10 @@ $proof = [ordered]@{
     )).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     provenance_same_run = $false
     installer_sha256 = $null
+    build_app_sha256 = $null
+    expected_nsis_app_sha256 = $null
+    tauri_cli = $null
+    bundle_transform = $null
     installed_app_sha256 = $null
     install_current_user = 'not-run'
     installed_app_pe = 'not-run'
@@ -188,7 +192,11 @@ try {
     $meta = Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json
     if ($meta.commit -cne $head -or $meta.target -cne $target -or $meta.status -cne 'candidate-unsigned' -or
         $meta.installer -cnotmatch '^[A-Za-z0-9._-]+-setup\.exe$' -or
-        $meta.installer_sha256 -notmatch '^[0-9A-Fa-f]{64}$' -or $meta.app_sha256 -notmatch '^[0-9A-Fa-f]{64}$') {
+        $meta.installer_sha256 -notmatch '^[0-9A-Fa-f]{64}$' -or $meta.app_sha256 -notmatch '^[0-9A-Fa-f]{64}$' -or
+        $meta.nsis_app_sha256 -notmatch '^[0-9A-Fa-f]{64}$' -or $meta.nsis_app_sha256 -eq $meta.app_sha256 -or
+        $meta.tauri_cli -cne '2.13.1' -or $meta.bundle_transform -cne 'tauri-2.13.1-UNK-to-NSS-once' -or
+        $meta.app_certificate_table_absent -ne $true -or $meta.app_size -le 0 -or
+        $meta.bundle_marker_offset -lt 0 -or ($meta.bundle_marker_offset + 27) -gt $meta.app_size) {
         throw 'Provenance, cible, nom ou empreintes de build invalides.'
     }
     $files = @(Get-ChildItem -LiteralPath $artifact -Force)
@@ -203,6 +211,10 @@ try {
     if ($sums -cne "$setupHash  $($meta.installer)") { throw 'Fiche SHA256SUMS incohérente.' }
     $proof.provenance_same_run = $true
     $proof.installer_sha256 = $setupHash
+    $proof.build_app_sha256 = $meta.app_sha256
+    $proof.expected_nsis_app_sha256 = $meta.nsis_app_sha256
+    $proof.tauri_cli = $meta.tauri_cli
+    $proof.bundle_transform = $meta.bundle_transform
 
     $stage = 'preflight'
     $local = Assert-PlainDirectory $env:LOCALAPPDATA
@@ -219,10 +231,10 @@ try {
 
     $stage = 'installation'
     Invoke-Nsis $installer
-    Assert-AppInstalled $exe $appDir $meta.app_sha256 $expectedPe
+    $proof.installed_app_sha256 = Get-Sha $exe
+    Assert-AppInstalled $exe $appDir $meta.nsis_app_sha256 $expectedPe
     $proof.install_current_user = 'verified'
     $proof.installed_app_pe = 'verified'
-    $proof.installed_app_sha256 = Get-Sha $exe
 
     $stage = 'fixtures'
     if (-not (Test-Path -LiteralPath $dataDir)) {
@@ -294,7 +306,8 @@ try {
 
     $stage = 'reinstallation'
     Invoke-Nsis $installer
-    Assert-AppInstalled $exe $appDir $meta.app_sha256 $expectedPe
+    $proof.installed_app_sha256 = Get-Sha $exe
+    Assert-AppInstalled $exe $appDir $meta.nsis_app_sha256 $expectedPe
     $proof.reinstall = 'verified'
     Assert-Fixture $fixture $fixtureHash
     $proof.app_local_fixture_after_reinstall = 'same-sha256'
@@ -326,6 +339,7 @@ try {
     }
     throw
 } finally {
+    Write-Host ('NSIS_SMOKE_PROOF ' + ($proof | ConvertTo-Json -Compress -Depth 5))
     $proof | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $proofDir 'nsis-smoke.json') -Encoding utf8
     if ($env:GITHUB_STEP_SUMMARY) {
         @(

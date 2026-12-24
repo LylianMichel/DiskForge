@@ -132,6 +132,20 @@ jobs:
           Copy-Item -LiteralPath $setups[0].FullName -Destination $out.FullName
           $setupHash = (Get-FileHash -LiteralPath $setups[0].FullName -Algorithm SHA256).Hash
           $appHash = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash
+          # Tauri CLI 2.13.1 restores its original executable after bundling.
+          # Derive the exact expected unsigned NSIS payload from that independent build EXE.
+          $cliVersion = (Get-Content -LiteralPath 'node_modules/@tauri-apps/cli/package.json' -Raw | ConvertFrom-Json).version
+          python tests/e2e/p07_042_nsis_payload_hash.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Self-test de dérivation NSIS échoué' }
+          $payloadJson = python tests/e2e/p07_042_nsis_payload_hash.py --binary $app --cli-version $cliVersion --target $env:DISKFORGE_TARGET
+          if ($LASTEXITCODE -ne 0) { throw 'Dérivation indépendante du payload NSIS échouée' }
+          $payload = $payloadJson | ConvertFrom-Json
+          if ($payload.app_sha256 -cne $appHash -or $payload.nsis_app_sha256 -ceq $appHash -or -not $payload.app_certificate_table_absent) {
+            throw 'Preuve de build NSIS incohérente'
+          }
+          Write-Host "SHA256 build brut : $appHash"
+          Write-Host "SHA256 payload NSIS attendu : $($payload.nsis_app_sha256)"
+          Write-Host "SHA256 installateur : $setupHash"
           "$setupHash  $($setups[0].Name)" | Set-Content -LiteralPath (Join-Path $out.FullName 'SHA256SUMS.txt') -Encoding ascii
           $commit = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0) { throw 'Commit inconnu' }
@@ -139,6 +153,12 @@ jobs:
             commit = $commit
             target = $env:DISKFORGE_TARGET
             app_sha256 = $appHash
+            nsis_app_sha256 = $payload.nsis_app_sha256
+            tauri_cli = $payload.tauri_cli
+            app_size = $payload.app_size
+            bundle_marker_offset = $payload.bundle_marker_offset
+            bundle_transform = $payload.bundle_transform
+            app_certificate_table_absent = $payload.app_certificate_table_absent
             installer_sha256 = $setupHash
             installer = $setups[0].Name
             status = 'candidate-unsigned'
