@@ -137,3 +137,5 @@ impl Inventory for FixtureInventory {
             .collect())
     }
 }
+
+pub mod syncforge;
