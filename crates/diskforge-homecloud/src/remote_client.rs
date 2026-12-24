@@ -1,5 +1,6 @@
-//! Optional native read-only connector to an explicitly selected HTTPS loopback
-//! instance. No desktop activation, DNS, proxy, redirects, file paths or secret storage.
+//! Optional native connector to an explicitly selected HTTPS loopback instance.
+//! Read-only exploration and one explicit bounded upload from trusted Rust.
+//! No desktop activation, DNS, proxy, redirects, file paths or secret storage.
 use diskforge_domain::{
     homecloud::contract::{AccountId, DisplayName, FileId, FolderId},
     syncforge::sync_contract::Digest,
@@ -30,6 +31,8 @@ const MAX_CERT: usize = 64 * 1024;
 const MAX_JSON: usize = 64 * 1024;
 const MAX_ROWS: usize = 128;
 const MAX_FILE: usize = 16 * 1024 * 1024;
+/// Same conservative size bound as the existing loopback upload route.
+pub const MAX_UPLOAD_BYTES: usize = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClientError {
@@ -58,9 +61,54 @@ pub struct VerifiedDownload {
     pub digest: Digest,
     pub bytes: Zeroizing<Vec<u8>>,
 }
+/// A consumed, memory-only payload. The caller must acquire the bytes through
+/// an independently authorized native selection; this type never opens a path.
+/// A renderer cannot deserialize this as a source permission.
+pub struct PreparedUpload {
+    bytes: Zeroizing<Vec<u8>>,
+    source_digest: Digest,
+}
+impl PreparedUpload {
+    pub fn from_verified_bytes(
+        bytes: Zeroizing<Vec<u8>>,
+        expected: Digest,
+    ) -> Result<Self, ClientError> {
+        if bytes.len() > MAX_UPLOAD_BYTES {
+            return Err(ClientError::Limit);
+        }
+        if encode_hex(&Sha256::digest(&*bytes)).as_str() != expected.as_str() {
+            return Err(ClientError::Integrity);
+        }
+        Ok(Self {
+            bytes,
+            source_digest: expected,
+        })
+    }
+}
+
+/// A valid 201 reply acknowledges the server's reported ID and size.
+/// source_digest is the locally verified SOURCE hash, not a server signature
+/// or an independent proof of persistence. A fresh read can check it again.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UploadReceipt {
+    pub id: FileId,
+    pub size_bytes: u64,
+    pub source_digest: Digest,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UploadError {
+    /// Local preflight refusal, or explicit refusal from the server. Does not
+    /// imply rollback of every possible server-side staging/quota side effect.
+    Rejected(ClientError),
+    /// Lost/malformed response or interrupted mutation. Never retry
+    /// automatically; reconnect and independently inspect the destination.
+    OutcomeUnconfirmed,
+}
+
 struct Session {
     bearer: Zeroizing<[u8; 32]>,
     roots: BTreeSet<FolderId>,
+    observed_folder: Option<FolderId>,
     files: BTreeMap<FileId, RemoteFile>,
 }
 pub struct HomeCloudClient {
@@ -73,6 +121,15 @@ impl AsRef<[u8]> for SecretBody {
     fn as_ref(&self) -> &[u8] {
         self.0.as_slice()
     }
+}
+enum BodyFormat<'a> {
+    Empty,
+    Json,
+    Upload {
+        folder: &'a FolderId,
+        label: &'a DisplayName,
+        digest: &'a Digest,
+    },
 }
 struct NetworkResponse {
     headers: HeaderMap,
@@ -213,6 +270,39 @@ fn parse_files(body: &[u8]) -> Result<Vec<RemoteFile>, ClientError> {
     }
     Ok(result)
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UploadReply {
+    id: String,
+    size: u64,
+}
+fn parse_upload_reply(
+    response: &NetworkResponse,
+    expected_size: u64,
+    previous: &BTreeMap<FileId, RemoteFile>,
+    source_digest: Digest,
+) -> Result<UploadReceipt, ClientError> {
+    HomeCloudClient::json_response(response)?;
+    let wire: UploadReply =
+        serde_json::from_slice(&response.body).map_err(|_| ClientError::Protocol)?;
+    let id = FileId::new(&wire.id).map_err(|_| ClientError::Protocol)?;
+    if wire.size != expected_size || previous.contains_key(&id) {
+        return Err(ClientError::Integrity);
+    }
+    Ok(UploadReceipt {
+        id,
+        size_bytes: wire.size,
+        source_digest,
+    })
+}
+fn upload_failure(error: ClientError) -> UploadError {
+    match error {
+        ClientError::Offline | ClientError::Protocol | ClientError::Integrity => {
+            UploadError::OutcomeUnconfirmed
+        }
+        other => UploadError::Rejected(other),
+    }
+}
 fn verify_download(r: NetworkResponse, expected: u64) -> Result<VerifiedDownload, ClientError> {
     if one(&r.headers, "content-type")? != "application/octet-stream"
         || r.body.len() as u64 != expected
@@ -281,12 +371,17 @@ impl HomeCloudClient {
         path: &str,
         bearer: Option<&[u8]>,
         body: Zeroizing<Vec<u8>>,
-        json: bool,
+        format: BodyFormat<'_>,
         expected: StatusCode,
         max: usize,
     ) -> Result<NetworkResponse, ClientError> {
         // Only internal typed callers construct routes; never expose raw route API.
         if !path.starts_with("/v1/") || path.contains(['?', '#', '%', '\\']) {
+            return Err(ClientError::Refused);
+        }
+        if matches!(&format, BodyFormat::Upload { .. })
+            != (method == Method::POST && path == "/v1/upload")
+        {
             return Err(ClientError::Refused);
         }
         let operation = async {
@@ -316,9 +411,25 @@ impl HomeCloudClient {
                 .uri(path)
                 .header(header::HOST, self.address.to_string())
                 .header(header::CONNECTION, "close");
-            if json {
-                request = request.header(header::CONTENT_TYPE, "application/json");
-            }
+            request = match format {
+                BodyFormat::Empty => request,
+                BodyFormat::Json => request.header(header::CONTENT_TYPE, "application/json"),
+                BodyFormat::Upload {
+                    folder,
+                    label,
+                    digest,
+                } => {
+                    if body.len() > MAX_UPLOAD_BYTES {
+                        return Err(ClientError::Limit);
+                    }
+                    request
+                        .header(header::CONTENT_TYPE, "application/octet-stream")
+                        .header(header::CONTENT_LENGTH, body.len().to_string())
+                        .header("x-homecloud-folder", folder.as_str())
+                        .header("x-homecloud-label", label.as_str())
+                        .header("x-homecloud-sha256", digest.as_str())
+                }
+            };
             if let Some(bearer) = bearer {
                 let hex = encode_hex(bearer);
                 let mut value = Zeroizing::new(String::from("Bearer "));
@@ -342,12 +453,19 @@ impl HomeCloudClient {
             {
                 return Err(ClientError::Protocol);
             }
+            // After a 201, an oversized response is a protocol failure,
+            // not a server 413/refusal: storage may already have committed.
+            let response_limit = if expected == StatusCode::CREATED {
+                ClientError::Protocol
+            } else {
+                ClientError::Limit
+            };
             let length = if response.headers().contains_key(header::CONTENT_LENGTH) {
                 let n = one(response.headers(), "content-length")?
                     .parse::<usize>()
                     .map_err(|_| ClientError::Protocol)?;
                 if n > max {
-                    return Err(ClientError::Limit);
+                    return Err(response_limit);
                 }
                 Some(n)
             } else {
@@ -359,7 +477,7 @@ impl HomeCloudClient {
                 let frame = frame.map_err(|_| ClientError::Offline)?;
                 let data = frame.into_data().map_err(|_| ClientError::Protocol)?;
                 if bytes.len().checked_add(data.len()).is_none_or(|n| n > max) {
-                    return Err(ClientError::Limit);
+                    return Err(response_limit);
                 }
                 bytes.extend_from_slice(&data);
             }
@@ -402,7 +520,7 @@ impl HomeCloudClient {
                     "/v1/health",
                     None,
                     Zeroizing::new(vec![]),
-                    false,
+                    BodyFormat::Empty,
                     StatusCode::OK,
                     MAX_JSON,
                 )
@@ -443,7 +561,7 @@ impl HomeCloudClient {
                 "/v1/login",
                 None,
                 body,
-                true,
+                BodyFormat::Json,
                 StatusCode::OK,
                 1024,
             )
@@ -454,6 +572,7 @@ impl HomeCloudClient {
         self.session = Some(Session {
             bearer,
             roots: BTreeSet::new(),
+            observed_folder: None,
             files: BTreeMap::new(),
         });
         Ok(())
@@ -461,6 +580,7 @@ impl HomeCloudClient {
     pub async fn roots(&mut self) -> Result<Vec<RemoteRoot>, ClientError> {
         if let Some(session) = self.session.as_mut() {
             session.roots.clear();
+            session.observed_folder = None;
             session.files.clear();
         }
         let result = async {
@@ -471,7 +591,7 @@ impl HomeCloudClient {
                     "/v1/roots",
                     Some(&*session.bearer),
                     Zeroizing::new(vec![]),
-                    false,
+                    BodyFormat::Empty,
                     StatusCode::OK,
                     MAX_JSON,
                 )
@@ -489,18 +609,12 @@ impl HomeCloudClient {
     pub async fn files(&mut self, folder: &FolderId) -> Result<Vec<RemoteFile>, ClientError> {
         // A raw opaque ID is not a scope grant: require observed root in
         // current session before sending a request at all.
-        if !self
-            .session
-            .as_ref()
-            .is_some_and(|s| s.roots.contains(folder))
-        {
+        let session = self.session.as_mut().ok_or(ClientError::Refused)?;
+        session.observed_folder = None;
+        session.files.clear();
+        if !session.roots.contains(folder) {
             return Err(ClientError::Refused);
         }
-        self.session
-            .as_mut()
-            .ok_or(ClientError::Refused)?
-            .files
-            .clear();
         let result = async {
             let session = self.session.as_ref().ok_or(ClientError::Refused)?;
             let path = format!("/v1/folders/{}", folder.as_str());
@@ -510,7 +624,7 @@ impl HomeCloudClient {
                     &path,
                     Some(&*session.bearer),
                     Zeroizing::new(vec![]),
-                    false,
+                    BodyFormat::Empty,
                     StatusCode::OK,
                     MAX_JSON,
                 )
@@ -520,10 +634,78 @@ impl HomeCloudClient {
         }
         .await;
         let result = self.guard(result)?;
-        self.session.as_mut().ok_or(ClientError::Refused)?.files =
-            result.iter().map(|r| (r.id.clone(), r.clone())).collect();
+        let session = self.session.as_mut().ok_or(ClientError::Refused)?;
+        session.observed_folder = Some(folder.clone());
+        session.files = result.iter().map(|r| (r.id.clone(), r.clone())).collect();
         Ok(result)
     }
+
+    /// Trusted native caller only, after distinct explicit write confirmation.
+    /// The folder must be in the current observed roots AND be the latest
+    /// successfully listed folder. An opaque ID alone is not write authority.
+    /// The server independently rechecks its real ACL, name, quota and digest.
+    /// This method only creates a new file, never replaces one.
+    pub async fn upload_new(
+        &mut self,
+        folder: &FolderId,
+        label: &DisplayName,
+        payload: PreparedUpload,
+    ) -> Result<UploadReceipt, UploadError> {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or(UploadError::Rejected(ClientError::Refused))?;
+        if !session.roots.contains(folder)
+            || session.observed_folder.as_ref() != Some(folder)
+            || session
+                .files
+                .values()
+                .any(|row| row.label.as_str().eq_ignore_ascii_case(label.as_str()))
+        {
+            return Err(UploadError::Rejected(ClientError::Refused));
+        }
+        // Move the entire session out BEFORE the await. Dropping/cancelling
+        // this future cannot resurrect a stale bearer or observation. Every
+        // unsuccessful mutation attempt requires an explicit new session.
+        let mut session = self
+            .session
+            .take()
+            .ok_or(UploadError::Rejected(ClientError::Refused))?;
+        session.observed_folder = None;
+        let previous = std::mem::take(&mut session.files);
+        let PreparedUpload {
+            bytes,
+            source_digest,
+        } = payload;
+        let expected_size = bytes.len() as u64;
+        let result = async {
+            let response = self
+                .request(
+                    Method::POST,
+                    "/v1/upload",
+                    Some(&*session.bearer),
+                    bytes,
+                    BodyFormat::Upload {
+                        folder,
+                        label,
+                        digest: &source_digest,
+                    },
+                    StatusCode::CREATED,
+                    MAX_JSON,
+                )
+                .await?;
+            parse_upload_reply(&response, expected_size, &previous, source_digest)
+        }
+        .await;
+        match result {
+            Ok(receipt) => {
+                self.session = Some(session);
+                Ok(receipt)
+            }
+            Err(error) => Err(upload_failure(error)),
+        }
+    }
+
     pub async fn download(&mut self, file: &FileId) -> Result<VerifiedDownload, ClientError> {
         let expected = self
             .session
@@ -540,7 +722,7 @@ impl HomeCloudClient {
                     &path,
                     Some(&*session.bearer),
                     Zeroizing::new(vec![]),
-                    false,
+                    BodyFormat::Empty,
                     StatusCode::OK,
                     expected as usize,
                 )
@@ -562,7 +744,7 @@ impl HomeCloudClient {
                 "/v1/logout",
                 Some(&*session.bearer),
                 Zeroizing::new(vec![]),
-                false,
+                BodyFormat::Empty,
                 StatusCode::NO_CONTENT,
                 0,
             )
@@ -576,6 +758,116 @@ impl HomeCloudClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn upload_payload_and_receipt_validate_exact_size_hash_and_id() {
+        let expected = Digest::new(encode_hex(&Sha256::digest(b"abc")).as_str()).unwrap();
+        assert!(PreparedUpload::from_verified_bytes(
+            Zeroizing::new(b"abc".to_vec()),
+            expected.clone(),
+        )
+        .is_ok());
+        assert!(matches!(
+            PreparedUpload::from_verified_bytes(Zeroizing::new(b"abd".to_vec()), expected.clone()),
+            Err(ClientError::Integrity)
+        ));
+        assert!(matches!(
+            PreparedUpload::from_verified_bytes(
+                Zeroizing::new(vec![0; MAX_UPLOAD_BYTES + 1]),
+                expected.clone()
+            ),
+            Err(ClientError::Limit)
+        ));
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", HeaderValue::from_static("application/json"));
+        let make_response = |body: &[u8]| NetworkResponse {
+            headers: headers.clone(),
+            body: Zeroizing::new(body.to_vec()),
+        };
+        let empty = BTreeMap::new();
+        let reply = make_response(br#"{"id":"new-file","size":3}"#);
+        let receipt = parse_upload_reply(&reply, 3, &empty, expected.clone()).unwrap();
+        assert_eq!(receipt.source_digest, expected);
+        assert_eq!(receipt.size_bytes, 3);
+        assert_eq!(receipt.id.as_str(), "new-file");
+        for bad in [
+            br#"{"id":"../private","size":3}"#.as_slice(),
+            br#"{"id":"new-file","size":4}"#.as_slice(),
+            br#"{"id":"new-file","size":3,"size":3}"#.as_slice(),
+            br#"{"id":"new-file","size":3,"digest":"unexpected"}"#.as_slice(),
+            br#"{"id":"new-file"}"#.as_slice(),
+        ] {
+            let error =
+                parse_upload_reply(&make_response(bad), 3, &empty, expected.clone()).unwrap_err();
+            assert_eq!(upload_failure(error), UploadError::OutcomeUnconfirmed);
+        }
+        let id = FileId::new("new-file").unwrap();
+        let previous = BTreeMap::from([(
+            id.clone(),
+            RemoteFile {
+                id,
+                label: DisplayName::new("old.txt").unwrap(),
+                size_bytes: Some(3),
+            },
+        )]);
+        assert_eq!(
+            parse_upload_reply(&reply, 3, &previous, expected),
+            Err(ClientError::Integrity)
+        );
+        assert_eq!(
+            upload_failure(ClientError::Offline),
+            UploadError::OutcomeUnconfirmed
+        );
+        assert_eq!(
+            upload_failure(ClientError::Limit),
+            UploadError::Rejected(ClientError::Limit)
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_drops_mutation_session_without_replay() {
+        use std::{
+            future::Future,
+            task::{Context, Waker},
+        };
+        use tokio::net::TcpListener;
+
+        // Test-only client and disposable bound loopback socket. No peer
+        // ever accepts the socket or sends application data.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let config =
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_root_certificates(RootCertStore::empty())
+                .with_no_client_auth();
+        let root = FolderId::new("fixture-root").unwrap();
+        let mut client = HomeCloudClient {
+            address: listener.local_addr().unwrap(),
+            connector: TlsConnector::from(Arc::new(config)),
+            session: Some(Session {
+                bearer: Zeroizing::new([0; 32]),
+                roots: BTreeSet::from([root.clone()]),
+                observed_folder: Some(root.clone()),
+                files: BTreeMap::new(),
+            }),
+        };
+        let label = DisplayName::new("fixture.txt").unwrap();
+        let payload = || {
+            let hash = Digest::new(encode_hex(&Sha256::digest(b"abc")).as_str()).unwrap();
+            PreparedUpload::from_verified_bytes(Zeroizing::new(b"abc".to_vec()), hash).unwrap()
+        };
+        let mut operation = Box::pin(client.upload_new(&root, &label, payload()));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(operation.as_mut().poll(&mut cx).is_pending());
+        drop(operation);
+        assert!(!client.has_session());
+        assert_eq!(
+            client.upload_new(&root, &label, payload()).await,
+            Err(UploadError::Rejected(ClientError::Refused))
+        );
+        drop(listener);
+    }
+
     #[test]
     fn typed_response_refuses_traversal_duplicates_unknown_fields_and_limits() {
         assert_eq!(
