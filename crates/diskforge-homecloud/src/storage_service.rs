@@ -2,17 +2,20 @@
 //! No IPC, route, server or automatic filesystem discovery.
 use crate::{
     accounts::AccountStore,
-    blob_store::{BlobError, BlobStore},
+    blob_store::{BlobError, BlobStore, PendingBlob},
     local_service::{FolderView, LocalError, LocalService},
     metadata::{FolderRow, MetadataError},
     sessions::SessionToken,
 };
 use cap_std::fs::Dir;
 use diskforge_domain::{
-    homecloud::contract::{AccountId, DisplayName, FileId, FolderId, VersionId},
+    homecloud::contract::{AccountId, BlobId, DisplayName, FileId, FolderId, VersionId},
     syncforge::sync_contract::Digest,
 };
-use std::io::{Read, Write};
+use std::{
+    collections::BTreeMap,
+    io::{Read, Write},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StorageError {
@@ -63,9 +66,46 @@ pub struct DownloadResult {
     pub size_bytes: u64,
 }
 
+// Upload reference is opaque and must be resolved only through the session
+// and exact reservation scope; possession alone carries no permission.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UploadRef(BlobId);
+impl UploadRef {
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+    pub fn new(opaque: &str) -> Result<Self, StorageError> {
+        if opaque.len() != 32
+            || !opaque
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            return Err(StorageError::Refused);
+        }
+        Ok(Self(
+            BlobId::new(opaque).map_err(|_| StorageError::Refused)?,
+        ))
+    }
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UploadProgress {
+    pub reference: UploadRef,
+    pub received: u64,
+    pub expected: u64,
+    pub prefix_sha256: String,
+}
+struct PendingTransfer {
+    owner: AccountId,
+    folder: FolderId,
+    label: DisplayName,
+    expected_hash: Digest,
+    stage: PendingBlob,
+}
+
 pub struct StorageService {
     local: LocalService,
     blobs: BlobStore,
+    pending: BTreeMap<BlobId, PendingTransfer>,
 }
 
 impl StorageService {
@@ -73,6 +113,7 @@ impl StorageService {
         Ok(Self {
             local: LocalService::isolated(accounts)?,
             blobs: BlobStore::from_dir(directory)?,
+            pending: BTreeMap::new(),
         })
     }
     pub fn login(
@@ -132,18 +173,15 @@ impl StorageService {
         })
     }
 
-    /// Verified single upload. Quota reservation is transactional within the isolated
-    /// metadata transaction, even if staging or publication later fails.
-    /// No client-provided path, owner or blob ID.
-    pub fn upload(
+    /// Begin an isolated upload. Reserve quota before stage creation.
+    pub fn begin_upload(
         &mut self,
         bearer: &[u8],
         folder: &FolderId,
         raw_label: &str,
         size: u64,
         expected_hash: &str,
-        input: &mut impl Read,
-    ) -> Result<UploadResult, StorageError> {
+    ) -> Result<UploadProgress, StorageError> {
         let owner = self
             .local
             .sessions
@@ -155,31 +193,155 @@ impl StorageService {
         self.local
             .metadata
             .reserve_upload(&owner, folder, &id, size)?;
-        let mut stage = self.blobs.stage(id, size)?;
-        self.blobs.append_stream(&mut stage, input)?;
-        if self
+        let mut stage = self.blobs.stage(id.clone(), size)?;
+        let prefix_sha256 = self.blobs.prefix_proof(&mut stage)?;
+        let progress = UploadProgress {
+            reference: UploadRef(id.clone()),
+            received: 0,
+            expected: size,
+            prefix_sha256,
+        };
+        self.pending.insert(
+            id,
+            PendingTransfer {
+                owner,
+                folder: folder.clone(),
+                label,
+                expected_hash: hash,
+                stage,
+            },
+        );
+        Ok(progress)
+    }
+
+    /// Resume/append only an exact owner reservation and matching offset/hash.
+    /// A valid short EOF is paused; an I/O failure poisons the stage.
+    pub fn append_upload(
+        &mut self,
+        bearer: &[u8],
+        reference: &UploadRef,
+        offset: u64,
+        prefix_sha256: &str,
+        input: &mut impl Read,
+    ) -> Result<UploadProgress, StorageError> {
+        let owner = self
             .local
             .sessions
             .resolve(bearer)
-            .map_err(LocalError::from)?
-            != owner
+            .map_err(LocalError::from)?;
+        let (folder, size) = self.local.metadata.reserved_upload(&owner, &reference.0)?;
+        let pending = self
+            .pending
+            .get_mut(&reference.0)
+            .ok_or(StorageError::Refused)?;
+        if pending.owner != owner
+            || pending.folder != folder
+            || pending.stage.expected != size
+            || pending.stage.written != offset
         {
             return Err(StorageError::Refused);
         }
-        let verified = self.blobs.verify_publish(stage, &hash)?;
-        // If SQL fails after rename, blob remains unreferenced and charged;
-        // never visible via metadata. Explicit forensic reconciliation pending.
+        let proof = Digest::new(prefix_sha256).map_err(|_| StorageError::Refused)?;
+        if self.blobs.prefix_proof(&mut pending.stage)? != proof.as_str() {
+            return Err(StorageError::Integrity);
+        }
+        self.blobs.append_stream(&mut pending.stage, input)?;
+        let next = self.blobs.prefix_proof(&mut pending.stage)?;
+        Ok(UploadProgress {
+            reference: reference.clone(),
+            received: pending.stage.written,
+            expected: size,
+            prefix_sha256: next,
+        })
+    }
+
+    /// Incomplete stages never publish. A successful commit consumes the
+    /// process-local staging state; SQL collision leaves a charged orphan,
+    /// not accessible metadata. Reconciliation after restart is future work.
+    pub fn finish_upload(
+        &mut self,
+        bearer: &[u8],
+        reference: &UploadRef,
+    ) -> Result<UploadResult, StorageError> {
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(LocalError::from)?;
+        let (folder, size) = self.local.metadata.reserved_upload(&owner, &reference.0)?;
+        let pending = self
+            .pending
+            .get(&reference.0)
+            .ok_or(StorageError::Refused)?;
+        if pending.owner != owner || pending.folder != folder || pending.stage.expected != size {
+            return Err(StorageError::Refused);
+        }
+        if pending.stage.poisoned || pending.stage.written != size {
+            return Err(StorageError::Interrupted);
+        }
+        let pending = self
+            .pending
+            .remove(&reference.0)
+            .ok_or(StorageError::Refused)?;
+        let verified = self
+            .blobs
+            .verify_publish(pending.stage, &pending.expected_hash)?;
         let file =
             FileId::new(BlobStore::fresh_id()?.as_str()).map_err(|_| StorageError::Unavailable)?;
         let version = VersionId::new(BlobStore::fresh_id()?.as_str())
             .map_err(|_| StorageError::Unavailable)?;
-        self.local
-            .metadata
-            .commit_verified_upload(&owner, folder, &label, &file, &version, verified)?;
+        self.local.metadata.commit_verified_upload(
+            &owner,
+            &folder,
+            &pending.label,
+            &file,
+            &version,
+            verified,
+        )?;
         Ok(UploadResult {
             file,
             size_bytes: size,
         })
+    }
+
+    /// Abandon in-process state explicitly; do not delete the file or
+    /// refund capacity without a separate verified reconciliation.
+    pub fn abandon_upload(
+        &mut self,
+        bearer: &[u8],
+        reference: &UploadRef,
+    ) -> Result<(), StorageError> {
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(LocalError::from)?;
+        let (folder, size) = self.local.metadata.reserved_upload(&owner, &reference.0)?;
+        let pending = self
+            .pending
+            .get(&reference.0)
+            .ok_or(StorageError::Refused)?;
+        if pending.owner != owner || pending.folder != folder || pending.stage.expected != size {
+            return Err(StorageError::Refused);
+        }
+        self.pending.remove(&reference.0);
+        Ok(())
+    }
+
+    /// One-shot adapter delegates the exact same state machine.
+    pub fn upload(
+        &mut self,
+        bearer: &[u8],
+        folder: &FolderId,
+        raw_label: &str,
+        size: u64,
+        expected_hash: &str,
+        input: &mut impl Read,
+    ) -> Result<UploadResult, StorageError> {
+        let started = self.begin_upload(bearer, folder, raw_label, size, expected_hash)?;
+        let next =
+            self.append_upload(bearer, &started.reference, 0, &started.prefix_sha256, input)?;
+        self.finish_upload(bearer, &next.reference)
     }
 }
 
@@ -371,5 +533,180 @@ pub(crate) mod tests {
             Err(StorageError::Integrity)
         );
         assert!(out.is_empty());
+    }
+    #[test]
+    fn paused_upload_resumes_only_with_same_owner_offset_and_prefix_proof() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let start = service
+            .begin_upload(
+                ta.bearer(),
+                &fa,
+                "resumed.txt",
+                6,
+                proof(b"abcdef").as_str(),
+            )
+            .unwrap();
+        let partial = service
+            .append_upload(
+                ta.bearer(),
+                &start.reference,
+                0,
+                &start.prefix_sha256,
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        assert_eq!(partial.received, 3);
+        assert_eq!(partial.prefix_sha256, proof(b"abc").as_str());
+        assert_eq!(
+            service.finish_upload(ta.bearer(), &start.reference),
+            Err(StorageError::Interrupted)
+        );
+        assert_eq!(service.files(ta.bearer(), &fa), Ok(FolderView::Empty));
+        assert!(std::fs::read_dir(&root.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .all(|e| e.path().extension().is_some_and(|x| x == "part")));
+        assert_eq!(
+            service.append_upload(
+                tb.bearer(),
+                &start.reference,
+                3,
+                &partial.prefix_sha256,
+                &mut &b"def"[..]
+            ),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            service.append_upload(
+                ta.bearer(),
+                &start.reference,
+                2,
+                &partial.prefix_sha256,
+                &mut &b"def"[..]
+            ),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            service.append_upload(
+                ta.bearer(),
+                &start.reference,
+                3,
+                proof(b"wrong").as_str(),
+                &mut &b"def"[..]
+            ),
+            Err(StorageError::Integrity)
+        );
+        service.logout(ta.bearer()).unwrap();
+        assert_eq!(
+            service.append_upload(
+                ta.bearer(),
+                &start.reference,
+                3,
+                &partial.prefix_sha256,
+                &mut &b"def"[..]
+            ),
+            Err(StorageError::Refused)
+        );
+        let new_token = service.login(&a, PASSWORD_A).unwrap();
+        let complete = service
+            .append_upload(
+                new_token.bearer(),
+                &start.reference,
+                3,
+                &partial.prefix_sha256,
+                &mut &b"def"[..],
+            )
+            .unwrap();
+        assert_eq!(complete.received, 6);
+        let uploaded = service
+            .finish_upload(new_token.bearer(), &start.reference)
+            .unwrap();
+        let mut out = Vec::new();
+        service
+            .download(new_token.bearer(), &uploaded.file, &mut out)
+            .unwrap();
+        assert_eq!(out, b"abcdef");
+        assert_eq!(service.files(tb.bearer(), &fb), Ok(FolderView::Empty));
+    }
+
+    #[test]
+    fn tampered_prefix_and_abandon_or_io_failure_stay_unpublished() {
+        let root = RootFixture::new();
+        let (mut service, a, _, fa, _) = setup(&root);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        let start = service
+            .begin_upload(
+                token.bearer(),
+                &fa,
+                "partial.txt",
+                6,
+                proof(b"abcdef").as_str(),
+            )
+            .unwrap();
+        let partial = service
+            .append_upload(
+                token.bearer(),
+                &start.reference,
+                0,
+                &start.prefix_sha256,
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        let path = root
+            .0
+            .join(format!("blob-{}.part", start.reference.as_str()));
+        std::fs::write(&path, b"abd").unwrap();
+        assert_eq!(
+            service.append_upload(
+                token.bearer(),
+                &start.reference,
+                3,
+                &partial.prefix_sha256,
+                &mut &b"def"[..]
+            ),
+            Err(StorageError::Integrity)
+        );
+        assert_eq!(
+            service.finish_upload(token.bearer(), &start.reference),
+            Err(StorageError::Interrupted)
+        );
+        service
+            .abandon_upload(token.bearer(), &start.reference)
+            .unwrap();
+        assert_eq!(
+            service.finish_upload(token.bearer(), &start.reference),
+            Err(StorageError::Refused)
+        );
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("fixture interrupted"))
+            }
+        }
+        let start = service
+            .begin_upload(token.bearer(), &fa, "broken.txt", 3, proof(b"abc").as_str())
+            .unwrap();
+        assert_eq!(
+            service.append_upload(
+                token.bearer(),
+                &start.reference,
+                0,
+                &start.prefix_sha256,
+                &mut Broken
+            ),
+            Err(StorageError::Interrupted)
+        );
+        assert_eq!(
+            service.finish_upload(token.bearer(), &start.reference),
+            Err(StorageError::Interrupted)
+        );
+        assert_eq!(service.files(token.bearer(), &fa), Ok(FolderView::Empty));
+        assert!(std::fs::read_dir(&root.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .all(|e| e.path().extension().is_some_and(|x| x == "part")));
     }
 }

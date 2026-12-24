@@ -219,6 +219,36 @@ impl BlobStore {
         }
         result
     }
+    /// Re-read exact received prefix on its same handle before any resume.
+    /// Offset alone is insufficient; bitwise SHA-256 proof is compared with
+    /// the hash of bytes actually accepted by this staging instance.
+    pub(crate) fn prefix_proof(&self, pending: &mut PendingBlob) -> Result<String, BlobError> {
+        if pending.poisoned {
+            return Err(BlobError::Refused);
+        }
+        let result = (|| {
+            self.check_pending(pending)?;
+            pending
+                .file
+                .seek(SeekFrom::Start(0))
+                .map_err(|_| BlobError::Unavailable)?;
+            let (actual, size) = hash_bounded(&mut pending.file, pending.written)?;
+            if size != pending.written || actual != hex_digest(pending.stream_hash.clone()) {
+                return Err(BlobError::Integrity);
+            }
+            self.check_pending(pending)?;
+            pending
+                .file
+                .seek(SeekFrom::Start(pending.written))
+                .map_err(|_| BlobError::Unavailable)?;
+            Ok(actual)
+        })();
+        if result.is_err() {
+            pending.poisoned = true;
+        }
+        result
+    }
+
     /// Reopen only an internal committed name from trusted database metadata.
     /// Buffer is bounded by MAX_BLOB_BYTES to verify before producing any bytes.
     pub(crate) fn read_verified(
