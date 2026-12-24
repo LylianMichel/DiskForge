@@ -1,6 +1,11 @@
 //! Native IPC: no renderer-supplied path, no filesystem plugin permissions.
 pub mod directory_compare;
+pub mod fileforge;
+pub mod fileforge_edits;
+pub mod fileforge_search;
+pub mod games_discovery;
 pub(crate) mod reports;
+pub mod volume_browse;
 use diskforge_native::{
     FileFilters, FilePage, NativeScanState, NativeVolume, ScanSnapshot, ScanStart,
 };
@@ -293,8 +298,7 @@ pub async fn choose_game_library(
     {
         let folder = client.folder()?;
         tauri::async_runtime::spawn_blocking(move || {
-            static PICKER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            let _guard = PICKER
+            let _guard = games_discovery::LIBRARY_ACCESS
                 .try_lock()
                 .map_err(|_| "Une bibliothèque est déjà en cours de lecture.")?;
             let selection = app
