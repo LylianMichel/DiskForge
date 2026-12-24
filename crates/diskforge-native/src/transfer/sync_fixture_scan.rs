@@ -102,7 +102,7 @@ mod tests {
     use super::*;
     use diskforge_domain::syncforge::{
         fixture_scope::FixtureEndpoint,
-        index_observation::BoundaryEvidence,
+        index_observation::{BoundaryEvidence, LinkObservation, TargetScope},
         sync_contract::{Direction, FixturePolicy, Identifier, MAX_FIXTURE_ENTRIES},
     };
 
@@ -129,7 +129,7 @@ mod tests {
                 volume_matches: true,
                 ancestors_no_follow: true,
                 ordinary_attributes: true,
-                reparse_or_link: false,
+                link: LinkObservation::AbsentVerified,
                 file_link_count: Some(1),
             },
         };
@@ -227,7 +227,7 @@ mod tests {
         let scope = scope();
         let obs = scope.observation_for(Side::A);
         let mut link = sample("link", b"abc", 3);
-        link.before.boundary.reparse_or_link = true;
+        link.before.boundary.link = LinkObservation::Symlink(TargetScope::Outside);
         link.after = link.before.clone();
         assert_eq!(
             observe_fixture(

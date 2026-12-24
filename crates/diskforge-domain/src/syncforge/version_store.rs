@@ -234,7 +234,7 @@ mod tests {
     use super::*;
     use crate::syncforge::{
         fixture_scope::FixtureEndpoint,
-        index_observation::{BoundaryEvidence, FixtureMetadata},
+        index_observation::{BoundaryEvidence, FixtureMetadata, LinkObservation},
         sync_contract::{Digest, Direction, FixturePolicy, RelativeName},
     };
     fn id(s: &str) -> Identifier {
@@ -262,7 +262,7 @@ mod tests {
                     volume_matches: true,
                     ancestors_no_follow: true,
                     ordinary_attributes: true,
-                    reparse_or_link: false,
+                    link: LinkObservation::AbsentVerified,
                     file_link_count: Some(1),
                 },
             },
