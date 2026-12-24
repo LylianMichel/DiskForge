@@ -1,5 +1,5 @@
 //! Native worker and explicit selection permit. No caller-supplied paths via IPC.
-use super::{journal::Journal, *};
+use super::{journal::Journal, pause::PauseControl, *};
 #[cfg(windows)]
 use std::thread;
 use std::{
@@ -215,10 +215,14 @@ fn prepare_transfer_mode(
     }
 }
 
+struct ActiveTransfer {
+    cancel: CancellationToken,
+    pause: PauseControl,
+}
 #[derive(Default)]
 struct Inner {
     selecting: bool,
-    active: Option<CancellationToken>,
+    active: Option<ActiveTransfer>,
     current: Option<TransferRecord>,
 }
 #[derive(Clone, Default)]
@@ -239,12 +243,15 @@ impl NativeTransferState {
         })
     }
     pub fn snapshot(&self) -> Result<Option<TransferSnapshot>, String> {
-        Ok(self
+        let inner = self
             .0
             .lock()
-            .map_err(|_| "État du transfert indisponible.")?
-            .current
-            .clone())
+            .map_err(|_| "État du transfert indisponible.")?;
+        let mut current = inner.current.clone();
+        if let (Some(record), Some(active)) = (&mut current, &inner.active) {
+            record.phase = Some(active.pause.phase()?);
+        }
+        Ok(current)
     }
     pub fn cancel(&self, id: u64) -> Result<(), String> {
         let inner = self
@@ -254,9 +261,24 @@ impl NativeTransferState {
         if inner.current.as_ref().is_none_or(|r| r.id != id) {
             return Err("Identifiant de transfert inconnu.".into());
         }
-        let token = inner.active.as_ref().ok_or("Aucun transfert actif.")?;
-        token.cancel();
+        let active = inner.active.as_ref().ok_or("Aucun transfert actif.")?;
+        active.cancel.cancel();
+        active.pause.wake();
         Ok(())
+    }
+    pub fn set_paused(&self, id: u64, paused: bool) -> Result<(), String> {
+        let inner = self
+            .0
+            .lock()
+            .map_err(|_| "État du transfert indisponible.")?;
+        if inner.current.as_ref().is_none_or(|r| r.id != id) {
+            return Err("Identifiant de transfert inconnu.".into());
+        }
+        let active = inner.active.as_ref().ok_or("Aucun transfert actif.")?;
+        if active.cancel.is_cancelled() {
+            return Err("Annulation déjà demandée.".into());
+        }
+        active.pause.request(paused)
     }
 }
 pub struct SelectionPermit {
@@ -313,6 +335,9 @@ impl SelectionPermit {
             let mut active_record = record.clone();
             active_record.status = "copying".into();
             let cancel = CancellationToken::default();
+            let pause = PauseControl::default();
+            active_record.phase = Some(TransferPhase::Copying);
+            let worker_pause = pause.clone();
             let state = self.state.clone();
             let cancel_worker = cancel.clone();
             let mut inner = self
@@ -320,7 +345,7 @@ impl SelectionPermit {
                 .0
                 .lock()
                 .map_err(|_| "État du transfert indisponible.")?;
-            inner.active = Some(cancel);
+            inner.active = Some(ActiveTransfer { cancel, pause });
             inner.current = Some(active_record.clone());
             let job=thread::Builder::new().name("diskforge-transfer".into()).spawn(move|| {
                 let worker_state=state.clone();let id=record.id;let fallback=record.clone();
@@ -342,15 +367,32 @@ impl SelectionPermit {
                     }else{available};
                     let dest_path=&plan.dest_path;
                     let budgeted=plan.backup_quota.is_some();
-                    journal::execute_with_publisher(&journal,record,&mut plan.source,&plan.destination,&plan.name,free,&cancel_worker,|p| {if let Ok(mut inner)=worker_state.0.lock(){if let Some(current)=inner.current.as_mut().filter(|r|r.id==id){current.copied_bytes=p.copied_bytes;}}},|part,dir,name|{
-                        if budgeted{
-                            // Renaming the allocated part doesn't need another
-                            // full file's capacity, but require the margin and
-                            // identity to remain available before publication.
-                            let free=windows::available(dir,dest_path).map_err(io::Error::other)?;
-                            if free<SPACE_MARGIN{return Err(io::Error::new(io::ErrorKind::StorageFull,"Marge de sécurité indisponible avant publication."));}
-                            windows::revalidate_partial(dir,part)?;
+                    let source_path=&plan.source_path;
+                    let final_name=&plan.name;
+                    let expected=plan.size;
+                    journal::execute_with_pause(&journal,record,&mut plan.source,&plan.destination,final_name,free,&cancel_worker,Some(&worker_pause),|source,dir,part|{
+                        // Revalidation after every resumed checkpoint, using
+                        // only the held, independently confirmed native handles.
+                        windows::revalidate_source(source,source_path,expected).map_err(io::Error::other)?;
+                        let remaining=if let Some((file,name,copied))=part{
+                            if copied>expected||file.metadata()?.len()!=copied{
+                                return Err(io::Error::new(io::ErrorKind::InvalidData,"Taille du partiel modifiée pendant la pause."));
+                            }
+                            let observation=PartialCopy{name:name.into(),bytes:copied,file:file.try_clone()?};
+                            windows::revalidate_partial(dir,&observation)?;
+                            expected-copied
+                        }else{expected};
+                        let free=windows::available(dir,dest_path).map_err(io::Error::other)?;
+                        if remaining.checked_add(SPACE_MARGIN).is_none_or(|required|required>free){
+                            return Err(io::Error::new(io::ErrorKind::StorageFull,"Capacité insuffisante à la reprise."));
                         }
+                        journal::require_absent(dir,final_name)
+                    },|p| {if let Ok(mut inner)=worker_state.0.lock(){if let Some(current)=inner.current.as_mut().filter(|r|r.id==id){current.copied_bytes=p.copied_bytes;}}},|part,dir,name|{
+                        // Confirm the same destination/part again before the
+                        // unchanged no-replacement publisher, after any pause.
+                        let free=windows::available(dir,dest_path).map_err(io::Error::other)?;
+                        if budgeted&&free<SPACE_MARGIN{return Err(io::Error::new(io::ErrorKind::StorageFull,"Marge de sécurité indisponible avant publication."));}
+                        windows::revalidate_partial(dir,part)?;
                         windows::publish(part,dir,name)
                     })
                 }));
@@ -371,4 +413,39 @@ impl SelectionPermit {
 
 pub fn recent_transfers(path: &Path) -> Result<Vec<TransferRecord>, String> {
     Journal::open(path)?.recent()
+}
+
+#[cfg(test)]
+mod pause_state_tests {
+    use super::*;
+    #[test]
+    fn only_exact_active_job_controls_pause() {
+        let state = NativeTransferState::default();
+        assert!(state.set_paused(99, true).is_err());
+        let journal = Journal::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let mut row = journal.plan("source", "dest", 0).unwrap();
+        let id = row.id;
+        row.status = "copying".into();
+        {
+            let mut inner = state.0.lock().unwrap();
+            inner.current = Some(row);
+            inner.active = Some(ActiveTransfer {
+                cancel: CancellationToken::default(),
+                pause: PauseControl::default(),
+            });
+        }
+        assert!(state.set_paused(id + 1, true).is_err());
+        state.set_paused(id, true).unwrap();
+        assert_eq!(
+            state.snapshot().unwrap().unwrap().phase,
+            Some(TransferPhase::PauseRequested)
+        );
+        state.set_paused(id, false).unwrap();
+        assert_eq!(
+            state.snapshot().unwrap().unwrap().phase,
+            Some(TransferPhase::ResumeRequested)
+        );
+        state.cancel(id).unwrap();
+        assert!(state.set_paused(id, true).is_err());
+    }
 }

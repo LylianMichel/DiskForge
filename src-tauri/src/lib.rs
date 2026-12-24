@@ -42,6 +42,7 @@ pub fn run() {
             commands::choose_and_start_sync_backup,
             commands::transfer_status,
             commands::cancel_transfer,
+            commands::set_transfer_paused,
             commands::transfer_history,
             commands::directory_compare::choose_and_compare_directories,
             commands::directory_compare::choose_and_preview_local_sync,

@@ -926,6 +926,7 @@ mod tests {
             error: None,
             updated_at: 1700000000,
             origin: TransferOrigin::Unknown,
+            phase: None,
         }
     }
 

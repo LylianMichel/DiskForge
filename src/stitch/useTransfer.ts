@@ -19,10 +19,12 @@ export function useTransfer(api:NativeApi|null) {
   const distinctAvailable=typeof api?.chooseDistinctCopy==="function";
   const backupAvailable=typeof api?.chooseSyncBackup==="function";
   const canCancel=typeof api?.cancelTransfer==="function";
+  const pauseAvailable=canCancel&&typeof api?.setTransferPaused==="function";
   const [observing,setObserving]=useState(false);
   const [job,setJob]=useState<TransferRecord|null>(null);
   const [busy,setBusy]=useState(false);
   const [cancelling,setCancelling]=useState(false);
+  const [pauseBusy,setPauseBusy]=useState(false);
   const [directoryBusy,setDirectoryBusy]=useState(false);
   const [syncBusy,setSyncBusy]=useState(false);
   const [operationError,setOperationError]=useState("");
@@ -31,7 +33,7 @@ export function useTransfer(api:NativeApi|null) {
   const [unconfirmedAttempt,setUnconfirmedAttempt]=useState(false);
   const [retry,setRetry]=useState(0);
   const alive=useRef(false);
-  const lock=useRef(false), cancelLock=useRef(false), directoryLock=useRef(false), syncLock=useRef(false);
+  const lock=useRef(false), cancelLock=useRef(false), pauseLock=useRef(false), directoryLock=useRef(false), syncLock=useRef(false);
   const generation=useRef(0);
   const active=job?.status==="copying";
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;generation.current++;};},[]);
@@ -40,7 +42,7 @@ export function useTransfer(api:NativeApi|null) {
   // deep links retain their existing cold-start IPC behavior.
   const observe=useCallback(()=>{setObserving(true);setRetry(v=>v+1);},[]);
   useEffect(()=>{
-    if(!api?.transferStatus||!observing||busy||cancelling)return;
+    if(!api?.transferStatus||!observing||busy||cancelling||pauseBusy)return;
     const currentGeneration=++generation.current;
     let stopped=false;let timer:number|undefined;
     const valid=()=>!stopped&&currentGeneration===generation.current;
@@ -54,7 +56,7 @@ export function useTransfer(api:NativeApi|null) {
     };
     void poll();
     return()=>{stopped=true;window.clearTimeout(timer);};
-  },[api,observing,busy,cancelling,retry]);
+  },[api,observing,busy,cancelling,pauseBusy,retry]);
 
   async function choose(distinct=false,backupQuota:BackupQuotaMiB|null=null):Promise<TransferAttempt> {
     const backup=backupQuota!==null;
@@ -79,6 +81,16 @@ export function useTransfer(api:NativeApi|null) {
     }catch(e){const message=errorText(e);const reason=backup?backupRefusal(message):undefined;if(alive.current)setOperationError(backup?(reason==="quota"?"Quota logique de sauvegarde refusé.":reason==="capacity"?"Capacité disponible insuffisante pour la sauvegarde.":reason==="destination"?"Destination de sauvegarde indisponible ou collision.":"Sauvegarde refusée ; vérifier la sélection et la capacité."):message);return {kind:"refused",...(reason?{reason}:{})};}
     finally{lock.current=false;if(alive.current)setBusy(false);}
   }
+  async function requestPause(paused:boolean){
+    if(!api?.setTransferPaused||!job||!active||pauseLock.current||cancelLock.current||lock.current)return;
+    if(paused?job.phase!=="copying":job.phase!=="paused"&&job.phase!=="pause_requested")return;
+    pauseLock.current=true;const controlGeneration=++generation.current;setPauseBusy(true);setOperationError("");setNotice("");
+    try{
+      await api.setTransferPaused(job.id,paused);
+      if(alive.current&&generation.current===controlGeneration&&!cancelLock.current)setNotice(paused?"Pause demandée ; attente de l’arrêt effectif au prochain bloc.":"Reprise demandée ; attente de la revalidation native.");
+    }catch{if(alive.current&&generation.current===controlGeneration&&!cancelLock.current)setOperationError("Commande de pause ou reprise refusée ; actualisez l’état natif.");}
+    finally{pauseLock.current=false;if(alive.current)setPauseBusy(false);}
+  }
   async function cancel() {
     if(!api||!canCancel||!job||!active||cancelLock.current||lock.current)return;
     cancelLock.current=true;generation.current++;setCancelling(true);setOperationError("");
@@ -100,6 +112,6 @@ export function useTransfer(api:NativeApi|null) {
     if(lock.current||cancelLock.current)return;
     generation.current++;setOperationError("");setStatusError("");setNotice("");setObserving(true);setRetry(v=>v+1);
   };
-  return {available,distinctAvailable,backupAvailable,chooseBackup:(quota:BackupQuotaMiB)=>choose(true,quota),canCancel,job,busy,active,cancelling,directoryBusy,syncBusy,error:operationError||statusError,notice,unconfirmedAttempt,observe,choose,cancel,refresh,comparisonBusy,previewBusy};
+  return {available,distinctAvailable,backupAvailable,chooseBackup:(quota:BackupQuotaMiB)=>choose(true,quota),canCancel,pauseAvailable,pauseBusy,requestPause,job,busy,active,cancelling,directoryBusy,syncBusy,error:operationError||statusError,notice,unconfirmedAttempt,observe,choose,cancel,refresh,comparisonBusy,previewBusy};
 }
 export type NativeTransferState=ReturnType<typeof useTransfer>;

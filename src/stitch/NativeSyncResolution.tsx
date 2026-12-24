@@ -1,3 +1,4 @@
+import {NativeTransferPauseControls} from "./NativeTransferPauseControls";
 import {useContext,useEffect,useRef,useState} from "react";
 import {ShieldCheck,Copy,Clock,Undo2} from "lucide-react";
 import {TransferResolutionContext} from "./transferResolutionContext";
@@ -111,6 +112,7 @@ export function NativeSyncResolution({report,state,blocked}:{report:ConflictRepo
       {currentPending&&<div role="status"><p>Tâche #{pending!.id} : résultat de publication en attente.</p>
         <div className="flex flex-wrap gap-gutter-sm"><button type="button" className={secondary} disabled={!!(transfer?.busy||transfer?.cancelling)} onClick={()=>transfer?.refresh()}>Actualiser la preuve</button>
         {transfer?.active&&transfer.canCancel&&<button type="button" className={secondary} disabled={transfer.cancelling} onClick={()=>void transfer.cancel()}>Demander l’annulation de la copie</button>}</div>
+        {transfer&&pending&&<NativeTransferPauseControls transfer={transfer} expectedId={pending.id}/>}
         {transfer?.error&&<p role="alert">Suivi indisponible ; aucune publication supplémentaire n’est confirmée. Actualisez ou consultez le journal.</p>}</div>}
       {validCopies>verified&&<p role="status">Des copies publiées ont des contenus identiques. Elles ne constituent pas deux contenus distincts.</p>}
       {d.receipts.length>=MAX_ATTEMPTS&&verified<2&&<p role="status">Limite de suivi de cette décision atteinte ; reportez-la ou relancez une analyse explicite.</p>}

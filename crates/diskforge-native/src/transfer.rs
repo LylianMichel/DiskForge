@@ -3,6 +3,8 @@ pub mod directory_compare;
 pub mod directory_verify;
 pub mod fileforge_job_view;
 mod journal;
+mod pause;
+pub use pause::TransferPhase;
 pub mod operations;
 pub mod reports;
 mod session;
@@ -72,6 +74,29 @@ pub fn copy_to_partial(
     expected_bytes: u64,
     available_bytes: u64,
     cancel: &CancellationToken,
+    progress: impl FnMut(CopyProgress),
+) -> Result<PartialCopy, CopyFailure> {
+    copy_to_partial_controlled(
+        source,
+        destination,
+        job_id,
+        expected_bytes,
+        available_bytes,
+        cancel,
+        None,
+        |_, _, _| Ok(()),
+        progress,
+    )
+}
+pub(super) fn copy_to_partial_controlled(
+    source: &mut File,
+    destination: &Dir,
+    job_id: u64,
+    expected_bytes: u64,
+    available_bytes: u64,
+    cancel: &CancellationToken,
+    pause: Option<&pause::PauseControl>,
+    mut revalidate: impl FnMut(&File, &Dir, Option<(&File, &str, u64)>) -> io::Result<()>,
     mut progress: impl FnMut(CopyProgress),
 ) -> Result<PartialCopy, CopyFailure> {
     let before_write = |error| CopyFailure {
@@ -116,6 +141,11 @@ pub fn copy_to_partial(
         )));
     }
     source.seek(SeekFrom::Start(0)).map_err(before_write)?;
+    if let Some(pause) = pause {
+        pause
+            .checkpoint(cancel, false, || revalidate(source, destination, None))
+            .map_err(before_write)?;
+    }
     cancelled(cancel).map_err(before_write)?;
     // Nom généré, un seul composant. create_new est exclusif, même si un
     // autre processus crée un fichier ou un lien sous le même nom.
@@ -144,13 +174,21 @@ pub fn copy_to_partial(
         .map_err(before_write)?;
     let mut copied = 0;
     let result = (|| {
-        copy_stream(
+        copy_stream_controlled(
             source,
             &mut partial,
             expected_bytes,
             cancel,
             &mut copied,
             &mut progress,
+            |source, part, count, finishing| {
+                if let Some(pause) = pause {
+                    pause.checkpoint(cancel, finishing, || {
+                        revalidate(source, destination, Some((part, &name, count)))
+                    })?;
+                }
+                Ok(())
+            },
         )?;
         // La copie ne prétend pas vérifier le contenu : P07-027 relira les
         // deux handles et comparera le hash. Une source modifiée est refusée.
@@ -197,6 +235,7 @@ fn read_block(
 
 /// Compte uniquement les octets effectivement acceptés par Write. Les lectures
 /// et écritures partielles, interruptions et erreurs de quota restent explicites.
+#[cfg(test)]
 fn copy_stream(
     source: &mut impl Read,
     destination: &mut impl Write,
@@ -205,12 +244,32 @@ fn copy_stream(
     copied: &mut u64,
     progress: &mut impl FnMut(CopyProgress),
 ) -> io::Result<()> {
+    copy_stream_controlled(
+        source,
+        destination,
+        expected,
+        cancel,
+        copied,
+        progress,
+        |_, _, _, _| Ok(()),
+    )
+}
+fn copy_stream_controlled<R: Read, W: Write>(
+    source: &mut R,
+    destination: &mut W,
+    expected: u64,
+    cancel: &CancellationToken,
+    copied: &mut u64,
+    progress: &mut impl FnMut(CopyProgress),
+    mut checkpoint: impl FnMut(&R, &W, u64, bool) -> io::Result<()>,
+) -> io::Result<()> {
     let mut buffer = vec![0; BLOCK_BYTES];
     progress(CopyProgress {
         copied_bytes: *copied,
         total_bytes: expected,
     });
     while *copied < expected {
+        checkpoint(source, destination, *copied, false)?;
         let length = (expected - *copied).min(BLOCK_BYTES as u64) as usize;
         let count = read_block(source, &mut buffer[..length], cancel)?;
         if count == 0 {
@@ -221,6 +280,7 @@ fn copy_stream(
         }
         let mut written = 0;
         while written < count {
+            checkpoint(source, destination, *copied, false)?;
             cancelled(cancel)?;
             match destination.write(&buffer[written..count]) {
                 Ok(0) => {
@@ -242,6 +302,7 @@ fn copy_stream(
             }
         }
     }
+    checkpoint(source, destination, *copied, true)?;
     // Ne jamais écrire au-delà de la taille autorisée si la source grandit.
     if read_block(source, &mut buffer[..1], cancel)? != 0 {
         return Err(io::Error::new(
