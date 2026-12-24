@@ -32,8 +32,12 @@ npm run build
 python3 tests/e2e/p07_041_static_checks.py
 ```
 
-Tests Linux synthétiques, modèle VDF moderne et legacy, format hostile, chemins
-refusés, inventaire P07 en lecture seule et statuts ; tests DOM déclenchement sur
+19 tests Linux synthétiques : modèle VDF moderne et legacy, format hostile,
+chemins refusés, inventaire P07 en lecture seule et statuts. Le moteur de
+découverte testé avec handles fictifs détecte deux bibliothèques Steam et un
+inventaire Epic sans récursion, refuse un fichier index à lien physique,
+plafonne les dossiers examinés, masque les champs de compte du manifeste,
+et conserve les fichiers témoins inchangés ; tests DOM déclenchement sur
 clic, absence, état partiel, erreur, ancien résultat retiré, sélection manuelle de
 secours et migration désactivée. Contrôle de types ARM64 effectué avec les
 bindings SQLite et sans liaison/exécution Windows. Aucun client réel installé ni

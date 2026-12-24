@@ -17,6 +17,7 @@ test("détection locale seulement sur clic, résultats partiels et sélection de
     discoverCalls++;
     if(mode==="error")throw Error("Détection inaccessible");
     if(mode==="bad")return {reports:[],clients:[],issues:[]};
+    if(mode==="badrow")return {reports:[{...report,games:[null]}],clients:[{client:"steam",status:"detected"},{client:"epic_games",status:"not_detected"}],issues:[]};
     return {reports:mode==="empty"?[]:[report],clients:[{client:"steam",status:mode==="empty"?"not_detected":"detected"},{client:"epic_games",status:"partial"}],issues:[{client:"epic_games",code:"known_folder_unavailable"}]};
   },chooseGameLibrary:async()=>{manualCalls++; return {...report,games:[{...game,id:"steam:43",title:"Jeu manuel"}],source:"E:\\Secours\\steamapps"};}};
   const button=text=>[...document.querySelectorAll("button")].find(el=>el.textContent.includes(text));
@@ -36,6 +37,7 @@ test("détection locale seulement sur clic, résultats partiels et sélection de
     assert.equal(document.querySelector('[data-discovery-client="steam"]').dataset.discoveryStatus,"not_detected");
     mode="error";await click("Détecter mes bibliothèques");assert.ok(document.body.textContent.includes("Détection inaccessible"));assert.ok(document.body.textContent.includes("Jeu manuel"));
     mode="bad";await click("Détecter mes bibliothèques");assert.ok(document.body.textContent.includes("Résultat de détection invalide"));
+    mode="badrow";await click("Détecter mes bibliothèques");assert.ok(document.body.textContent.includes("Résultat de détection invalide"));
     assert.equal(button("Migration assistée indisponible").disabled,true);
   }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
 });

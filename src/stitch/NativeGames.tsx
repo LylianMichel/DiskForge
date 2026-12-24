@@ -125,7 +125,8 @@ function readDiscovery(report:GameDiscoveryReport):GameDiscoveryReport{
   if(!report||!Array.isArray(report.reports)||report.reports.length>16||!Array.isArray(report.clients)||report.clients.length!==2||!Array.isArray(report.issues)||report.issues.length>128||
     new Set(report.clients.map(c=>c.client)).size!==2||report.clients.some(c=>(c.client!=="steam"&&c.client!=="epic_games")||!Object.prototype.hasOwnProperty.call(detectionLabels,c.status))||
     report.issues.some(i=>!i||(i.client!=="steam"&&i.client!=="epic_games")||typeof i.code!=="string")||
-    report.reports.some(r=>!r||typeof r.source!=="string"||r.source.length>2048||!Array.isArray(r.games)||r.games.length>1024||!Array.isArray(r.clients)||!Array.isArray(r.diagnostics)||typeof r.complete!=="boolean"))throw new Error("Résultat de détection invalide.");
+    report.reports.some(r=>!r||typeof r.source!=="string"||r.source.length>2048||!Array.isArray(r.games)||r.games.length>1024||!Array.isArray(r.clients)||r.clients.some(c=>c!=="steam"&&c!=="epic_games")||!Array.isArray(r.diagnostics)||r.diagnostics.length>128||r.diagnostics.some(d=>!d||(d.client!=="steam"&&d.client!=="epic_games")||typeof d.message!=="string"||(d.manifest!==null&&typeof d.manifest!=="string"))||typeof r.complete!=="boolean"||
+      r.games.some(g=>!g||(g.client!=="steam"&&g.client!=="epic_games")||typeof g.id!=="string"||!g.id||g.id.length>300||typeof g.title!=="string"||!g.title||g.title.length>256||typeof g.provenance!=="string"||typeof g.installed!=="boolean"||(g.installation_path!==null&&typeof g.installation_path!=="string")||(g.size_bytes!==null&&(!Number.isSafeInteger(g.size_bytes)||g.size_bytes<0)))))throw new Error("Résultat de détection invalide.");
   return report;
 }
 export function NativeGames({api}:{api:NativeApi|null}) {

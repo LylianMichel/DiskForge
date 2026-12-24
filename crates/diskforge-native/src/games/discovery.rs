@@ -1,10 +1,15 @@
 //! Explicit, bounded Windows discovery of Steam and Epic manifest folders.
 //! No filesystem path from the renderer, background job, recursion or migration.
-use super::{GameClient, LibraryReport, Token};
+#[cfg(any(windows, test))]
+use super::Token;
+use super::{GameClient, LibraryReport};
 use serde::Serialize;
 
+#[cfg(any(windows, test))]
 const MAX_ROOTS: usize = 16;
+#[cfg(any(windows, test))]
 const MAX_HINTS: usize = 64;
+#[cfg(any(windows, test))]
 const MAX_CONFIG_ENTRIES: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -40,6 +45,7 @@ pub struct DiscoveryReport {
 /// Strictly consume the local libraryfolders.vdf convention. Only numeric
 /// library keys and their exact path field become hints. Never inspect apps,
 /// content metadata, loginusers, or external config referenced by the file.
+#[cfg(any(windows, test))]
 fn library_hints(text: &str) -> Result<Vec<String>, &'static str> {
     let tokens = super::vdf_tokens(text)?;
     if !matches!(tokens.first(), Some(Token::String(s)) if s.eq_ignore_ascii_case("libraryfolders"))
@@ -120,12 +126,14 @@ fn library_hints(text: &str) -> Result<Vec<String>, &'static str> {
     }
 }
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Origin {
     KnownFolder,
     Registry,
     SteamIndex,
 }
+#[cfg(any(windows, test))]
 impl Origin {
     fn label(self) -> &'static str {
         match self {
@@ -135,6 +143,7 @@ impl Origin {
         }
     }
 }
+#[cfg(any(windows, test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Candidate {
     client: GameClient,
@@ -145,6 +154,7 @@ struct Candidate {
 /// Additional automatic-discovery restrictions beyond P07. Arbitrary user
 /// profiles, WindowsApps, network/device paths, aliases and system directories
 /// remain opt-in manual picker cases, never automatic sources.
+#[cfg(any(windows, test))]
 fn candidate(client: GameClient, parent: &str, origin: Origin) -> Option<Candidate> {
     let normalized = super::declared_windows_path(parent)?.replace('/', "\\");
     let normalized = normalized.trim_end_matches('\\');
@@ -192,6 +202,7 @@ fn candidate(client: GameClient, parent: &str, origin: Origin) -> Option<Candida
     })
 }
 
+#[cfg(any(windows, test))]
 fn status(
     reports: &[LibraryReport],
     issues: &[DiscoveryIssue],
@@ -223,15 +234,140 @@ fn status(
     }
 }
 
+#[cfg(any(windows, test))]
+use std::{
+    collections::{BTreeSet, VecDeque},
+    io::ErrorKind,
+    path::Path,
+};
+#[cfg(any(windows, test))]
+enum CandidateOpenError {
+    Missing,
+    Refused,
+}
+
+#[cfg(any(windows, test))]
+fn note(issues: &mut Vec<DiscoveryIssue>, client: GameClient, code: &'static str) {
+    if issues.len() < 128
+        && !issues
+            .iter()
+            .any(|issue| issue.client == client && issue.code == code)
+    {
+        issues.push(DiscoveryIssue { client, code });
+    }
+}
+
+#[cfg(any(windows, test))]
+fn add(
+    queue: &mut VecDeque<Candidate>,
+    issues: &mut Vec<DiscoveryIssue>,
+    client: GameClient,
+    path: &str,
+    origin: Origin,
+) {
+    if let Some(value) = candidate(client, path, origin) {
+        if queue.len() < MAX_HINTS {
+            queue.push_back(value);
+        } else {
+            note(issues, client, "library_limit");
+        }
+    } else {
+        note(issues, client, "unsafe_location");
+    }
+}
+
+/// The platform supplies an already-confined directory handle. Tests inject
+/// only synthetic fixture handles, never registry or the user's volumes.
+#[cfg(any(windows, test))]
+fn discover_candidates(
+    mut queue: VecDeque<Candidate>,
+    mut issues: Vec<DiscoveryIssue>,
+    mut open: impl FnMut(&Candidate) -> Result<cap_std::fs::Dir, CandidateOpenError>,
+) -> DiscoveryReport {
+    let mut reports = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut seen_ids = BTreeSet::new();
+    let mut examined = 0;
+    while let Some(hint) = queue.pop_front() {
+        if !seen.insert((hint.client, hint.folder.to_ascii_lowercase())) {
+            continue;
+        }
+        if examined >= MAX_ROOTS {
+            note(&mut issues, hint.client, "library_limit");
+            for other in queue {
+                note(&mut issues, other.client, "library_limit");
+            }
+            break;
+        }
+        examined += 1;
+        let path = Path::new(&hint.folder);
+        let dir = match open(&hint) {
+            Ok(dir) => dir,
+            Err(CandidateOpenError::Missing) if hint.origin == Origin::KnownFolder => continue,
+            Err(_) => {
+                note(&mut issues, hint.client, "library_unavailable");
+                continue;
+            }
+        };
+        // Only initial Steam candidates may list additional libraries.
+        // VDF-derived roots do not spawn further discovery (no recursion).
+        if hint.client == GameClient::Steam && hint.origin != Origin::SteamIndex {
+            let mut budget = super::MAX_MANIFEST;
+            match super::read_manifest(&dir, "libraryfolders.vdf", &mut budget) {
+                Ok(text) => match library_hints(&text) {
+                    Ok(paths) => {
+                        for parent in paths {
+                            add(
+                                &mut queue,
+                                &mut issues,
+                                GameClient::Steam,
+                                &parent,
+                                Origin::SteamIndex,
+                            );
+                        }
+                    }
+                    Err(_) => note(&mut issues, GameClient::Steam, "library_index_invalid"),
+                },
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    note(&mut issues, GameClient::Steam, "library_index_missing")
+                }
+                Err(_) => note(&mut issues, GameClient::Steam, "library_index_unavailable"),
+            }
+        }
+        match super::inspect(&dir, path, hint.client) {
+            Ok(mut report) => {
+                for game in &mut report.games {
+                    game.provenance = format!("{} • {}", hint.origin.label(), game.provenance);
+                    // Different library observations for the same ID are not
+                    // silently collapsed or proof of two installations.
+                    if !seen_ids.insert((game.client, game.id.to_ascii_lowercase())) {
+                        note(&mut issues, hint.client, "repeated_game_identity");
+                        report.complete = false;
+                    }
+                }
+                reports.push(report);
+            }
+            Err(_) => note(&mut issues, hint.client, "library_unavailable"),
+        }
+    }
+    let clients = [GameClient::Steam, GameClient::EpicGames]
+        .into_iter()
+        .map(|client| DiscoveryClient {
+            client,
+            status: status(&reports, &issues, client),
+        })
+        .collect();
+    DiscoveryReport {
+        reports,
+        clients,
+        issues,
+    }
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
-    use std::{
-        collections::{BTreeMap, BTreeSet, VecDeque},
-        io::ErrorKind,
-        path::Path,
-        ptr::null_mut,
-    };
+    use std::ptr::null_mut;
     use windows_sys::{
         core::GUID,
         Win32::{
@@ -313,34 +449,6 @@ mod platform {
             .map_err(|_| ())
     }
 
-    fn note(issues: &mut Vec<DiscoveryIssue>, client: GameClient, code: &'static str) {
-        if issues.len() < 128
-            && !issues
-                .iter()
-                .any(|issue| issue.client == client && issue.code == code)
-        {
-            issues.push(DiscoveryIssue { client, code });
-        }
-    }
-
-    fn add(
-        queue: &mut VecDeque<Candidate>,
-        issues: &mut Vec<DiscoveryIssue>,
-        client: GameClient,
-        path: &str,
-        origin: Origin,
-    ) {
-        if let Some(value) = candidate(client, path, origin) {
-            if queue.len() < MAX_HINTS {
-                queue.push_back(value);
-            } else {
-                note(issues, client, "library_limit");
-            }
-        } else {
-            note(issues, client, "unsafe_location");
-        }
-    }
-
     pub fn discover() -> DiscoveryReport {
         let mut queue = VecDeque::new();
         let mut issues = Vec::new();
@@ -388,94 +496,16 @@ mod platform {
                 "known_folder_unavailable",
             ),
         }
-        let mut reports = Vec::new();
-        let mut seen = BTreeSet::new();
-        let mut id_locations = BTreeMap::new();
-        let mut examined = 0;
-        while let Some(hint) = queue.pop_front() {
-            if !seen.insert((hint.client, hint.folder.to_ascii_lowercase())) {
-                continue;
-            }
-            if examined >= MAX_ROOTS {
-                note(&mut issues, hint.client, "library_limit");
-                for other in queue {
-                    note(&mut issues, other.client, "library_limit");
-                }
-                break;
-            }
-            examined += 1;
-            let path = Path::new(&hint.folder);
-            let dir = match super::super::open_library_root_detailed(path, hint.client) {
-                Ok(dir) => dir,
-                Err(super::super::LibraryOpenError::Missing)
-                    if hint.origin == Origin::KnownFolder =>
-                {
-                    continue
-                }
-                Err(_) => {
-                    note(&mut issues, hint.client, "library_unavailable");
-                    continue;
-                }
-            };
-            // Only initial Steam candidates may list additional libraries.
-            // VDF-derived roots do not spawn further discovery (no recursion).
-            if hint.client == GameClient::Steam && hint.origin != Origin::SteamIndex {
-                let mut budget = super::super::MAX_MANIFEST;
-                match super::super::read_manifest(&dir, "libraryfolders.vdf", &mut budget) {
-                    Ok(text) => match library_hints(&text) {
-                        Ok(paths) => {
-                            for parent in paths {
-                                add(
-                                    &mut queue,
-                                    &mut issues,
-                                    GameClient::Steam,
-                                    &parent,
-                                    Origin::SteamIndex,
-                                );
-                            }
-                        }
-                        Err(_) => note(&mut issues, GameClient::Steam, "library_index_invalid"),
-                    },
-                    Err(e) if e.kind() == ErrorKind::NotFound => {
-                        note(&mut issues, GameClient::Steam, "library_index_missing")
-                    }
-                    Err(_) => note(&mut issues, GameClient::Steam, "library_index_unavailable"),
-                }
-            }
-            match super::super::inspect(&dir, path, hint.client) {
-                Ok(mut report) => {
-                    for game in &mut report.games {
-                        game.provenance = format!("{} • {}", hint.origin.label(), game.provenance);
-                        // Different library observations for the same ID are not
-                        // silently collapsed or proof of two installations.
-                        if id_locations
-                            .insert(
-                                (game.client, game.id.to_ascii_lowercase()),
-                                game.installation_path.clone(),
-                            )
-                            .is_some()
-                        {
-                            note(&mut issues, hint.client, "repeated_game_identity");
-                            report.complete = false;
-                        }
-                    }
-                    reports.push(report);
-                }
-                Err(_) => note(&mut issues, hint.client, "library_unavailable"),
-            }
-        }
-        let clients = [GameClient::Steam, GameClient::EpicGames]
-            .into_iter()
-            .map(|client| DiscoveryClient {
-                client,
-                status: status(&reports, &issues, client),
+        discover_candidates(queue, issues, |hint| {
+            super::super::open_library_root_detailed(
+                std::path::Path::new(&hint.folder),
+                hint.client,
+            )
+            .map_err(|error| match error {
+                super::super::LibraryOpenError::Missing => CandidateOpenError::Missing,
+                super::super::LibraryOpenError::Refused(_) => CandidateOpenError::Refused,
             })
-            .collect();
-        DiscoveryReport {
-            reports,
-            clients,
-            issues,
-        }
+        })
     }
 }
 
@@ -613,5 +643,174 @@ mod tests {
             status(&[report], &issues, GameClient::Steam),
             DiscoveryStatus::Partial
         );
+    }
+    struct Fixture(std::path::PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "dfu037-fixture-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+        fn dir(&self, name: &str) -> std::path::PathBuf {
+            let path = self.0.join(name);
+            std::fs::create_dir(&path).unwrap();
+            path
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    fn fixture_dir(path: &Path) -> cap_std::fs::Dir {
+        cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority()).unwrap()
+    }
+    #[test]
+    fn bounded_discovery_reads_two_steam_libraries_and_epic_without_recursing() {
+        let f = Fixture::new();
+        let steam = f.dir("steam");
+        let second = f.dir("secondary");
+        let epic = f.dir("epic");
+        let primary_manifest = r#""AppState" {"appid" "42" "name" "Fixture one" "installdir" "Jeu" "SizeOnDisk" "110" "LastOwner" "PRIVATE_FIXTURE_ONLY"}"#;
+        std::fs::write(steam.join("appmanifest_42.acf"), primary_manifest).unwrap();
+        std::fs::create_dir_all(steam.join("common/Jeu")).unwrap();
+        let index = r#""libraryfolders" {"0" {"path" "C:\\Steam"} "1" {"path" "D:\\Second"} "2" "\\\\server\\share"}"#;
+        std::fs::write(steam.join("libraryfolders.vdf"), index).unwrap();
+        std::fs::write(
+            second.join("appmanifest_43.acf"),
+            r#""AppState" {"appid" "43" "name" "Fixture two" "installdir" "Second"}"#,
+        )
+        .unwrap();
+        // Must never read this second-order index or attempt another root.
+        std::fs::write(
+            second.join("libraryfolders.vdf"),
+            r#""libraryfolders" {"0" "Z:\\Never"}"#,
+        )
+        .unwrap();
+        std::fs::write(epic.join("fixture.item"),r#"{"AppName":"fixture","DisplayName":"Epic fixture","InstallLocation":"Z:\\Never\\Opened","InstallSize":12}"#).unwrap();
+        let queue = VecDeque::from([
+            candidate(GameClient::Steam, r"C:\Steam", Origin::Registry).unwrap(),
+            candidate(
+                GameClient::EpicGames,
+                r"C:\ProgramData",
+                Origin::KnownFolder,
+            )
+            .unwrap(),
+        ]);
+        let mut opened = vec![];
+        let result = discover_candidates(queue, vec![], |hint| {
+            opened.push(hint.folder.clone());
+            match hint.folder.as_str() {
+                r"C:\Steam\steamapps" => Ok(fixture_dir(&steam)),
+                r"D:\Second\steamapps" => Ok(fixture_dir(&second)),
+                r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests" => Ok(fixture_dir(&epic)),
+                unexpected => panic!("Unexpected path: {unexpected}"),
+            }
+        });
+        assert_eq!(opened.len(), 3);
+        assert_eq!(result.reports.len(), 3);
+        assert_eq!(result.clients[0].status, DiscoveryStatus::Partial);
+        assert_eq!(result.clients[1].status, DiscoveryStatus::Detected);
+        assert!(result
+            .issues
+            .iter()
+            .any(|issue| issue.code == "unsafe_location"));
+        let games: Vec<_> = result
+            .reports
+            .iter()
+            .flat_map(|report| report.games.iter())
+            .collect();
+        assert_eq!(games.len(), 3);
+        assert_eq!(games[0].size_bytes, Some(110));
+        assert!(games[0].installed);
+        assert_eq!(games[1].client, GameClient::EpicGames);
+        assert!(!games[1].installed);
+        assert_eq!(games[2].size_bytes, None);
+        assert!(games[2].provenance.contains("Index local"));
+        assert!(games
+            .iter()
+            .all(|game| game.migration_plan.steps.is_empty()));
+        assert_eq!(
+            std::fs::read_to_string(steam.join("appmanifest_42.acf")).unwrap(),
+            primary_manifest
+        );
+        assert_eq!(
+            std::fs::read_to_string(steam.join("libraryfolders.vdf")).unwrap(),
+            index
+        );
+        let wire = serde_json::to_string(&result).unwrap();
+        assert!(!wire.contains("PRIVATE_FIXTURE_ONLY"));
+        assert!(!wire.contains("server"));
+        assert!(!super::super::steam_fields(primary_manifest)
+            .unwrap()
+            .contains_key("lastowner"));
+    }
+    #[test]
+    fn hardlinked_index_and_unavailable_roots_do_not_expand_scope() {
+        let f = Fixture::new();
+        let steam = f.dir("steam");
+        let external = f.0.join("external.vdf");
+        std::fs::write(&external, r#""libraryfolders" {"0" "Z:\\Never"}"#).unwrap();
+        std::fs::hard_link(&external, steam.join("libraryfolders.vdf")).unwrap();
+        let queue = VecDeque::from([
+            candidate(GameClient::Steam, r"C:\Steam", Origin::Registry).unwrap(),
+            candidate(
+                GameClient::EpicGames,
+                r"C:\ProgramData",
+                Origin::KnownFolder,
+            )
+            .unwrap(),
+        ]);
+        let result = discover_candidates(queue, vec![], |hint| match hint.client {
+            GameClient::Steam => {
+                assert_eq!(hint.folder, r"C:\Steam\steamapps");
+                Ok(fixture_dir(&steam))
+            }
+            GameClient::EpicGames => Err(CandidateOpenError::Refused),
+            _ => panic!("Unexpected client"),
+        });
+        assert_eq!(result.clients[0].status, DiscoveryStatus::Partial);
+        assert_eq!(result.clients[1].status, DiscoveryStatus::Unavailable);
+        assert!(result
+            .issues
+            .iter()
+            .any(|i| i.code == "library_index_unavailable"));
+        assert!(result.reports[0].games.is_empty());
+    }
+    #[test]
+    fn candidate_cap_and_no_client_are_explicit() {
+        let queue = (0..MAX_ROOTS + 1)
+            .map(|i| {
+                candidate(
+                    GameClient::Steam,
+                    &format!("D:\\Library{i}"),
+                    Origin::KnownFolder,
+                )
+                .unwrap()
+            })
+            .collect();
+        let mut opened = 0;
+        let result = discover_candidates(queue, vec![], |_| {
+            opened += 1;
+            Err(CandidateOpenError::Missing)
+        });
+        assert_eq!(opened, MAX_ROOTS);
+        assert_eq!(result.clients[0].status, DiscoveryStatus::Unavailable);
+        assert!(result.issues.iter().any(|i| i.code == "library_limit"));
+        assert_eq!(result.clients[1].status, DiscoveryStatus::NotDetected);
+        let absent = discover_candidates(
+            VecDeque::from([
+                candidate(GameClient::Steam, r"C:\Steam", Origin::KnownFolder).unwrap(),
+            ]),
+            vec![],
+            |_| Err(CandidateOpenError::Missing),
+        );
+        assert_eq!(absent.clients[0].status, DiscoveryStatus::NotDetected);
     }
 }
