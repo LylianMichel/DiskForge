@@ -45,11 +45,29 @@ fn rejects_malformed_requests_and_cache_cannot_authorize_hashing() {
         .unwrap()
         .start(PathBuf::from("relative"))
         .is_err());
-    assert!(state
+    // Windows canonicalize() produces a verbatim path. PathBuf::join on
+    // such paths normalizes dot segments, so join("..") would test a valid
+    // directory instead of the malicious literal parent component.
+    let mut raw = fixture.0.join("scan").into_os_string();
+    raw.push(std::path::MAIN_SEPARATOR.to_string());
+    raw.push("..");
+    let malformed = PathBuf::from(raw);
+    assert!(
+        malformed
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir)),
+        "fixture must retain literal parent component: {malformed:?}"
+    );
+    let error = state
         .begin_selection()
         .unwrap()
-        .start(fixture.0.join("scan").join(".."))
-        .is_err());
+        .start(malformed)
+        .err()
+        .expect("literal parent component must be rejected before selecting a directory");
+    assert_eq!(
+        error,
+        "Choisissez un dossier local, pas une racine de disque."
+    );
     let scan = state
         .begin_selection()
         .unwrap()
