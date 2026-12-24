@@ -86,7 +86,7 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
     {busy&&<p role="status" className="flex gap-gutter-xs"><Loader2 className="w-4 h-4 animate-spin"/>{purging?"Confirmation de l’effacement local…":cancelling?"Annulation demandée, attente de la fin de lecture…":watching?"Surveillance temporaire et réconciliation, aucune copie…":checkingConflicts?"Comparaison et lecture de l’historique, aucune écriture…":"Sélection et confirmation natives, puis calcul des manifestes…"}</p>}
     {message&&<p role="status">{message}</p>}
     {error&&<p role="alert" className="text-light-error dark:text-dark-error">Aperçu non confirmé : {error}</p>}
-    {conflicts&&<NativeSyncConflictReport report={conflicts} onClear={()=>setConflicts(null)}/>}
+    {conflicts&&<NativeSyncConflictReport report={conflicts} blocked={disabled||busy} onClear={()=>setConflicts(null)}/>}
     {watchReport&&<section aria-label="Bilan de surveillance locale" role="status" className={surface+" p-gutter-md"}>
       <h3 className="font-title">Surveillance terminée</h3>
       <p>{{duration_limit:"Fenêtre de surveillance terminée.",observation_limit:"Limite d’observations atteinte.",cancelled:"Arrêt demandé.",unavailable:"Réconciliation indisponible : historique précédent conservé."}[watchReport.status]}</p>

@@ -6,6 +6,7 @@ import {errorText,type NativeApi,type TransferRecord} from "./nativeApi";
  * Transferts. A route change neither starts a job nor creates another worker.
  * The only way to propose a copy is the argument-free native picker.
  */
+export type TransferAttempt={kind:"started";id:number}|{kind:"cancelled"|"refused"|"blocked"};
 export function useTransfer(api:NativeApi|null) {
   const available=typeof api?.chooseTransfer==="function";
   const distinctAvailable=typeof api?.chooseDistinctCopy==="function";
@@ -47,19 +48,26 @@ export function useTransfer(api:NativeApi|null) {
     return()=>{stopped=true;window.clearTimeout(timer);};
   },[api,observing,busy,cancelling,retry]);
 
-  async function choose(distinct=false) {
-    if(!api||!(distinct?distinctAvailable:available)||lock.current||cancelLock.current||active||directoryLock.current||syncLock.current)return;
+  async function choose(distinct=false):Promise<TransferAttempt> {
+    if(!api||!(distinct?distinctAvailable:available)||lock.current||cancelLock.current||active||directoryLock.current||syncLock.current)return {kind:"blocked"};
     lock.current=true;generation.current++;setObserving(true);setBusy(true);
     setOperationError("");setStatusError("");setNotice("");setUnconfirmedAttempt(true);
     try{
       // Do not pass an EntryRef, search result, root, filename or confirmation
       // boolean. The backend must pick source and destination and confirm again.
       const current=await (distinct?api.chooseDistinctCopy!():api.chooseTransfer());
-      if(alive.current){
-        if(current){setJob(current);setUnconfirmedAttempt(false);}
-        else setNotice("Sélection ou confirmation annulée. Aucune nouvelle copie.");
+      if(!alive.current)return {kind:"blocked"};
+      if(current){
+        if(!Number.isSafeInteger(current.id)||current.id<=0||current.id===job?.id){
+          setOperationError("Identifiant de nouvelle tâche non confirmé.");
+          return {kind:"refused"};
+        }
+        setJob(current);setUnconfirmedAttempt(false);
+        return {kind:"started",id:current.id};
       }
-    }catch(e){if(alive.current)setOperationError(errorText(e));}
+      setNotice("Sélection ou confirmation annulée. Aucune nouvelle copie.");
+      return {kind:"cancelled"};
+    }catch(e){if(alive.current)setOperationError(errorText(e));return {kind:"refused"};}
     finally{lock.current=false;if(alive.current)setBusy(false);}
   }
   async function cancel() {

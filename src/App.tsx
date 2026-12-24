@@ -1,3 +1,4 @@
+import {TransferResolutionContext} from "./stitch/transferResolutionContext";
 import { useEffect, useRef, useState } from "react";
 import { detectNative, nativeApi, type NativeApi } from "./stitch/nativeApi";
 import { useNative } from "./stitch/useNative";
@@ -51,14 +52,14 @@ export default function App({adapter}: {adapter?: NativeApi | null} = {}) {
   // Do not fetch anything on a cold deep-link to an unavailable module. Once
   // the existing shell is visited, keep its state/polling alive across navigation.
   const [nativeStarted,setNativeStarted] = useState(()=>route.kind==="legacy");
-  const nativeState = useNative(nativeStarted ? api : null);
+  const nativeState = useNative(nativeStarted ? api : null,api);
   const [theme,setTheme] = useState(getTheme);
   const [expanded,setExpanded] = useState(true);
   useEffect(()=>{const update=()=>{const next=currentRoute();if(next.kind==="legacy")setNativeStarted(true);setRoute(next);};window.addEventListener("hashchange",update);return ()=>window.removeEventListener("hashchange",update);},[]);
   useEffect(()=>{document.documentElement.classList.toggle("dark",theme==="dark");try{localStorage.setItem("diskforge-theme",theme);}catch{/* storage indisponible */}},[theme]);
   const toggleTheme=()=>setTheme(v=>v==="dark"?"light":"dark");
   const page=route.kind==="legacy"?route.page:null;
-  return <div className="min-h-screen flex w-full">
+  return <TransferResolutionContext.Provider value={nativeState.transfer}><div className="min-h-screen flex w-full">
     <Sidebar native={api!==null} page={page} expanded={expanded} toggleSidebar={()=>setExpanded(v=>!v)}/>
     {route.kind==="unavailable" ? <main className="flex-1 min-w-0 p-gutter-xl">
       <section className="rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-lg">
@@ -67,5 +68,5 @@ export default function App({adapter}: {adapter?: NativeApi | null} = {}) {
         <a href="#/dashboard" className="text-accent underline">Retour au tableau de bord</a>
       </section>
     </main> : api===null ? <View key={route.page} page={route.page} theme={theme} toggleTheme={toggleTheme}/> : <NativeScreen key={route.page} page={route.page} theme={theme} toggleTheme={toggleTheme} state={nativeState}/>}
-  </div>;
+  </div></TransferResolutionContext.Provider>;
 }
