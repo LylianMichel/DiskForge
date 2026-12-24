@@ -4,3 +4,5 @@ Utiliser exclusivement la projection v5 sans credentials de #345. Nouveau magic 
 Tests ciblés : archive authentique, refus confirmation, legacy fixture refusé, magic incorrect, blob altéré avec digest externe original ou recalculé, archive tronquée, preuve source intacte. La restauration dans une nouvelle instance isolée et la réinitialisation d'auth sont #347. Sauvegarde durable complète v5 avec persistance des nouveaux comptes, gestion clés, quotas au-delà de limite archive et test incident physique restent PENDING DEV, pas de GO publication.
 
 Preuve cloud (branche suivant #345) : scénario manifeste ciblé 1/1 réussi, suite lib 55 réussis, 1 enfant crash ignoré intentionnellement, 0 échec. La validation logique supplémentaire refuse aussi un cycle de dossiers ou clé non canonique après réimport SQLite de schéma valide. CI cumulative à vérifier.
+
+Correction découverte par la recette #347 : une clé de corbeille logique légitime est exactement `@trash-<id>`, et non le label live en minuscules. Le validateur exige désormais la clé tombstone exacte si trashed=1, et refuse clé étrangère ; test dédié de réimport.
