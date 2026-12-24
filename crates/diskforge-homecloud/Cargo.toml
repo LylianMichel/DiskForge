@@ -36,3 +36,7 @@ postgres-metadata = ["dep:postgres"]
 loopback-server = ["dep:axum","dep:tokio","dep:tokio-rustls","dep:rustls","dep:rustls-pemfile","dep:hyper","hyper/server","dep:hyper-util","dep:serde","dep:serde_json"]
 
 loopback-client = ["dep:tokio","dep:tokio-rustls","dep:rustls","dep:rustls-pemfile","dep:hyper","hyper/client","dep:hyper-util","dep:serde","dep:serde_json","dep:http-body-util"]
+
+# Test-only Windows NTFS capability experiment; no runtime backend activated.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Wdk_Foundation", "Wdk_Storage_FileSystem"] }
