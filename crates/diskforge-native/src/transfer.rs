@@ -6,6 +6,8 @@ mod journal;
 mod pause;
 pub use pause::TransferPhase;
 pub mod operations;
+#[cfg(any(windows, test))]
+pub mod remote_restore;
 pub mod reports;
 mod session;
 pub mod sync_conflicts;
