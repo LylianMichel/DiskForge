@@ -1,4 +1,6 @@
 //! Native scan sessions. The renderer never supplies a filesystem path.
+#[cfg(feature = "application-inventory")]
+pub mod application_inventory;
 mod cache;
 pub mod contracts;
 pub mod directory_classification;
@@ -7,6 +9,9 @@ pub mod games;
 pub mod migration_policy;
 pub mod path_policy;
 mod scan_index;
+// Option santé : compilée uniquement par les tests, jamais par le runtime.
+#[cfg(test)]
+mod storage_health_probe;
 pub mod transfer;
 pub use duplicates::{DuplicatePage, DuplicatePaths, DuplicateSummary, GroupDecision};
 mod visualization;
