@@ -24,6 +24,11 @@ impl ShareToken {
         &*self.0
     }
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SharePermission {
+    Read,
+    Write,
+}
 pub struct CreatedShare {
     pub id: GrantId,
     pub token: ShareToken,
