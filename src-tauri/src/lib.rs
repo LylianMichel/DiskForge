@@ -16,6 +16,7 @@ pub fn run() {
             diskforge_native::transfer::directory_compare::NativeDirectoryComparisonState::default(
             ),
         )
+        .manage(diskforge_native::transfer::sync_schedule::NativeScheduleState::default())
         .invoke_handler(tauri::generate_handler![
             commands::fileforge_search::fileforge_search_enable,
             commands::fileforge_search::fileforge_search_query,
@@ -45,6 +46,8 @@ pub fn run() {
             commands::directory_compare::choose_and_preview_local_sync,
             commands::directory_compare::choose_and_record_local_sync,
             commands::directory_compare::choose_and_watch_local_sync,
+            commands::directory_compare::choose_and_schedule_local_sync,
+            commands::directory_compare::set_sync_schedule_paused,
             commands::directory_compare::choose_and_inspect_sync_conflicts,
             commands::directory_compare::clear_local_sync_history,
             commands::directory_compare::cancel_directory_comparison,

@@ -147,6 +147,10 @@ impl PreparedDirectoryComparison {
     }
 
     #[cfg(windows)]
+    pub fn schedule_text(&self, options: super::sync_schedule::ScheduleOptions) -> String {
+        format!("SyncForge : une seule observation locale planifiée.\n\nSource :\n{}\n\nDestination :\n{}\n\nConfirmez ces dossiers exacts et une lecture différée après {} secondes actives d’attente. Plafond de lecture du contenu principal : {} Mio/s (pas un débit réseau). Pause/reprise seulement avant lecture ; expiration après 3 min même en pause. 20 000 entrées, 64 Mio et 60 secondes par dossier hors appel bloqué. Fermez les applications utilisant ces dossiers. Seules les métadonnées pseudonymisées d’une observation complète sont enregistrées localement. Aucun transfert, suppression, remplacement, tâche persistante, ni preuve de restauration.",self.reference_path.display(),self.destination_path.display(),options.delay_seconds(),options.rate_mib())
+    }
+    #[cfg(windows)]
     pub fn watch_text(&self) -> String {
         format!("SyncForge : surveiller temporairement deux dossiers locaux, pendant une fenêtre de 3 minutes ; le dernier rescan borné peut dépasser cette fenêtre et un appel système bloqué ne peut pas être interrompu.\n\nSource :\n{}\n\nDestination :\n{}\n\nLes notifications de changement déclenchent un rescan borné, avec réconciliation périodique même sans notification. Quatre observations maximum, chacune limitée à 20 000 entrées, 4 Gio et 15 secondes par dossier. Les métadonnées et empreintes pseudonymisées sont stockées dans l'index local ; aucun transfert, suppression, écrasement ou réseau. Arrêt à la fin de la session, à l'annulation ou en cas d'erreur. Confirmer ?",self.reference_path.display(),self.destination_path.display())
     }
@@ -446,6 +450,41 @@ impl DirectoryComparisonPermit {
             },
         ))
     }
+    pub fn schedule_sync(
+        self,
+        plan: PreparedDirectoryComparison,
+        db: &Path,
+        scheduler: super::sync_schedule::SchedulePermit,
+        options: super::sync_schedule::ScheduleOptions,
+    ) -> Result<super::sync_schedule::ScheduleReport, String> {
+        use super::sync_schedule::{ScheduleReport, ScheduleResult};
+        if let Some(status) = scheduler.wait(&self.cancel)? {
+            return Ok(ScheduleReport {
+                status,
+                revision: None,
+            });
+        }
+        let limits = ManifestLimits {
+            max_entries: 20_000,
+            max_bytes: 64 * 1024 * 1024,
+            max_duration: std::time::Duration::from_secs(60),
+            max_read_bytes_per_second: Some(options.rate_bytes()),
+            ..Default::default()
+        };
+        let result = plan.preview_sync(limits, &self.cancel, Some(db));
+        match result {
+            Ok(report) => Ok(ScheduleReport {
+                status: ScheduleResult::Observed,
+                revision: Some(report.history.ok_or("Révision non confirmée.")?),
+            }),
+            Err(_) if self.cancel.is_cancelled() => Ok(ScheduleReport {
+                status: ScheduleResult::Cancelled,
+                revision: None,
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Native-only explicit conflict observation; never creates or updates index.
     pub fn inspect_sync_conflicts(
         self,
@@ -650,6 +689,46 @@ mod tests {
         );
         assert_eq!(fs::read(src.0.join("a.txt")).unwrap(), b"second");
         assert!(fs::read_dir(&dst.0).unwrap().next().is_none());
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn scheduled_observation_records_real_manifest_only_after_wait() {
+        use super::super::sync_schedule::{NativeScheduleState, ScheduleOptions, ScheduleResult};
+        use std::time::{Duration, Instant};
+        let src = Fixture::new();
+        let dst = Fixture::new();
+        let data = Fixture::new();
+        let db = data.0.join("sync-versions.sqlite3");
+        fs::write(src.0.join("a.bin"), vec![5; 64 * 1024]).unwrap();
+        let state = NativeDirectoryComparisonState::default();
+        let scheduler = NativeScheduleState::default();
+        let options = ScheduleOptions::test_option(Duration::from_millis(40));
+        let permit = state.begin().unwrap();
+        let prepared = prepare_local_sync_preview(src.0.clone(), dst.0.clone()).unwrap();
+        let started = Instant::now();
+        let scheduled = scheduler.begin(options).unwrap();
+        let result = permit
+            .schedule_sync(prepared, &db, scheduled, options)
+            .unwrap();
+        assert_eq!(result.status, ScheduleResult::Observed);
+        assert!(
+            started.elapsed() >= Duration::from_millis(80),
+            "wait plus paced content block"
+        );
+        assert_eq!(result.revision.unwrap().revision, 1);
+        assert_eq!(fs::read(src.0.join("a.bin")).unwrap(), vec![5; 64 * 1024]);
+        assert!(fs::read_dir(&dst.0).unwrap().next().is_none());
+        let before = fs::read(&db).unwrap();
+        let permit = state.begin().unwrap();
+        let prepared = prepare_local_sync_preview(src.0.clone(), dst.0.clone()).unwrap();
+        let scheduled = scheduler.begin(options).unwrap();
+        state.cancel().unwrap();
+        let result = permit
+            .schedule_sync(prepared, &db, scheduled, options)
+            .unwrap();
+        assert_eq!(result.status, ScheduleResult::Cancelled);
+        assert_eq!(fs::read(&db).unwrap(), before);
     }
 
     #[cfg(target_os = "linux")]

@@ -13,7 +13,11 @@ export interface LocalSyncPreview {
   preview:Difference[];preview_truncated:boolean;history?:VersionSummary;
 }
 export interface WatchReport {status:"duration_limit"|"observation_limit"|"cancelled"|"unavailable";observations:number;notifications:number;last_version:VersionSummary|null}
+export interface ScheduleReport {status:"observed"|"cancelled"|"expired_before_read"; revision:VersionSummary|null}
 export interface LocalSyncPreviewApi {
+  chooseAndScheduleLocalSync?(delaySeconds:number,rateMib:number):Promise<ScheduleReport|null>;
+  setSyncSchedulePaused?(paused:boolean):Promise<void>;
+
   listSyncJournal?():Promise<ReportRow[]>;
   exportSyncJournal?(format:"json"|"csv"):Promise<string|null>;
   chooseLocalSyncPreview():Promise<LocalSyncPreview|null>;
@@ -31,6 +35,15 @@ function checkedVersionSummary(value:unknown):VersionSummary {
   const h=value as Record<string,unknown>;
   if(!integer(h.revision,1000000)||h.revision===0||!integer(h.new_versions,200000)||!integer(h.unchanged,200000)||!integer(h.absent,200000)||!integer(h.history_count,500000)||h.history_count<h.new_versions+h.unchanged)throw Error("Versions locales invalides.");
   return {revision:h.revision,new_versions:h.new_versions,unchanged:h.unchanged,absent:h.absent,history_count:h.history_count};
+}
+export function checkedScheduleReport(value:unknown):ScheduleReport|null {
+  if(value===null)return null;
+  if(!value||typeof value!=="object")throw Error("Résultat de planification invalide.");
+  const r=value as Record<string,unknown>;
+  if(!["observed","cancelled","expired_before_read"].includes(String(r.status)))throw Error("Résultat de planification invalide.");
+  const revision=r.revision===null?null:checkedVersionSummary(r.revision);
+  if((r.status==="observed")!==(revision!==null))throw Error("Résultat de planification incohérent.");
+  return {status:r.status as ScheduleReport["status"],revision};
 }
 export function checkedWatchReport(value:unknown):WatchReport|null {
   if(value===null)return null;
@@ -86,6 +99,8 @@ export function checkedLocalSyncPreview(value:unknown):LocalSyncPreview|null {
   return {...counts,source_bytes:r.source_bytes,destination_bytes:r.destination_bytes,preview,preview_truncated:total>100,history};
 }
 const native:LocalSyncPreviewApi={
+  chooseAndScheduleLocalSync:(delaySeconds,rateMib)=>invoke("choose_and_schedule_local_sync",{delaySeconds,rateMib}),
+  setSyncSchedulePaused:paused=>invoke("set_sync_schedule_paused",{paused}),
   listSyncJournal:()=>invoke("list_sync_journal"),
   exportSyncJournal:format=>invoke("export_sync_journal",{format}),
   chooseLocalSyncPreview:()=>invoke("choose_and_preview_local_sync"),

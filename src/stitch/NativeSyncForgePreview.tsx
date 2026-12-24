@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from "react";
+import {NativeSyncSchedule} from "./NativeSyncSchedule";
 import {NativeSyncJournal} from "./NativeSyncJournal";
 import {FolderSync,Loader2} from "lucide-react";
 import {NativeSyncConflictReport} from "./NativeSyncConflictReport";
@@ -87,6 +88,7 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
     {busy&&<p role="status" className="flex gap-gutter-xs"><Loader2 className="w-4 h-4 animate-spin"/>{purging?"Confirmation de l’effacement local…":cancelling?"Annulation demandée, attente de la fin de lecture…":watching?"Surveillance temporaire et réconciliation, aucune copie…":checkingConflicts?"Comparaison et lecture de l’historique, aucune écriture…":"Sélection et confirmation natives, puis calcul des manifestes…"}</p>}
     {message&&<p role="status">{message}</p>}
     {error&&<p role="alert" className="text-light-error dark:text-dark-error">Aperçu non confirmé : {error}</p>}
+    {api?.chooseAndScheduleLocalSync&&api.setSyncSchedulePaused&&<NativeSyncSchedule api={api} disabled={disabled||busy} onBusyChange={onBusyChange}/>}
     {api?.listSyncJournal&&api.exportSyncJournal&&<NativeSyncJournal api={api} disabled={disabled||busy} onBusyChange={onBusyChange}/>}
     {conflicts&&<NativeSyncConflictReport report={conflicts} blocked={disabled||busy} onClear={()=>setConflicts(null)}/>}
     {watchReport&&<section aria-label="Bilan de surveillance locale" role="status" className={surface+" p-gutter-md"}>
