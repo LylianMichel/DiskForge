@@ -6,6 +6,7 @@ use crate::{
     local_service::{FolderView, LocalError, LocalService},
     metadata::{FileObservation, FolderObservation, FolderRow, MetadataError, OrganizationError},
     sessions::SessionToken,
+    shares::{CreatedShare, ShareError, ShareStore},
 };
 use cap_std::fs::Dir;
 use diskforge_domain::{
@@ -107,6 +108,7 @@ pub struct StorageService {
     local: LocalService,
     blobs: BlobStore,
     pending: BTreeMap<BlobId, PendingTransfer>,
+    shares: ShareStore,
 }
 
 impl StorageService {
@@ -115,6 +117,7 @@ impl StorageService {
             local: LocalService::isolated(accounts)?,
             blobs: BlobStore::from_dir(directory)?,
             pending: BTreeMap::new(),
+            shares: ShareStore::default(),
         })
     }
     pub fn login(
@@ -294,6 +297,44 @@ impl StorageService {
             return Err(OrganizationError::Refused);
         }
         self.local.metadata.commit_restore(&owner, &plan)
+    }
+
+    /// Optional, exact-file and exact-revision share, no path or URL.
+    pub fn create_share(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+        revision: u64,
+        ttl: std::time::Duration,
+        confirmed: bool,
+    ) -> Result<CreatedShare, ShareError> {
+        if !confirmed {
+            return Err(ShareError::Refused);
+        }
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(|_| ShareError::Refused)?;
+        let current = self
+            .local
+            .metadata
+            .observe_file(&owner, file)
+            .map_err(|_| ShareError::Refused)?;
+        if current.revision != revision {
+            return Err(ShareError::Refused);
+        }
+        self.local
+            .metadata
+            .download_info(&owner, file)
+            .map_err(|_| ShareError::Refused)?;
+        self.shares.create(
+            owner,
+            file.clone(),
+            revision,
+            ttl,
+            std::time::Instant::now(),
+        )
     }
 
     pub fn logout(&mut self, bearer: &[u8]) -> Result<(), StorageError> {
@@ -1455,5 +1496,47 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), payload);
         assert!(service.list_trash(token.bearer()).unwrap().is_empty());
         assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 1);
+    }
+    #[test]
+    fn share_creation_owner_confirmed_current_revision_only() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let file = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "share.txt",
+                1,
+                proof(b"s").as_str(),
+                &mut &b"s"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = service.observe_file(ta.bearer(), &file).unwrap().revision;
+        let ttl = std::time::Duration::from_secs(60);
+        assert!(matches!(
+            service.create_share(tb.bearer(), &file, rev, ttl, true),
+            Err(ShareError::Refused)
+        ));
+        assert!(matches!(
+            service.create_share(ta.bearer(), &file, rev + 1, ttl, true),
+            Err(ShareError::Refused)
+        ));
+        assert!(matches!(
+            service.create_share(ta.bearer(), &file, rev, ttl, false),
+            Err(ShareError::Refused)
+        ));
+        let grant = service
+            .create_share(ta.bearer(), &file, rev, ttl, true)
+            .unwrap();
+        let observed = service
+            .shares
+            .resolve(grant.token.bearer(), std::time::Instant::now())
+            .unwrap();
+        assert_eq!(observed.file, file);
+        assert_eq!(observed.revision, rev);
+        assert_eq!(observed.owner, a);
     }
 }
