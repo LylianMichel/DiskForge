@@ -4,7 +4,7 @@ use crate::{
     accounts::AccountStore,
     blob_store::{BlobError, BlobStore, PendingBlob},
     local_service::{FolderView, LocalError, LocalService},
-    metadata::{FolderRow, MetadataError},
+    metadata::{FileObservation, FolderObservation, FolderRow, MetadataError, OrganizationError},
     sessions::SessionToken,
 };
 use cap_std::fs::Dir;
@@ -129,6 +129,51 @@ impl StorageService {
     pub fn files(&mut self, bearer: &[u8], folder: &FolderId) -> Result<FolderView, StorageError> {
         Ok(self.local.files(bearer, folder)?)
     }
+    pub fn observe_folder(
+        &mut self,
+        bearer: &[u8],
+        id: &FolderId,
+    ) -> Result<FolderObservation, OrganizationError> {
+        self.local.observe_folder(bearer, id)
+    }
+    pub fn observe_file(
+        &mut self,
+        bearer: &[u8],
+        id: &FileId,
+    ) -> Result<FileObservation, OrganizationError> {
+        self.local.observe_file(bearer, id)
+    }
+    pub fn create_folder(
+        &mut self,
+        bearer: &[u8],
+        parent: Option<&FolderId>,
+        label: &str,
+    ) -> Result<FolderObservation, OrganizationError> {
+        self.local.create_folder(bearer, parent, label)
+    }
+    pub fn organize_folder(
+        &mut self,
+        bearer: &[u8],
+        id: &FolderId,
+        revision: u64,
+        parent: Option<&FolderId>,
+        label: &str,
+    ) -> Result<FolderObservation, OrganizationError> {
+        self.local
+            .organize_folder(bearer, id, revision, parent, label)
+    }
+    pub fn organize_file(
+        &mut self,
+        bearer: &[u8],
+        id: &FileId,
+        revision: u64,
+        parent: &FolderId,
+        label: &str,
+    ) -> Result<FileObservation, OrganizationError> {
+        self.local
+            .organize_file(bearer, id, revision, parent, label)
+    }
+
     pub fn logout(&mut self, bearer: &[u8]) -> Result<(), StorageError> {
         Ok(self.local.logout(bearer)?)
     }
@@ -783,5 +828,108 @@ pub(crate) mod tests {
         assert!(out.is_empty());
         assert_eq!(std::fs::read(&marker).unwrap(), b"synthetic-outside");
         assert_eq!(std::fs::read(root.0.join("saved-fixture")).unwrap(), data);
+    }
+    #[test]
+    fn organization_rename_move_preserve_blob_and_owner() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let child = service
+            .create_folder(ta.bearer(), Some(&fa), "child")
+            .unwrap();
+        let nested = service
+            .create_folder(ta.bearer(), Some(&child.id), "nested")
+            .unwrap();
+        assert_eq!(
+            service.create_folder(ta.bearer(), Some(&fa), "CHILD"),
+            Err(OrganizationError::Collision)
+        );
+        assert_eq!(
+            service.create_folder(ta.bearer(), Some(&fb), "foreign"),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.create_folder(ta.bearer(), Some(&fa), "../escape"),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.organize_folder(
+                ta.bearer(),
+                &child.id,
+                child.revision,
+                Some(&nested.id),
+                "cycle"
+            ),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.organize_folder(tb.bearer(), &child.id, child.revision, Some(&fb), "stolen"),
+            Err(OrganizationError::Refused)
+        );
+        let changed = service
+            .organize_folder(ta.bearer(), &nested.id, nested.revision, Some(&fa), "moved")
+            .unwrap();
+        assert_eq!(changed.revision, nested.revision + 1);
+        assert_eq!(
+            service.organize_folder(ta.bearer(), &nested.id, nested.revision, Some(&fa), "stale"),
+            Err(OrganizationError::Stale)
+        );
+        let bytes = b"fixture";
+        let file = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "file.txt",
+                bytes.len() as u64,
+                proof(bytes).as_str(),
+                &mut &bytes[..],
+            )
+            .unwrap();
+        let observed = service.observe_file(ta.bearer(), &file.file).unwrap();
+        assert_eq!(
+            service.organize_file(
+                ta.bearer(),
+                &file.file,
+                observed.revision,
+                &fb,
+                "foreign.txt"
+            ),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.organize_file(ta.bearer(), &file.file, observed.revision, &fa, "child"),
+            Err(OrganizationError::Collision)
+        );
+        assert_eq!(
+            service.create_folder(ta.bearer(), Some(&fa), "FILE.txt"),
+            Err(OrganizationError::Collision)
+        );
+        let moved = service
+            .organize_file(
+                ta.bearer(),
+                &file.file,
+                observed.revision,
+                &child.id,
+                "renamed.txt",
+            )
+            .unwrap();
+        assert_eq!(moved.folder, child.id);
+        assert_eq!(service.files(ta.bearer(), &fa), Ok(FolderView::Empty));
+        let mut out = Vec::new();
+        assert_eq!(
+            service
+                .download(ta.bearer(), &file.file, &mut out)
+                .unwrap()
+                .label
+                .as_str(),
+            "renamed.txt"
+        );
+        assert_eq!(out, bytes);
+        assert_eq!(
+            service.observe_file(tb.bearer(), &file.file),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 1);
     }
 }

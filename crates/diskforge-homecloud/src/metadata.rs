@@ -11,6 +11,9 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 const MIGRATION: &str = include_str!("../migrations/001_metadata_sqlite.sql");
 const QUOTA_MIGRATION: &str = include_str!("../migrations/002_upload_quota_sqlite.sql");
+const ORG_MIGRATION: &str = include_str!("../migrations/003_organization_sqlite.sql");
+mod organization;
+pub use organization::{FileObservation, FolderObservation, OrganizationError};
 const MAX_ROWS: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,12 +60,18 @@ impl MetadataStore {
             tx.execute_batch(MIGRATION)
                 .map_err(|_| MetadataError::Unavailable)?;
             tx.commit().map_err(|_| MetadataError::Unavailable)?;
-        } else if version != 1 && version != 2 {
+        } else if !(1..=3).contains(&version) {
             return Err(MetadataError::Refused);
         }
         if version <= 1 {
             let tx = db.transaction().map_err(|_| MetadataError::Unavailable)?;
             tx.execute_batch(QUOTA_MIGRATION)
+                .map_err(|_| MetadataError::Unavailable)?;
+            tx.commit().map_err(|_| MetadataError::Unavailable)?;
+        }
+        if version <= 2 {
+            let tx = db.transaction().map_err(|_| MetadataError::Unavailable)?;
+            tx.execute_batch(ORG_MIGRATION)
                 .map_err(|_| MetadataError::Unavailable)?;
             tx.commit().map_err(|_| MetadataError::Unavailable)?;
         }
