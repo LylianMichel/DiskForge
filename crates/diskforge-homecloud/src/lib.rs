@@ -41,3 +41,8 @@ mod postgres_metadata;
 
 #[cfg(feature = "loopback-client")]
 pub mod explorer_bridge;
+
+#[cfg(feature = "loopback-client")]
+pub mod desktop_session;
+#[cfg(all(windows, feature = "native-windows-login"))]
+pub mod windows_login;

@@ -897,3 +897,83 @@ async fn explorer_bridge_real_tls_read_only_snapshot_scope() {
     assert_eq!(first.roots().await, Err(ExplorerError::Disconnected));
     first.disconnect().await.unwrap();
 }
+
+#[cfg(feature = "loopback-client")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desktop_session_real_tls_never_displays_stale_catalogue() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
+    use diskforge_homecloud::{
+        desktop_session::{DesktopSession, SessionStatus},
+        explorer_bridge::HomeCloudExplorer,
+        remote_client::HomeCloudClient,
+    };
+    let fixture = Fixture::new();
+    let root = fixture.dir("store");
+    let certificates = certs(&fixture);
+    let mut store = DurableService::initialize(&root).unwrap();
+    let a = AccountId::new("fixture-a").unwrap();
+    let b = AccountId::new("fixture-b").unwrap();
+    for (account, pw) in [(&a, PASSWORD_A), (&b, PASSWORD_B)] {
+        store
+            .provision_account(
+                account,
+                pw.as_bytes(),
+                &DisplayName::new(account.as_str()).unwrap(),
+                10,
+            )
+            .unwrap();
+    }
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let ca = fs::read(certificates.join("ca.pem")).unwrap();
+    let mut client = HomeCloudClient::new(address, &ca, true).unwrap();
+    client.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    let mut first =
+        DesktopSession::from_authenticated(HomeCloudExplorer::from_authenticated(client).unwrap())
+            .unwrap();
+    assert_eq!(first.view().status, SessionStatus::Authenticated);
+    assert!(first.view().page.is_none());
+    let initial = first.roots().await.clone();
+    assert_eq!(initial.status, SessionStatus::ReadOnly);
+    let initial = initial.page.unwrap();
+    assert_eq!(initial.entries.len(), 1);
+    let current = first.roots().await.page.clone().unwrap();
+    assert_ne!(initial.revision, current.revision);
+    let refused = first.open_root(&initial.revision, 0).await;
+    assert_eq!(refused.status, SessionStatus::RequestRefused);
+    assert!(refused.page.is_none());
+    assert!(first.open_root(&current.revision, 0).await.page.is_none());
+    let refreshed = first.roots().await.page.clone().unwrap();
+    let listing = first.open_root(&refreshed.revision, 0).await;
+    assert_eq!(listing.status, SessionStatus::ReadOnly);
+    assert!(listing.page.as_ref().unwrap().entries.is_empty());
+    assert!(!serde_json::to_string(listing).unwrap().contains(PASSWORD_A));
+
+    let mut client_b = HomeCloudClient::new(address, &ca, true).unwrap();
+    client_b.login(&b, PASSWORD_B.as_bytes()).await.unwrap();
+    let mut other = DesktopSession::from_authenticated(
+        HomeCloudExplorer::from_authenticated(client_b).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(other.roots().await.status, SessionStatus::ReadOnly);
+    let logout = other.disconnect().await;
+    assert_eq!(logout.status, SessionStatus::Disconnected);
+    assert!(logout.page.is_none());
+    assert_eq!(other.roots().await.status, SessionStatus::Disconnected);
+    let current = first.roots().await.page.clone().unwrap();
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    let offline = first.open_root(&current.revision, 0).await;
+    assert_eq!(offline.status, SessionStatus::Offline);
+    assert!(offline.page.is_none());
+    assert_eq!(first.roots().await.status, SessionStatus::Offline);
+    assert!(first.view().page.is_none());
+}

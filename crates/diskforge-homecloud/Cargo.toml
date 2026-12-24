@@ -30,12 +30,16 @@ axum = { version = "=0.8.9", default-features = false, features = ["http1","toki
 
 postgres = { version = "=0.19.15", optional = true }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation","Win32_System_LibraryLoader","Win32_System_Threading","Win32_UI_Controls","Win32_UI_WindowsAndMessaging"], optional = true }
+
 [features]
 default = []
 postgres-metadata = ["dep:postgres"]
 loopback-server = ["dep:axum","dep:tokio","dep:tokio-rustls","dep:rustls","dep:rustls-pemfile","dep:hyper","hyper/server","dep:hyper-util","dep:serde","dep:serde_json"]
 
 loopback-client = ["dep:tokio","dep:tokio-rustls","dep:rustls","dep:rustls-pemfile","dep:hyper","hyper/client","dep:hyper-util","dep:serde","dep:serde_json","dep:http-body-util"]
+native-windows-login = ["loopback-client","dep:windows-sys"]
 
 # Test-only Windows NTFS capability experiment; no runtime backend activated.
 [target.'cfg(windows)'.dev-dependencies]
