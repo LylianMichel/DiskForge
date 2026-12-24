@@ -1,5 +1,6 @@
 import type { EditControls } from "./FileForgeEditControls";
-import { useState } from "react";
+import { useRef, useState, type DragEvent } from "react";
+import { acceptsCopyDrag, markCopyDrag, type CopyPane } from "./fileForgeCopyIntent";
 import { FolderOpen, PanelLeft, Plus, X } from "lucide-react";
 import { FileForgePagination } from "./FileForgePagination";
 import type { EntryRef, FileDetailsCatalog } from "./fileForgeCatalog";
@@ -9,17 +10,54 @@ const surface="rounded-md border border-light-outline-variant dark:border-dark-o
 const button="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-md border border-light-outline-variant dark:border-dark-outline-variant disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 
-export function FileForgeWorkspace({api,selection,edits}:{api:FileDetailsCatalog;selection:{root_id:string;initial_parent:EntryRef|null};edits?:EditControls}) {
+export function FileForgeWorkspace({api,selection,edits,copyIntentAvailable=false}:{api:FileDetailsCatalog;selection:{root_id:string;initial_parent:EntryRef|null};edits?:EditControls;copyIntentAvailable?:boolean}) {
   const [double,setDouble]=useState(false);
   const [tabs,setTabs]=useState([{id:1,parent:selection.initial_parent}]);
   const [active,setActive]=useState(1);
   const [next,setNext]=useState(2);
+  const [intention,setIntention]=useState(false);
+  const [keyboardSource,setKeyboardSource]=useState<CopyPane|null>(null);
+  const dragSource=useRef<CopyPane|null>(null);
+  const enabled=double&&copyIntentAvailable;
+  const clear=()=>{dragSource.current=null;setKeyboardSource(null);setIntention(false);};
+  const sourceControls=(pane:CopyPane)=>enabled?{
+    start:(event:DragEvent<HTMLButtonElement>)=>{
+      clear();
+      // A file row only signals a direction. The chosen native file and
+      // destination are still independent and no renderer identifier is sent.
+      markCopyDrag(event.dataTransfer);
+      dragSource.current=pane;
+    },
+    end:()=>{dragSource.current=null;},
+    choose:()=>{clear();setKeyboardSource(pane);},
+  }:undefined;
+  const targetControls=(pane:CopyPane)=>({
+    onDragOver:(event:DragEvent<HTMLElement>)=>{
+      event.preventDefault();
+      event.dataTransfer.dropEffect=enabled&&acceptsCopyDrag(dragSource.current,pane,event.dataTransfer)?"copy":"none";
+    },
+    onDrop:(event:DragEvent<HTMLElement>)=>{
+      event.preventDefault();
+      if(enabled&&acceptsCopyDrag(dragSource.current,pane,event.dataTransfer)){
+        clear();setIntention(true);
+      }
+    },
+  });
+  const keyboardTarget=(pane:CopyPane)=>enabled&&keyboardSource!==null&&keyboardSource!==pane
+    ?<button className={button} type="button" onClick={()=>{clear();setIntention(true);}}>Marquer ce panneau comme destination</button>:null;
+  const focusCopy=()=>{
+    const panel=document.getElementById("fileforge-native-copy");
+    panel?.focus();panel?.scrollIntoView?.({block:"start"});
+  };
+
   const create=(parent:EntryRef|null)=>{
     if(tabs.length>=8)return;
+    clear();
     setTabs(v=>[...v,{id:next,parent}]);setActive(next);setNext(v=>v+1);
   };
   const remove=(id:number)=>{
     if(tabs.length<=1)return;
+    clear();
     const remaining=tabs.filter(tab=>tab.id!==id);
     setTabs(remaining);if(active===id)setActive(remaining[0].id);
   };
@@ -27,26 +65,33 @@ export function FileForgeWorkspace({api,selection,edits}:{api:FileDetailsCatalog
     <div className="flex flex-wrap gap-gutter-xs items-center justify-between">
       <div role="group" aria-label="Onglets FileForge" className="flex flex-wrap items-center gap-gutter-xs">
         {tabs.map(tab=><span className="flex gap-gutter-xs" key={tab.id}>
-          <button type="button" className={button+(active===tab.id?" bg-light-primary-container dark:bg-dark-primary-container":"")} aria-pressed={active===tab.id} onClick={()=>setActive(tab.id)}>Onglet {tab.id}</button>
+          <button type="button" className={button+(active===tab.id?" bg-light-primary-container dark:bg-dark-primary-container":"")} aria-pressed={active===tab.id} onClick={()=>{clear();setActive(tab.id);}}>Onglet {tab.id}</button>
           {tabs.length>1&&<button type="button" className={button} aria-label={"Fermer l’onglet "+tab.id} onClick={()=>remove(tab.id)}><X className="w-4 h-4"/></button>}
         </span>)}
         <button type="button" className={button} disabled={tabs.length>=8} onClick={()=>create(null)}><Plus className="w-4 h-4"/>Nouvel onglet</button>
       </div>
-      <button type="button" className={button} aria-pressed={double} onClick={()=>setDouble(v=>!v)}><PanelLeft className="w-4 h-4"/>Double panneau</button>
+      <button type="button" className={button} aria-pressed={double} onClick={()=>{clear();setDouble(v=>!v);}}><PanelLeft className="w-4 h-4"/>Double panneau</button>
     </div>
+    {enabled&&<section aria-label="Intention de copie FileForge" className={surface+" p-gutter-md flex flex-col gap-gutter-xs"}>
+      <p className={muted+" text-body-sm"}>Glissez le bouton Intention de copie d’un fichier ordinaire vers l’autre panneau, ou cliquez sur ce bouton puis sur Marquer ce panneau comme destination. Aucun chemin ou identifiant n’est transmis. Aucune opération ne démarre ici.</p>
+      {keyboardSource!==null&&<p role="status">Choisissez l’autre panneau pour marquer l’intention.</p>}
+      {intention&&<><p role="status">Intention marquée. Aucune copie démarrée. Le fichier et le dossier cible doivent être choisis à nouveau dans les dialogues natifs, puis confirmés.</p><div className="flex flex-wrap gap-gutter-xs"><button className={button} type="button" aria-controls="fileforge-native-copy" onClick={focusCopy}>Aller à la copie native</button><button type="button" className={button} onClick={clear}>Effacer l’intention</button></div></>}
+    </section>}
     <div className={"grid gap-gutter-md "+(double?"grid-cols-1 xl:grid-cols-2":"grid-cols-1")}>
-      <section aria-label="Panneau gauche FileForge" className="min-w-0">
+      <section aria-label="Panneau gauche FileForge" className="min-w-0" {...targetControls("left")}>
+        {keyboardTarget("left")}
         {tabs.map(tab=><div key={tab.id} hidden={tab.id!==active}>
-          <FileForgePagination catalog={api} detailsCatalog={api} rootId={selection.root_id} mode="native" initialParent={tab.parent} edits={edits}/>
+          <FileForgePagination catalog={api} detailsCatalog={api} rootId={selection.root_id} mode="native" initialParent={tab.parent} edits={edits} copyIntent={sourceControls("left")}/>
         </div>)}
       </section>
-      {double&&<section aria-label="Panneau droit FileForge" className="min-w-0">
-        <FileForgePagination catalog={api} detailsCatalog={api} rootId={selection.root_id} mode="native" edits={edits}/>
+      {double&&<section aria-label="Panneau droit FileForge" className="min-w-0" {...targetControls("right")}>
+        {keyboardTarget("right")}
+        <FileForgePagination catalog={api} detailsCatalog={api} rootId={selection.root_id} mode="native" edits={edits} copyIntent={sourceControls("right")}/>
       </section>}
     </div>
   </>;
 }
-export function NativeFileForge({session}:{session:NativeFileForgeState}){
+export function NativeFileForge({session,copyIntentAvailable=false}:{session:NativeFileForgeState;copyIntentAvailable?:boolean}){
   if(!session.api)return null;
   return <section aria-label="FileForge natif" className={surface+" p-gutter-lg flex flex-col gap-gutter-lg"}>
     <header className="flex gap-gutter-md items-start justify-between flex-wrap">
@@ -63,7 +108,7 @@ export function NativeFileForge({session}:{session:NativeFileForgeState}){
     {session.error&&<p role="alert" className="text-light-error dark:text-dark-error">{session.error}</p>}
     {session.busy&&<p role="status">Sélection en cours…</p>}
     <div hidden={session.busy}>
-      {session.selection&&<FileForgeWorkspace key={session.selection.root_id} api={session.api} selection={session.selection} edits={session.editApi?{busy:session.busy,execute:session.performEdit}:undefined}/>}
+      {session.selection&&<FileForgeWorkspace key={session.selection.root_id} api={session.api} selection={session.selection} copyIntentAvailable={copyIntentAvailable} edits={session.editApi?{busy:session.busy,execute:session.performEdit}:undefined}/>}
     </div>
     {!session.selection&&!session.busy&&<p className={muted}>Aucun accès FileForge tant qu’un dossier n’a pas été choisi.</p>}
   </section>;

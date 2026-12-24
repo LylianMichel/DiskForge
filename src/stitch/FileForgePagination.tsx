@@ -1,5 +1,5 @@
 import { FileForgeEditControls, type EditControls } from "./FileForgeEditControls";
-import {useEffect,useMemo,useState} from "react";
+import {useEffect,useMemo,useState,type DragEvent} from "react";
 import {ChevronLeft, ChevronRight, Folder, File, Link2} from "lucide-react";
 import {fixtureCatalog,FIXTURE_ROOT,isFileItem,type EntryRef,type FileCatalog,type FileDetailsCatalog,type FileItem,type ListPage} from "./fileForgeCatalog";
 import {displayedEntries,entryName,type LibraryFilter,type PageSort} from "./fileForgeIntelligence";
@@ -10,11 +10,12 @@ const surface="rounded-md border border-light-outline-variant dark:border-dark-o
 const button="px-gutter-sm py-gutter-xs rounded-md border border-light-outline-variant dark:border-dark-outline-variant disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 const pageSize=50;
+type CopyIntentControls={start(event:DragEvent<HTMLButtonElement>):void;end():void;choose():void};
 type Outcome={catalog:FileCatalog;requestKey:string;page:ListPage;error?:never}|{catalog:FileCatalog;requestKey:string;page?:never;error:string};
 
 /** Pure renderer, supplied with an explicit read-only adapter. No default
  * fixture here: native consumers cannot accidentally fall back to demo data. */
-export function FileForgePagination({catalog,rootId,mode,detailsCatalog,initialParent=null,edits}:{catalog:FileCatalog;rootId:string;mode:"fixture"|"native";detailsCatalog?:FileDetailsCatalog;initialParent?:EntryRef|null;edits?:EditControls}) {
+export function FileForgePagination({catalog,rootId,mode,detailsCatalog,initialParent=null,edits,copyIntent}:{catalog:FileCatalog;rootId:string;mode:"fixture"|"native";detailsCatalog?:FileDetailsCatalog;initialParent?:EntryRef|null;edits?:EditControls;copyIntent?:CopyIntentControls}) {
   const activeDetails=detailsCatalog===catalog?detailsCatalog:undefined;
   const [parent,setParent]=useState<EntryRef|null>(initialParent?.root_id===rootId?initialParent:null);
   const [offset,setOffset]=useState(0);
@@ -82,7 +83,7 @@ export function FileForgePagination({catalog,rootId,mode,detailsCatalog,initialP
           <td className="p-gutter-sm break-all">{item.kind==="directory"?<button type="button" className="text-accent flex items-center gap-gutter-sm text-left focus-visible:ring-2 focus-visible:ring-accent" onClick={()=>enter(item.entry_ref)}><Folder aria-hidden="true" className="w-4 h-4 shrink-0"/>{item.display_path}</button>:<span className="flex items-center gap-gutter-sm">{item.kind==="symlink"?<Link2 aria-hidden="true" className="w-4 h-4"/>:<File aria-hidden="true" className="w-4 h-4"/>}{item.display_path}</span>}</td>
           <td className="p-gutter-sm">{item.kind==="directory"?"Dossier":item.kind==="file"?"Fichier":item.kind==="symlink"?"Lien non suivi":"Autre"}</td>
           <td className="p-gutter-sm font-mono">{item.size_bytes===null?"Indisponible":item.size_bytes.toLocaleString("fr-FR")+" octets"}</td>
-          <td className="p-gutter-sm"><button type="button" data-fileforge-details={item.entry_ref.id} className={button} disabled={!activeDetails} aria-label={"Métadonnées de l’entrée "+item.entry_ref.id} onClick={()=>inspect(item.entry_ref)}>Détails</button>{item.kind==="directory"&&<button type="button" className={button} aria-label={"Favori "+entryName(item)} aria-pressed={scopedFavorites.some(f=>f.entry_ref.id===item.entry_ref.id)} onClick={()=>toggleFavorite(item)}>★</button>}</td>
+          <td className="p-gutter-sm"><button type="button" data-fileforge-details={item.entry_ref.id} className={button} disabled={!activeDetails} aria-label={"Métadonnées de l’entrée "+item.entry_ref.id} onClick={()=>inspect(item.entry_ref)}>Détails</button>{item.kind==="directory"&&<button type="button" className={button} aria-label={"Favori "+entryName(item)} aria-pressed={scopedFavorites.some(f=>f.entry_ref.id===item.entry_ref.id)} onClick={()=>toggleFavorite(item)}>★</button>}{mode==="native"&&copyIntent&&item.kind==="file"&&<button type="button" className={button+" cursor-grab"} draggable onDragStart={copyIntent.start} onDragEnd={copyIntent.end} onClick={copyIntent.choose} aria-label={"Marquer une intention de copie : "+entryName(item)}>Intention de copie</button>}</td>
         </tr>)}</tbody>
       </table></div>}
       <footer className="flex justify-between items-center flex-wrap gap-gutter-sm">
