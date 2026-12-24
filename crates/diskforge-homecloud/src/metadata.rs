@@ -232,6 +232,68 @@ impl MetadataStore {
         ))
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn commit_verified_upload(
+        &mut self,
+        owner: &AccountId,
+        folder: &FolderId,
+        label: &DisplayName,
+        file_id: &FileId,
+        version: &diskforge_domain::homecloud::contract::VersionId,
+        verified: crate::blob_store::VerifiedBlob,
+    ) -> Result<(), MetadataError> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| MetadataError::Unavailable)?;
+        let expected:Option<i64>=tx.query_row("SELECT expected_bytes FROM uploads WHERE blob_id=?1 AND owner=?2 AND folder=?3 AND state='reserved'",params![verified.id().as_str(),owner.as_str(),folder.as_str()],|r|r.get(0)).optional().map_err(|_|MetadataError::Unavailable)?;
+        if expected != Some(verified.bytes() as i64) || verified.bytes() > MAX_BLOB_BYTES {
+            return Err(MetadataError::Refused);
+        }
+        let alias: Option<u8> = tx
+            .query_row(
+                "SELECT 1 FROM folders WHERE owner=?1 AND parent=?2 AND label_key=?3",
+                params![
+                    owner.as_str(),
+                    folder.as_str(),
+                    label.as_str().to_ascii_lowercase()
+                ],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| MetadataError::Unavailable)?;
+        if alias.is_some() {
+            return Err(MetadataError::Refused);
+        }
+        tx.execute(
+            "INSERT INTO files(id,folder,label,label_key,size_bytes) VALUES (?1,?2,?3,?4,?5)",
+            params![
+                file_id.as_str(),
+                folder.as_str(),
+                label.as_str(),
+                label.as_str().to_ascii_lowercase(),
+                verified.bytes() as i64
+            ],
+        )
+        .map_err(|_| MetadataError::Refused)?;
+        tx.execute(
+            "INSERT INTO versions(id,file_id,blob_id,hash_label) VALUES (?1,?2,?3,?4)",
+            params![
+                version.as_str(),
+                file_id.as_str(),
+                verified.id().as_str(),
+                verified.hash().as_str()
+            ],
+        )
+        .map_err(|_| MetadataError::Refused)?;
+        let changed=tx.execute("UPDATE uploads SET state='committed' WHERE blob_id=?1 AND owner=?2 AND state='reserved'",params![verified.id().as_str(),owner.as_str()]).map_err(|_|MetadataError::Unavailable)?;
+        if changed != 1 {
+            return Err(MetadataError::Unavailable);
+        }
+        tx.commit().map_err(|_| MetadataError::Unavailable)?;
+        Ok(())
+    }
+
     // Private SQL boundary. Request adapter must derive owner from valid session
     // and never accept owner IDs from the frontend as authority.
     pub(crate) fn roots(&self, owner: &AccountId) -> Result<Vec<FolderRow>, MetadataError> {

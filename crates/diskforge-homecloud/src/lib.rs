@@ -9,3 +9,6 @@ pub mod sessions;
 mod blob_store;
 
 mod storage_limits;
+
+#[cfg(target_os = "linux")]
+pub mod storage_service;

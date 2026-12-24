@@ -36,8 +36,8 @@ pub enum FolderView {
 
 /// Local isolated test entry point, not connected to the desktop or transport.
 pub struct LocalService {
-    sessions: SessionService,
-    metadata: MetadataStore,
+    pub(crate) sessions: SessionService,
+    pub(crate) metadata: MetadataStore,
 }
 
 impl LocalService {
