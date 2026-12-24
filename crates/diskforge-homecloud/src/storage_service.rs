@@ -2276,4 +2276,133 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 2);
         assert_eq!(std::fs::read_dir(&dest.0).unwrap().count(), 2);
     }
+    #[test]
+    fn v05_gate_restored_trash_versions_and_acl_on_fresh_fixture() {
+        use crate::backup::BackupError;
+        let root = RootFixture::new();
+        let backup = RootFixture::new();
+        let dest = RootFixture::new();
+        let (mut original, a, b, fa, fb) = setup(&root);
+        let token = original.login(&a, PASSWORD_A).unwrap();
+        let foreign = original.login(&b, PASSWORD_B).unwrap();
+        let f = original
+            .upload(
+                token.bearer(),
+                &fa,
+                "snap.txt",
+                3,
+                proof(b"old").as_str(),
+                &mut &b"old"[..],
+            )
+            .unwrap()
+            .file;
+        let g = original
+            .upload(
+                foreign.bearer(),
+                &fb,
+                "other.txt",
+                3,
+                proof(b"xyz").as_str(),
+                &mut &b"xyz"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = original.observe_file(token.bearer(), &f).unwrap().revision;
+        let next = original
+            .begin_version_upload(token.bearer(), &f, rev, 3, proof(b"new").as_str())
+            .unwrap();
+        original
+            .append_upload(
+                token.bearer(),
+                &next.reference,
+                0,
+                &next.prefix_sha256,
+                &mut &b"new"[..],
+            )
+            .unwrap();
+        original
+            .finish_upload(token.bearer(), &next.reference)
+            .unwrap();
+        let before = original.observe_file(token.bearer(), &f).unwrap();
+        let trash = original
+            .trash_file(token.bearer(), &f, before.revision, true)
+            .unwrap();
+        let vers = original.list_versions(token.bearer(), &f).unwrap();
+        let receipt = original.capture_backup(backup.dir(), true).unwrap();
+        let accounts = || {
+            let mut store = AccountStore::new().unwrap();
+            store.provision(a.clone(), PASSWORD_A).unwrap();
+            store.provision(b.clone(), PASSWORD_B).unwrap();
+            store
+        };
+        // Bad trusted receipt must refuse before any destination stage.
+        let mut bad = receipt.clone();
+        bad.hash = proof(b"wrong");
+        assert!(matches!(
+            StorageService::restore_backup(accounts(), backup.dir(), dest.dir(), &bad, true),
+            Err(BackupError::Integrity)
+        ));
+        assert_eq!(std::fs::read_dir(&dest.0).unwrap().count(), 0);
+        let mut restored =
+            StorageService::restore_backup(accounts(), backup.dir(), dest.dir(), &receipt, true)
+                .unwrap();
+        let ta = restored.login(&a, PASSWORD_A).unwrap();
+        let tb = restored.login(&b, PASSWORD_B).unwrap();
+        assert_eq!(
+            restored.list_trash(ta.bearer()).unwrap(),
+            vec![trash.clone()]
+        );
+        assert!(restored.list_trash(tb.bearer()).unwrap().is_empty());
+        assert_eq!(restored.list_versions(ta.bearer(), &f).unwrap(), vers);
+        assert_eq!(
+            restored.list_versions(tb.bearer(), &f),
+            Err(OrganizationError::Refused)
+        );
+        let mut out = Vec::new();
+        assert_eq!(
+            restored.download(tb.bearer(), &f, &mut out),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            restored.download(ta.bearer(), &g, &mut out),
+            Err(StorageError::Refused)
+        );
+        assert!(out.is_empty());
+        assert_eq!(
+            restored.restore_trash(
+                tb.bearer(),
+                &f,
+                trash.file.revision,
+                &vers[0].id,
+                &fb,
+                "recover.txt",
+                true
+            ),
+            Err(OrganizationError::Refused)
+        );
+        restored
+            .restore_trash(
+                ta.bearer(),
+                &f,
+                trash.file.revision,
+                &vers[0].id,
+                &fa,
+                "recover.txt",
+                true,
+            )
+            .unwrap();
+        restored.download(ta.bearer(), &f, &mut out).unwrap();
+        assert_eq!(out, b"old");
+        let mut other = Vec::new();
+        restored.download(tb.bearer(), &g, &mut other).unwrap();
+        assert_eq!(other, b"xyz");
+        assert_eq!(restored.list_versions(ta.bearer(), &f).unwrap().len(), 2);
+        assert_eq!(
+            restored.begin_upload(ta.bearer(), &fa, "quota.txt", 59, proof(b"x").as_str()),
+            Err(StorageError::Limit)
+        );
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 3);
+        assert_eq!(std::fs::read_dir(&dest.0).unwrap().count(), 3);
+        assert_eq!(original.list_trash(token.bearer()).unwrap(), vec![trash]);
+    }
 }
