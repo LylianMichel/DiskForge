@@ -5,3 +5,5 @@ pub const MODE_NOTICE: &str = "Maquette dry-run : données fictives, aucune sync
 pub fn module_banner() -> String {
     format!("{MODULE_NAME} — {MODE_NOTICE}")
 }
+
+pub mod sync_contract;
