@@ -8,6 +8,7 @@ use diskforge_scanner::CancellationToken;
 use serde::Serialize;
 use std::time::{Duration, Instant};
 
+pub mod settings_handoff;
 #[cfg(all(windows, target_pointer_width = "64"))]
 mod windows;
 
@@ -435,5 +436,27 @@ mod tests {
             .sources
             .iter()
             .any(|s| s.source == "currentUserX86Alias" && s.status == "sharedWithNative"));
+    }
+    #[test]
+    fn disabled_cancel_confirm_never_produce_a_launcher() {
+        use settings_handoff::{HandoffOutcome, NativeDecision, ReviewMode, SettingsReview};
+        assert!(matches!(
+            SettingsReview::prepare(ReviewMode::Disabled),
+            Err(HandoffOutcome::Disabled)
+        ));
+        assert_eq!(
+            SettingsReview::prepare(ReviewMode::ContractOnly)
+                .unwrap()
+                .complete(NativeDecision::Cancel),
+            HandoffOutcome::Cancelled
+        );
+        let done = SettingsReview::prepare(ReviewMode::ContractOnly)
+            .unwrap()
+            .complete(NativeDecision::Confirm);
+        assert_eq!(done, HandoffOutcome::ConfirmedNotExecuted);
+        assert_eq!(
+            serde_json::to_string(&done).unwrap(),
+            "\"confirmedNotExecuted\""
+        );
     }
 }

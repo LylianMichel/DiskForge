@@ -546,26 +546,29 @@ fn hash_bounded(input: &mut impl Read, max: u64) -> Result<(String, u64), BlobEr
 pub(crate) mod tests {
     use super::*;
     use cap_std::ambient_authority;
-    use std::{
-        fs,
-        os::unix::fs::DirBuilderExt,
-        path::PathBuf,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
 
     pub(crate) struct RootFixture(pub(crate) PathBuf);
     impl RootFixture {
         pub(crate) fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "diskforge-homecloud-storage-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
-            Self(path)
+            // Concurrent tests share a PID and the clock can repeat a tick.
+            // Use an OS-random nonce and exclusive mkdir. A collision never
+            // grants ownership or permits removing the existing directory.
+            for _ in 0..8 {
+                let mut nonce = [0u8; 16];
+                OsRng.try_fill_bytes(&mut nonce).unwrap();
+                let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+                let path = std::env::temp_dir().join(format!(
+                    "diskforge-homecloud-storage-{}-{suffix}",
+                    std::process::id(),
+                ));
+                match fs::DirBuilder::new().mode(0o700).create(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("fixture root creation failed: {error}"),
+                }
+            }
+            panic!("fixture root collision limit reached")
         }
         pub(crate) fn dir(&self) -> Dir {
             Dir::open_ambient_dir(&self.0, ambient_authority()).unwrap()
@@ -579,6 +582,27 @@ pub(crate) mod tests {
             // Only own unique fixture directory and its artificial entries.
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn concurrent_root_fixtures_never_reuse_live_directories() {
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(16));
+        let workers: Vec<_> = (0..16)
+            .map(|_| {
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    RootFixture::new()
+                })
+            })
+            .collect();
+        let roots: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect();
+        let paths: std::collections::BTreeSet<_> = roots.iter().map(|root| &root.0).collect();
+        assert_eq!(paths.len(), roots.len());
+        assert!(roots.iter().all(|root| root.store().empty_root().unwrap()));
     }
 
     #[test]
