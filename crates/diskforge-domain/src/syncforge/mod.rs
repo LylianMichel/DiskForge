@@ -9,3 +9,5 @@ pub fn module_banner() -> String {
 pub mod sync_contract;
 
 pub mod fixture_scope;
+
+pub mod index_observation;
