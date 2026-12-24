@@ -258,6 +258,44 @@ impl StorageService {
         Ok(progress)
     }
 
+    /// Restore a selected immutable version to an explicitly chosen free label.
+    /// No replacement, filesystem path, quota refund or physical deletion.
+    pub fn restore_trash(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+        revision: u64,
+        version: &VersionId,
+        target: &FolderId,
+        label: &str,
+        confirmed: bool,
+    ) -> Result<FileObservation, OrganizationError> {
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(|_| OrganizationError::Refused)?;
+        let label = DisplayName::new(label).map_err(|_| OrganizationError::Refused)?;
+        let plan = self
+            .local
+            .metadata
+            .prepare_restore(&owner, file, revision, version, target, &label, confirmed)?;
+        // Read immutable committed bytes and verify SHA-256 before changing metadata.
+        self.blobs
+            .read_verified(&plan.blob, plan.bytes, &plan.hash)
+            .map_err(|_| OrganizationError::Refused)?;
+        if self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(|_| OrganizationError::Refused)?
+            != owner
+        {
+            return Err(OrganizationError::Refused);
+        }
+        self.local.metadata.commit_restore(&owner, &plan)
+    }
+
     pub fn logout(&mut self, bearer: &[u8]) -> Result<(), StorageError> {
         Ok(self.local.logout(bearer)?)
     }
@@ -1202,6 +1240,115 @@ pub(crate) mod tests {
         assert_eq!(blobs, vec![b"new".to_vec(), b"old".to_vec()]);
         assert_eq!(
             service.begin_upload(ta.bearer(), &fa, "quota.txt", 59, proof(b"x").as_str()),
+            Err(StorageError::Limit)
+        );
+        let occupied = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "history.txt",
+                1,
+                proof(b"x").as_str(),
+                &mut &b"x"[..],
+            )
+            .unwrap();
+        let version = &versions[0].id;
+        let rev = trash.file.revision;
+        assert_eq!(
+            service.restore_trash(
+                ta.bearer(),
+                &initial.file,
+                rev,
+                version,
+                &fa,
+                "history.txt",
+                true
+            ),
+            Err(OrganizationError::Collision)
+        );
+        assert_eq!(
+            service.restore_trash(
+                tb.bearer(),
+                &initial.file,
+                rev,
+                version,
+                &fa,
+                "restore.txt",
+                true
+            ),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.restore_trash(
+                ta.bearer(),
+                &initial.file,
+                rev,
+                version,
+                &fa,
+                "restore.txt",
+                false
+            ),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.restore_trash(
+                ta.bearer(),
+                &initial.file,
+                rev - 1,
+                version,
+                &fa,
+                "restore.txt",
+                true
+            ),
+            Err(OrganizationError::Stale)
+        );
+        let other_version = service.list_versions(ta.bearer(), &occupied.file).unwrap()[0]
+            .id
+            .clone();
+        assert_eq!(
+            service.restore_trash(
+                ta.bearer(),
+                &initial.file,
+                rev,
+                &other_version,
+                &fa,
+                "restore.txt",
+                true
+            ),
+            Err(OrganizationError::Refused)
+        );
+        let child = service
+            .create_folder(ta.bearer(), Some(&fa), "Recovered")
+            .unwrap();
+        let restored = service
+            .restore_trash(
+                ta.bearer(),
+                &initial.file,
+                rev,
+                version,
+                &child.id,
+                "restore.txt",
+                true,
+            )
+            .unwrap();
+        assert_eq!(restored.folder, child.id);
+        let mut output = Vec::new();
+        service
+            .download(ta.bearer(), &initial.file, &mut output)
+            .unwrap();
+        assert_eq!(output, b"old");
+        let mut incumbent = Vec::new();
+        service
+            .download(ta.bearer(), &occupied.file, &mut incumbent)
+            .unwrap();
+        assert_eq!(incumbent, b"x");
+        let after = service.list_versions(ta.bearer(), &initial.file).unwrap();
+        assert!(after[0].current);
+        assert!(!after[1].current);
+        assert!(service.list_trash(ta.bearer()).unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 3);
+        assert_eq!(
+            service.begin_upload(ta.bearer(), &fa, "quota2.txt", 58, proof(b"x").as_str()),
             Err(StorageError::Limit)
         );
     }
