@@ -8,6 +8,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(diskforge_native::NativeScanState::default())
+        .manage(diskforge_native::volume_browse::NativeVolumeBrowseState::default())
         .manage(diskforge_native::fileforge_live::NativeFileForgeState::default())
         .manage(diskforge_native::transfer::NativeTransferState::default())
         .manage(
@@ -44,6 +45,12 @@ pub fn run() {
             commands::fileforge::fileforge_inspect,
             commands::fileforge::fileforge_breadcrumb,
             commands::fileforge::fileforge_close,
+            commands::volume_browse::fileforge_volume_options,
+            commands::volume_browse::fileforge_select_volume,
+            commands::volume_browse::fileforge_volume_list,
+            commands::volume_browse::fileforge_volume_inspect,
+            commands::volume_browse::fileforge_volume_breadcrumb,
+            commands::volume_browse::fileforge_volume_close,
         ])
         .run(tauri::generate_context!())
         .expect("Impossible de lancer DiskForge");

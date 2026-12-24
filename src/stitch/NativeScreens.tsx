@@ -1,3 +1,4 @@
+import {NativeVolumeBrowser} from "./NativeVolumeBrowser";
 import { NativeFileForge } from "./NativeFileForge";
 import { NativeGames } from "./NativeGames";
 import { NativeTransfer, NativeTransferHistory } from "./NativeTransfer";
@@ -160,8 +161,8 @@ export function NativeScreen({page,theme,toggleTheme,state}:{page:Page;theme:The
       {(page==="treemap"||page==="fichiers-volumineux")&&state.active&&!state.report&&<p role="status" className={muted}>Analyse démarrée…</p>}
       {page!=="explorateur"&&state.fileForge.error&&<p role="alert" className="text-light-error dark:text-dark-error">{state.fileForge.error}</p>}
       {page==="dashboard"&&<><Capacity state={state}/>{state.volumeError&&<StatusError message={state.volumeError}/>}<ScanPanel state={state} explorer={false}/></>}
-      {page==="disques"&&<DrivePanel state={state}/>}
-      {page==="explorateur"&&<><NativeFileForge session={state.fileForge}/><ScanPanel state={state} explorer/><NativeFileTable key={state.report?.scan_id??0} state={state}/></>}
+      {page==="disques"&&<><NativeVolumeBrowser session={state.volumeBrowser} choose={state.chooseVolume} blocked={state.active||state.choosing||state.duplicateBusy||state.cacheBusy||state.fileForge.busy} showCatalog={false}/><DrivePanel state={state}/></>}
+      {page==="explorateur"&&<><NativeVolumeBrowser session={state.volumeBrowser} choose={state.chooseVolume} blocked={state.active||state.choosing||state.duplicateBusy||state.cacheBusy||state.fileForge.busy} showCatalog/><NativeFileForge session={state.fileForge}/><ScanPanel state={state} explorer/><NativeFileTable key={state.report?.scan_id??0} state={state}/></>}
       {page==="treemap"&&<NativeTreemap key={state.report?.scan_id??0} report={state.report} fileForge={state.fileForge}/>}
       {page==="fichiers-volumineux"&&<NativeFileTable key={state.report?.scan_id??0} state={state} largeOnly/>}
       {page==="doublons"&&<NativeDuplicates key={state.report?.scan_id??0} state={state}/>}

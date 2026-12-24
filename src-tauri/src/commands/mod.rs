@@ -2,6 +2,7 @@
 pub mod directory_compare;
 pub mod fileforge;
 pub(crate) mod reports;
+pub mod volume_browse;
 use diskforge_native::{
     FileFilters, FilePage, NativeScanState, NativeVolume, ScanSnapshot, ScanStart,
 };

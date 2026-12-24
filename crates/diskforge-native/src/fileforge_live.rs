@@ -43,7 +43,7 @@ pub struct EntryReference {
     pub id: String,
 }
 impl EntryReference {
-    fn domain(&self) -> Result<EntryRef, FileError> {
+    pub(crate) fn domain(&self) -> Result<EntryRef, FileError> {
         EntryRef::new(&self.root_id, &self.id)
     }
 }
