@@ -1,3 +1,4 @@
+import {TransferResolutionContext} from "./stitch/transferResolutionContext";
 import {NativeSyncForgePreview} from "./stitch/NativeSyncForgePreview";
 import {localSyncPreviewApiFor} from "./stitch/localSyncPreviewApi";
 import {StorageModuleScreen,storageModuleRoute} from "./stitch/StorageModuleScreen";
@@ -53,7 +54,7 @@ export default function App({adapter}: {adapter?: NativeApi | null} = {}) {
   // Do not fetch anything on a cold deep-link to an unavailable module. Once
   // the existing shell is visited, keep its state/polling alive across navigation.
   const [nativeStarted,setNativeStarted] = useState(()=>route.kind==="legacy");
-  const nativeState = useNative(nativeStarted ? api : null);
+  const nativeState = useNative(nativeStarted ? api : null,api);
   const [theme,setTheme] = useState(()=>readAppearance().theme);
   const [accent,setAccent]=useState<Accent>(()=>readAppearance().accent);
   const [expanded,setExpanded] = useState(true);
@@ -68,7 +69,7 @@ export default function App({adapter}: {adapter?: NativeApi | null} = {}) {
   const isSyncPreviewRoute=route.kind==="unavailable"&&["syncforge","synchronisation","conflits"].includes(route.entry.route)&&route.exact;
   const transfer=nativeState.transfer;
   const syncPreview=isSyncPreviewRoute&&syncPreviewApi?<NativeSyncForgePreview api={syncPreviewApi} disabled={transfer.busy||transfer.active||transfer.cancelling||transfer.directoryBusy||transfer.syncBusy} onBusyChange={transfer.previewBusy}/>:null;
-  return <div className="min-h-screen flex w-full">
+  return <TransferResolutionContext.Provider value={nativeState.transfer}><div className="min-h-screen flex w-full">
     <Sidebar native={api!==null} page={page} expanded={expanded} toggleSidebar={()=>setExpanded(v=>!v)} appearance={{theme,accent,setTheme,setAccent}} layout="grouped" syncPreviewAvailable={syncPreviewApi!==null} futureRoute={route.kind==="unavailable"?route.entry.route:null}/>
     {route.kind==="unavailable" ? storageModuleRoute(route.entry.route)?<StorageModuleScreen route={route.entry.route} preview={syncPreview}/>:<main className="flex-1 min-w-0 p-gutter-xl">
       <section className="rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-lg">
@@ -77,5 +78,5 @@ export default function App({adapter}: {adapter?: NativeApi | null} = {}) {
         <a href="#/dashboard" className="text-accent underline">Retour au tableau de bord</a>
       </section>
     </main> : api===null ? <View key={route.page} page={route.page} theme={theme} toggleTheme={toggleTheme}/> : <NativeScreen key={route.page} page={route.page} theme={theme} toggleTheme={toggleTheme} state={nativeState}/>}
-  </div>;
+  </div></TransferResolutionContext.Provider>;
 }
