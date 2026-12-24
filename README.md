@@ -265,3 +265,7 @@ pas une autorisation de réutilisation libre. Le propriétaire doit choisir la
 licence et approuver la distribution explicitement. Les notices des composants
 Rust, npm, polices, icônes et ressources graphiques verrouillés doivent être
 recensées puis vérifiées avant release.
+
+### Préparation des extensions Ultimate (S22–S26)
+
+La [revue DFU-035](docs/ultimate/options/DFU-035-revue-ultimate-pending.md) recense les branches, les preuves de fixture et les décisions DEV. Santé des disques, inventaire d'applications, GameForge, HomeCloud et assistant local restent des options séparées, non activées ; aucun nouveau privilège ni envoi distant. Ce périmètre n'est pas une annonce de disponibilité.

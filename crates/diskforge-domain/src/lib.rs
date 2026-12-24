@@ -139,3 +139,7 @@ impl Inventory for FixtureInventory {
 }
 
 pub mod syncforge;
+
+// Préparations facultatives, sans acquisition système.
+pub mod application_inventory;
+pub mod storage_health;
