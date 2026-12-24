@@ -1,0 +1,12 @@
+{
+  "source_sha": "ed88f3f5d48b43052105d1e81e637341dc35876d",
+  "scope": "preparatory_base_not_release",
+  "package_version": "0.1.0",
+  "tauri_version": "0.1.0",
+  "cargo_version": "0.1.0",
+  "identifier": "com.diskforge.app",
+  "license_bytes": 0,
+  "approved_version": null,
+  "tag": null,
+  "publication_authorized": false
+}
