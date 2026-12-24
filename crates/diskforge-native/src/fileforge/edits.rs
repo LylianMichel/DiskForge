@@ -240,6 +240,9 @@ impl NativeCatalog {
         request: &NativeEditRequest,
         name: &ChildName,
     ) -> Result<EditPlan, String> {
+        if self.volume_scope.is_some() {
+            return Err("Navigation volume en lecture seule.".into());
+        }
         self.validate_root_binding()
             .map_err(|_| "Racine FileForge modifiée.")?;
         let data = self.data.lock().map_err(|_| "Catalogue indisponible.")?;
