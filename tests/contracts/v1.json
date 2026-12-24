@@ -1,0 +1,499 @@
+[
+  {
+    "name": "live root",
+    "valid": true,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "root",
+        "data": {
+          "root_id": "session1_root2",
+          "display_path": "D:/test",
+          "volume_id": "vol1",
+          "origin": "live_selection"
+        }
+      }
+    }
+  },
+  {
+    "name": "cached root",
+    "valid": true,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "root",
+        "data": {
+          "root_id": null,
+          "display_path": "D:/test",
+          "volume_id": "vol1",
+          "origin": "cached_snapshot"
+        }
+      }
+    }
+  },
+  {
+    "name": "cache cannot carry live reference",
+    "valid": false,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "root",
+        "data": {
+          "root_id": "root2",
+          "display_path": "D:/test",
+          "volume_id": "vol1",
+          "origin": "cached_snapshot"
+        }
+      }
+    }
+  },
+  {
+    "name": "path is not identifier",
+    "valid": false,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "root",
+        "data": {
+          "root_id": "C:/test",
+          "display_path": "D:/test",
+          "volume_id": "vol1",
+          "origin": "live_selection"
+        }
+      }
+    }
+  },
+  {
+    "name": "missing nullable field",
+    "valid": false,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "root",
+        "data": {
+          "root_id": null,
+          "display_path": "D:/test",
+          "origin": "cached_snapshot"
+        }
+      }
+    }
+  },
+  {
+    "name": "unknown version",
+    "valid": false,
+    "wire": {
+      "version": 2,
+      "payload": {
+        "type": "root",
+        "data": {
+          "root_id": "session1_root2",
+          "display_path": "D:/test",
+          "volume_id": "vol1",
+          "origin": "live_selection"
+        }
+      }
+    }
+  },
+  {
+    "name": "safe integer boundary",
+    "valid": true,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "entry",
+        "data": {
+          "entry_ref": null,
+          "display_path": "demo/é",
+          "kind": "file",
+          "size_bytes": 9007199254740991,
+          "modified_unix_seconds": -1
+        }
+      }
+    }
+  },
+  {
+    "name": "unsafe integer",
+    "valid": false,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "entry",
+        "data": {
+          "entry_ref": null,
+          "display_path": "demo/é",
+          "kind": "file",
+          "size_bytes": 9007199254740992,
+          "modified_unix_seconds": -1
+        }
+      }
+    }
+  },
+  {
+    "name": "negative size",
+    "valid": false,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "entry",
+        "data": {
+          "entry_ref": null,
+          "display_path": "demo/é",
+          "kind": "file",
+          "size_bytes": -1,
+          "modified_unix_seconds": -1
+        }
+      }
+    }
+  },
+  {
+    "name": "unknown size not zero",
+    "valid": true,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "entry",
+        "data": {
+          "entry_ref": null,
+          "display_path": "demo/é",
+          "kind": "file",
+          "size_bytes": null,
+          "modified_unix_seconds": -1
+        }
+      }
+    }
+  },
+  {
+    "name": "unknown kind",
+    "valid": false,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "entry",
+        "data": {
+          "entry_ref": null,
+          "display_path": "demo/é",
+          "kind": "other",
+          "size_bytes": 9007199254740991,
+          "modified_unix_seconds": -1
+        }
+      }
+    }
+  },
+  {
+    "name": "extra authority field",
+    "valid": false,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "entry",
+        "data": {
+          "entry_ref": null,
+          "display_path": "demo/é",
+          "kind": "file",
+          "size_bytes": 9007199254740991,
+          "modified_unix_seconds": -1,
+          "write_allowed": true
+        }
+      }
+    }
+  },
+  {
+    "name": "unicode display",
+    "valid": true,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "entry",
+        "data": {
+          "entry_ref": null,
+          "display_path": "demo/😀",
+          "kind": "file",
+          "size_bytes": 9007199254740991,
+          "modified_unix_seconds": -1
+        }
+      }
+    }
+  },
+  {
+    "name": "partial completed scan",
+    "valid": true,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "job",
+        "data": {
+          "job_ref": {
+            "kind": "scan",
+            "id": "session1_job1"
+          },
+          "status": "completed",
+          "complete": false,
+          "result": {
+            "kind": "scan"
+          },
+          "progress": null,
+          "error": null
+        }
+      }
+    }
+  },
+  {
+    "name": "same id wrong kind",
+    "valid": false,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "job",
+        "data": {
+          "job_ref": {
+            "kind": "scan",
+            "id": "session1_job1"
+          },
+          "status": "completed",
+          "complete": false,
+          "result": {
+            "kind": "duplicates"
+          },
+          "progress": null,
+          "error": null
+        }
+      }
+    }
+  },
+  {
+    "name": "running cannot complete",
+    "valid": false,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "job",
+        "data": {
+          "job_ref": {
+            "kind": "scan",
+            "id": "session1_job1"
+          },
+          "status": "running",
+          "complete": true,
+          "result": {
+            "kind": "scan"
+          },
+          "progress": null,
+          "error": null
+        }
+      }
+    }
+  },
+  {
+    "name": "transfer publication required",
+    "valid": false,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "job",
+        "data": {
+          "job_ref": {
+            "kind": "transfer",
+            "id": "job1"
+          },
+          "status": "completed",
+          "complete": true,
+          "result": {
+            "kind": "transfer",
+            "outcome": "verified_unpublished"
+          },
+          "progress": null,
+          "error": null
+        }
+      }
+    }
+  },
+  {
+    "name": "unpublished transfer failure",
+    "valid": true,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "job",
+        "data": {
+          "job_ref": {
+            "kind": "transfer",
+            "id": "job1"
+          },
+          "status": "failed",
+          "complete": false,
+          "result": {
+            "kind": "transfer",
+            "outcome": "verified_unpublished"
+          },
+          "progress": null,
+          "error": "io"
+        }
+      }
+    }
+  },
+  {
+    "name": "published transfer proof",
+    "valid": true,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "job",
+        "data": {
+          "job_ref": {
+            "kind": "transfer",
+            "id": "job1"
+          },
+          "status": "completed",
+          "complete": true,
+          "result": {
+            "kind": "transfer",
+            "outcome": "published"
+          },
+          "progress": null,
+          "error": null
+        }
+      }
+    }
+  },
+  {
+    "name": "uncertain cannot publish",
+    "valid": false,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "job",
+        "data": {
+          "job_ref": {
+            "kind": "transfer",
+            "id": "job1"
+          },
+          "status": "uncertain",
+          "complete": false,
+          "result": {
+            "kind": "transfer",
+            "outcome": "published"
+          },
+          "progress": null,
+          "error": "io"
+        }
+      }
+    }
+  },
+  {
+    "name": "event advisory",
+    "valid": true,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "job_event",
+        "data": {
+          "job_ref": {
+            "kind": "scan",
+            "id": "job1"
+          },
+          "seq": 1,
+          "status": "running",
+          "complete": false,
+          "progress": {
+            "processed_bytes": 2,
+            "total_bytes": 3,
+            "processed_entries": null,
+            "total_entries": null
+          },
+          "error": null
+        }
+      }
+    }
+  },
+  {
+    "name": "event with path",
+    "valid": false,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "job_event",
+        "data": {
+          "job_ref": {
+            "kind": "scan",
+            "id": "job1"
+          },
+          "seq": 1,
+          "status": "running",
+          "complete": false,
+          "progress": {
+            "processed_bytes": 2,
+            "total_bytes": 3,
+            "processed_entries": null,
+            "total_entries": null
+          },
+          "error": null,
+          "path": "C:/test"
+        }
+      }
+    }
+  },
+  {
+    "name": "overrun",
+    "valid": false,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "job_event",
+        "data": {
+          "job_ref": {
+            "kind": "scan",
+            "id": "job1"
+          },
+          "seq": 1,
+          "status": "running",
+          "complete": false,
+          "progress": {
+            "processed_bytes": 4,
+            "total_bytes": 3,
+            "processed_entries": null,
+            "total_entries": null
+          },
+          "error": null
+        }
+      }
+    }
+  },
+  {
+    "name": "unknown error code",
+    "valid": false,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "error",
+        "data": "some message"
+      }
+    }
+  },
+  {
+    "name": "typed error",
+    "valid": true,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "error",
+        "data": "stale_selection"
+      }
+    }
+  },
+  {
+    "name": "malformed id terminator",
+    "valid": false,
+    "wire": {
+      "version": 1,
+      "payload": {
+        "type": "root",
+        "data": {
+          "root_id": "abc\n",
+          "display_path": "D:/test",
+          "volume_id": "vol1",
+          "origin": "live_selection"
+        }
+      }
+    }
+  }
+]

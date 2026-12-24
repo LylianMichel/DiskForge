@@ -1,5 +1,6 @@
 //! Native scan sessions. The renderer never supplies a filesystem path.
 mod cache;
+pub mod contracts;
 pub mod directory_classification;
 mod duplicates;
 pub mod games;
