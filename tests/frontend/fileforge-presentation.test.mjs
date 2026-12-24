@@ -97,8 +97,88 @@ test("grille maquette intégrée réutilise exactement la page #97 et les détai
     const native={list:async()=>({offset:0,total:0,items:[]})};
     await render("native",native,null);
     assert.equal(document.querySelector("[data-fileforge-mode]"),null);
-    assert.equal(button("Grille"),undefined);
+    assert.ok(button("Grille"));
+    await act(async()=>button("Grille").click());
+    assert.match(document.body.textContent,/Catalogue local • métadonnées observées/);
+    assert.equal(document.querySelectorAll("[data-fileforge-item]").length,0);
     assert.ok(!document.body.textContent.includes("données fictives"));
     assert.ok(!document.body.textContent.includes("épreuve.txt"));
   }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
+});
+
+test("grille native partage page, sélection, actions sûres et refus avec la liste",async()=>{
+  const dom=new JSDOM("<!doctype html><body><div id='root'></div></body>",{url:"http://localhost/"});
+  for(const name of ["window","document","location","HTMLElement","Event","MouseEvent","KeyboardEvent"])
+    Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  let reactRoot,lists=0,inspects=0,intents=0,fail=false;
+  const id="real-namespace";
+  const ref=id2=>({root_id:id,id:id2});
+  const item=(id2,kind,name,size=null)=>({entry_ref:ref(id2),display_path:name,kind,size_bytes:size,modified_unix_seconds:null});
+  const entries=[item("folder","directory","X:/fixture/dossier"),item("file","file","X:/fixture/épreuve.txt",0),item("link","symlink","X:/fixture/lien"),...Array.from({length:48},(_,i)=>item("later-"+i,"file","X:/fixture/later-"+i))];
+  const catalog={
+    async list(req){
+      lists++;
+      if(fail)throw Error("refus");
+      const items=req.parent===null?entries:[];
+      return {offset:req.offset,total:items.length,items:items.slice(req.offset,req.offset+req.limit)};
+    },
+    async inspect(entry_ref){inspects++;return {entry_ref,label:"épreuve.txt",kind:"file",size_bytes:0,modified_unix_seconds:null};},
+    async breadcrumb(_,parent){return [{label:"Racine",entry_ref:null},...(parent?[{label:"dossier",entry_ref:parent}]:[])];}
+  };
+  const button=text=>[...document.querySelectorAll("button")].find(b=>b.textContent===text);
+  const click=async selector=>{const el=document.querySelector(selector);assert.ok(el,selector);assert.ok(!el.disabled);await act(async()=>el.click());};
+  const mode=async label=>{assert.ok(button(label));await act(async()=>button(label).click());};
+  try{
+    const {FileForgePagination}=await server.ssrLoadModule("/src/stitch/FileForgePagination.tsx");
+    reactRoot=createRoot(document.getElementById("root"));
+    await act(async()=>reactRoot.render(React.createElement(FileForgePagination,{
+      catalog,detailsCatalog:catalog,mode:"native",rootId:id,copyIntent:{start:()=>{},choose:()=>{intents++;}}
+    })));
+    assert.equal(lists,1);
+    assert.equal(document.querySelectorAll("[data-fileforge-row]").length,50);
+    await click('[data-fileforge-details="file"]');
+    assert.equal(inspects,1);
+    await mode("Grille");
+    assert.equal(lists,1);
+    assert.ok(!document.body.textContent.includes("données fictives"));
+    assert.equal(document.querySelectorAll("[data-fileforge-item]").length,50);
+    const card=file=>[...document.querySelectorAll("[data-fileforge-item]")].find(b=>b.textContent.includes(file));
+    const selected=card("épreuve.txt");
+    assert.equal(selected.getAttribute("aria-pressed"),"true");
+    assert.match(selected.textContent,/0 octets/);
+    const link=card("/lien").closest("li");
+    assert.equal(link.querySelector("[data-copy-intent-source]"),null);
+    assert.equal(link.querySelector("[data-fileforge-enter]"),null);
+    await click('[aria-label="Favori dossier"]'); // same session favorite
+    assert.ok(document.querySelector('[aria-label="Favoris de la session"]'));
+    const file=selected.closest("li");
+    await act(async()=>file.querySelector("[data-copy-intent-source]").click());
+    assert.equal(intents,1);
+    assert.equal(lists,1);
+    selected.focus();
+    await act(async()=>selected.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true})));
+    assert.equal(document.activeElement,card("/lien"));
+    // No directory navigation/intent by selection alone.
+    assert.equal(lists,1);
+    assert.equal(intents,1);
+    await mode("Liste");
+    assert.equal(lists,1);
+    assert.equal(document.querySelector('[data-fileforge-details="link"]').getAttribute("aria-pressed"),"true");
+    await mode("Grille");
+    await mode("Suivant");
+    assert.equal(lists,2);assert.equal(document.querySelectorAll("[data-fileforge-item]").length,1);
+    fail=true;
+    await mode("Précédent");
+    assert.equal(document.querySelectorAll("[data-fileforge-item]").length,0);
+    assert.equal(document.querySelectorAll("[data-fileforge-row]").length,0);
+    assert.ok(document.querySelector('[role="alert"]'));
+    assert.equal(document.querySelector("[data-copy-intent-source]"),null);
+    fail=false;
+    await mode("Réessayer");
+    await click('[data-fileforge-enter="folder"]');
+    assert.match(document.body.textContent,/Aucune entrée disponible sur cette page/);
+    assert.equal(document.querySelectorAll("[data-fileforge-item]").length,0);
+  }finally{if(reactRoot)await act(async()=>reactRoot.unmount());await server.close();dom.window.close();}
 });

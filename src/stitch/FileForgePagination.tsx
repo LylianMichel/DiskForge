@@ -109,15 +109,18 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
   const page=result?.page;
   const visible=page?displayedEntries(page.items,query,library,sort):[];
   const recommendations=mode==="native"&&page?pageRecommendations(page.items):[];
-  // Only an explicitly fictional composition can enable the new grid.
-  // Never reuse this fixture visual on a native route or start another list request.
-  const grid=mode==="fixture"&&presentationMode==="grid";
+  // Both projections use exactly the same validated page and capabilities.
+  const grid=presentationMode==="grid";
   const inspect=(ref:EntryRef)=>{setSelected(ref);setDetailRevision(v=>v+1);};
+  const secondaryActions=(item:FileItem)=><>
+    {item.kind==="directory"&&<button type="button" className={button} aria-label={"Favori "+entryName(item)} aria-pressed={scopedFavorites.some(f=>f.entry_ref.id===item.entry_ref.id)} onClick={()=>toggleFavorite(item)}>★</button>}
+    {mode==="native"&&copyIntent&&item.kind==="file"&&<button type="button" className={button+" cursor-grab active:cursor-grabbing touch-none select-none"} data-copy-intent-source="" draggable={false} onPointerDown={copyIntent.start} onClick={copyIntent.choose} aria-label={"Marquer une intention de copie : "+entryName(item)}>Intention de copie</button>}
+  </>;
   return <section className={surface+" flex flex-col gap-gutter-md p-gutter-md"} aria-label="FileForge navigation">
     <header className="flex items-start justify-between gap-gutter-md flex-wrap">
       <div><h2 ref={heading} tabIndex={-1} className="font-headline text-headline-md focus-visible:ring-2 focus-visible:ring-accent">Navigation FileForge</h2><p className={muted+" text-body-sm"}>{mode==="fixture"?"Données fictives • aucune lecture du disque":"Navigation locale • lecture seule"}</p></div>
       <div className="flex flex-wrap gap-gutter-xs">
-      {mode==="fixture"&&<div role="group" aria-label="Mode d’affichage FileForge" className="flex gap-gutter-xs">
+      {<div role="group" aria-label="Mode d’affichage FileForge" className="flex gap-gutter-xs">
         <button type="button" className={button+(presentationMode==="list"?" bg-light-primary-container dark:bg-dark-primary-container":"")} aria-pressed={presentationMode==="list"} onClick={()=>setPresentationMode("list")}>Liste</button>
         <button type="button" className={button+(presentationMode==="grid"?" bg-light-primary-container dark:bg-dark-primary-container":"")} aria-pressed={presentationMode==="grid"} onClick={()=>setPresentationMode("grid")}>Grille</button>
       </div>}
@@ -149,13 +152,13 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
     </section>}
     {page&&<>
       {!grid&&visible.length===0&&<p role="status">Aucune entrée disponible sur cette page.</p>}
-      {grid?<FileForgePresentation state={{kind:"ready",items:visible}} mode="grid" onModeChange={setPresentationMode} showModePicker={false} selectedRef={selected} onSelect={inspect} onEnter={enter} onInspect={activeDetails?inspect:undefined}/>:<div className="overflow-auto"><table className="w-full text-left text-body-sm">
+      {grid?<FileForgePresentation state={{kind:"ready",items:visible}} mode="grid" onModeChange={setPresentationMode} showModePicker={false} selectedRef={selected} onSelect={inspect} onEnter={enter} onInspect={activeDetails?inspect:undefined} provenance={mode} renderActions={secondaryActions}/>:<div className="overflow-auto"><table className="w-full text-left text-body-sm">
         <thead className={muted+" text-label-sm"}><tr><th scope="col" className="p-gutter-sm">Nom affiché</th><th scope="col" className="p-gutter-sm">Type</th><th scope="col" className="p-gutter-sm">Taille logique</th><th scope="col" className="p-gutter-sm">Métadonnées</th></tr></thead>
-        <tbody>{visible.map(item=><tr data-fileforge-row="" key={item.entry_ref.id} className="border-t border-light-outline-variant dark:border-dark-outline-variant">
+        <tbody>{visible.map(item=><tr data-fileforge-row="" key={item.entry_ref.id} className={"border-t border-light-outline-variant dark:border-dark-outline-variant"+(selected?.root_id===item.entry_ref.root_id&&selected?.id===item.entry_ref.id?" bg-light-primary-container dark:bg-dark-primary-container":"")}>
           <td className="p-gutter-sm break-all">{item.kind==="directory"?<button type="button" className="text-accent flex items-center gap-gutter-sm text-left focus-visible:ring-2 focus-visible:ring-accent" onClick={()=>enter(item.entry_ref)}><Folder aria-hidden="true" className="w-4 h-4 shrink-0"/>{item.display_path}</button>:<span className="flex items-center gap-gutter-sm">{item.kind==="symlink"?<Link2 aria-hidden="true" className="w-4 h-4"/>:<File aria-hidden="true" className="w-4 h-4"/>}{item.display_path}</span>}</td>
           <td className="p-gutter-sm">{item.kind==="directory"?"Dossier":item.kind==="file"?"Fichier":item.kind==="symlink"?"Lien non suivi":"Autre"}</td>
           <td className="p-gutter-sm font-mono">{item.size_bytes===null?"Indisponible":item.size_bytes.toLocaleString("fr-FR")+" octets"}</td>
-          <td className="p-gutter-sm"><button type="button" data-fileforge-details={item.entry_ref.id} className={button} disabled={!activeDetails} aria-label={"Métadonnées de l’entrée "+item.entry_ref.id} onClick={()=>inspect(item.entry_ref)}>Détails</button>{item.kind==="directory"&&<button type="button" className={button} aria-label={"Favori "+entryName(item)} aria-pressed={scopedFavorites.some(f=>f.entry_ref.id===item.entry_ref.id)} onClick={()=>toggleFavorite(item)}>★</button>}{mode==="native"&&copyIntent&&item.kind==="file"&&<button type="button" className={button+" cursor-grab active:cursor-grabbing touch-none select-none"} data-copy-intent-source="" draggable={false} onPointerDown={copyIntent.start} onClick={copyIntent.choose} aria-label={"Marquer une intention de copie : "+entryName(item)}>Intention de copie</button>}</td>
+          <td className="p-gutter-sm"><button type="button" data-fileforge-details={item.entry_ref.id} aria-pressed={selected?.root_id===item.entry_ref.root_id&&selected?.id===item.entry_ref.id} className={button} disabled={!activeDetails} aria-label={"Métadonnées de l’entrée "+item.entry_ref.id} onClick={()=>inspect(item.entry_ref)}>Détails</button>{secondaryActions(item)}</td>
         </tr>)}</tbody>
       </table></div>}
       <footer className="flex justify-between items-center flex-wrap gap-gutter-sm">
