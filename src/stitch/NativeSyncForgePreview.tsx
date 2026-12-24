@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from "react";
 import {FolderSync,Loader2} from "lucide-react";
 import {bytes,errorText} from "./nativeApi";
-import {checkedLocalSyncPreview,type DifferenceKind,type LocalSyncPreview,type LocalSyncPreviewApi} from "./localSyncPreviewApi";
+import {checkedLocalSyncPreview,checkedWatchReport,type WatchReport,type DifferenceKind,type LocalSyncPreview,type LocalSyncPreviewApi} from "./localSyncPreviewApi";
 
 const surface="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
@@ -11,13 +11,14 @@ const labels:Record<DifferenceKind,string>={source_only:"Source seulement",desti
 
 export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyncPreviewApi|null;disabled:boolean;onBusyChange:(value:boolean)=>void}){
   const [busy,setBusy]=useState(false),[cancelling,setCancelling]=useState(false),[purging,setPurging]=useState(false);
+  const [watchReport,setWatchReport]=useState<WatchReport|null>(null),[watching,setWatching]=useState(false);
   const [report,setReport]=useState<LocalSyncPreview|null>(null),[error,setError]=useState(""),[message,setMessage]=useState("");
   const alive=useRef(false),lock=useRef(false),cancelRequested=useRef(false),currentApi=useRef(api);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;if(lock.current)void currentApi.current?.cancelLocalSyncPreview().catch(()=>{});};},[]);
   const start=async(persist=false)=>{
     if(!api||disabled||lock.current||(persist&&!api.chooseAndRecordLocalSync))return;
     lock.current=true;cancelRequested.current=false;currentApi.current=api;
-    setBusy(true);onBusyChange(true);setError("");setMessage("");setReport(null);setCancelling(false);
+    setBusy(true);onBusyChange(true);setError("");setMessage("");setReport(null);setWatchReport(null);setCancelling(false);
     try{
       const answer=checkedLocalSyncPreview(await (persist?api.chooseAndRecordLocalSync!():api.chooseLocalSyncPreview()));
       if(!alive.current)return;
@@ -29,10 +30,21 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
     }catch(e){if(alive.current)setError(cancelRequested.current?"Annulation demandée ; aucun aperçu confirmé.":errorText(e));}
     finally{lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setCancelling(false);}}
   };
+  const watch=async()=>{
+    if(!api?.chooseAndWatchLocalSync||disabled||lock.current)return;
+    lock.current=true;cancelRequested.current=false;currentApi.current=api;
+    setBusy(true);setWatching(true);onBusyChange(true);setReport(null);setWatchReport(null);setError("");setMessage("");setCancelling(false);
+    try{
+      const answer=checkedWatchReport(await api.chooseAndWatchLocalSync());
+      if(!alive.current)return;
+      if(answer)setWatchReport(answer);else setMessage("Surveillance non démarrée : sélection ou confirmation annulée.");
+    }catch(e){if(alive.current)setError(errorText(e));}
+    finally{lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setWatching(false);setCancelling(false);}}
+  };
   const purge=async()=>{
     if(!api?.clearLocalSyncHistory||disabled||lock.current)return;
     lock.current=true;setBusy(true);setPurging(true);onBusyChange(true);setError("");setMessage("");
-    try{const ok=await api.clearLocalSyncHistory();if(alive.current&&ok===true){setReport(null);setMessage("Historique local effacé.");}}
+    try{const ok=await api.clearLocalSyncHistory();if(alive.current&&ok===true){setReport(null);setWatchReport(null);setMessage("Historique local effacé.");}}
     catch(e){if(alive.current)setError(errorText(e));}
     finally{lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setPurging(false);}}
   };
@@ -50,13 +62,21 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
     </div></header>
     <div className="flex gap-gutter-sm flex-wrap"><button type="button" className={button} disabled={!api||disabled||busy} onClick={()=>void start()}>Prévisualiser deux dossiers</button>
       {api?.chooseAndRecordLocalSync&&<button type="button" className={secondary} disabled={disabled||busy} onClick={()=>void start(true)}>Observer et enregistrer les versions</button>}
+      {api?.chooseAndWatchLocalSync&&<button type="button" className={secondary} disabled={disabled||busy} onClick={()=>void watch()}>Surveiller deux dossiers (3 min)</button>}
       {api?.clearLocalSyncHistory&&<button type="button" className={secondary} disabled={disabled||busy} onClick={()=>void purge()}>Effacer l’historique local</button>}
-      {busy&&!purging&&<button type="button" className={secondary} disabled={cancelling} onClick={()=>void cancel()}>Annuler l’aperçu</button>}
+      {busy&&!purging&&<button type="button" className={secondary} disabled={cancelling} onClick={()=>void cancel()}>{watching?"Arrêter la surveillance":"Annuler l’aperçu"}</button>}
     </div>
     {!api&&<p className={muted}>Fonction disponible seulement dans l'application native compatible.</p>}
-    {busy&&<p role="status" className="flex gap-gutter-xs"><Loader2 className="w-4 h-4 animate-spin"/>{purging?"Confirmation de l’effacement local…":cancelling?"Annulation demandée, attente de la fin de lecture…":"Sélection et confirmation natives, puis calcul des manifestes…"}</p>}
+    {busy&&<p role="status" className="flex gap-gutter-xs"><Loader2 className="w-4 h-4 animate-spin"/>{purging?"Confirmation de l’effacement local…":cancelling?"Annulation demandée, attente de la fin de lecture…":watching?"Surveillance temporaire et réconciliation, aucune copie…":"Sélection et confirmation natives, puis calcul des manifestes…"}</p>}
     {message&&<p role="status">{message}</p>}
     {error&&<p role="alert" className="text-light-error dark:text-dark-error">Aperçu non confirmé : {error}</p>}
+    {watchReport&&<section aria-label="Bilan de surveillance locale" role="status" className={surface+" p-gutter-md"}>
+      <h3 className="font-title">Surveillance terminée</h3>
+      <p>{{duration_limit:"Fenêtre de surveillance terminée.",observation_limit:"Limite d’observations atteinte.",cancelled:"Arrêt demandé.",unavailable:"Réconciliation indisponible : historique précédent conservé."}[watchReport.status]}</p>
+      <p>{watchReport.observations} observations confirmées • {watchReport.notifications} signaux de changement (pas un nombre de fichiers modifiés).</p>
+      {watchReport.last_version&&<p>Dernière révision enregistrée : {watchReport.last_version.revision} • {watchReport.last_version.history_count} versions conservées.</p>}
+      <p className={muted}>Aucun transfert ni suppression. Pour reprendre, sélectionnez et confirmez à nouveau deux dossiers.</p>
+    </section>}
     {report&&<section aria-label="Différences observées" className="flex flex-col gap-gutter-md">
       <p role="status">Source : {report.source_entries} entrées, {bytes(report.source_bytes)} • Destination : {report.destination_entries} entrées, {bytes(report.destination_bytes)}</p>
       <dl className="grid grid-cols-2 lg:grid-cols-5 gap-gutter-sm">

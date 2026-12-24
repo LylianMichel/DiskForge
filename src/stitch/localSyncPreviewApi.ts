@@ -10,14 +10,31 @@ export interface LocalSyncPreview {
   equal:number;source_only:number;destination_only:number;different:number;conflicts:number;
   preview:Difference[];preview_truncated:boolean;history?:VersionSummary;
 }
+export interface WatchReport {status:"duration_limit"|"observation_limit"|"cancelled"|"unavailable";observations:number;notifications:number;last_version:VersionSummary|null}
 export interface LocalSyncPreviewApi {
   chooseLocalSyncPreview():Promise<LocalSyncPreview|null>;
   cancelLocalSyncPreview():Promise<void>;
   chooseAndRecordLocalSync?():Promise<LocalSyncPreview|null>;
   clearLocalSyncHistory?():Promise<boolean>;
+  chooseAndWatchLocalSync?():Promise<WatchReport|null>;
 }
 function integer(v:unknown,max:number):v is number {
   return typeof v==="number"&&Number.isSafeInteger(v)&&v>=0&&v<=max;
+}
+function checkedVersionSummary(value:unknown):VersionSummary {
+  if(!value||typeof value!=="object")throw Error("Versions locales invalides.");
+  const h=value as Record<string,unknown>;
+  if(!integer(h.revision,1000000)||h.revision===0||!integer(h.new_versions,200000)||!integer(h.unchanged,200000)||!integer(h.absent,200000)||!integer(h.history_count,500000)||h.history_count<h.new_versions+h.unchanged)throw Error("Versions locales invalides.");
+  return {revision:h.revision,new_versions:h.new_versions,unchanged:h.unchanged,absent:h.absent,history_count:h.history_count};
+}
+export function checkedWatchReport(value:unknown):WatchReport|null {
+  if(value===null)return null;
+  if(!value||typeof value!=="object")throw Error("Rapport de surveillance invalide.");
+  const w=value as Record<string,unknown>;
+  if(!["duration_limit","observation_limit","cancelled","unavailable"].includes(String(w.status))||!integer(w.observations,4)||!integer(w.notifications,2**32-1))throw Error("Rapport de surveillance invalide.");
+  const last=w.last_version===null?null:checkedVersionSummary(w.last_version);
+  if((w.observations===0)!==(last===null)||w.status==="observation_limit"&&w.observations!==4)throw Error("Rapport de surveillance incohérent.");
+  return {status:w.status as WatchReport["status"],observations:w.observations,notifications:w.notifications,last_version:last};
 }
 function relative(v:unknown):v is string {
   return typeof v==="string"&&v.length>0&&v.length<=4096&&v.split("/").every(p=>
@@ -58,10 +75,8 @@ export function checkedLocalSyncPreview(value:unknown):LocalSyncPreview|null {
      tally.content_different>counts.different||tally.type_conflict+tally.case_conflict>counts.conflicts)return fail();
   let history:VersionSummary|undefined;
   if(r.history!==undefined && r.history!==null){
-    if(typeof r.history!=="object")return fail();
-    const h=r.history as Record<string,unknown>;
-    if(!integer(h.revision,1000000)||h.revision===0||!integer(h.new_versions,200000)||!integer(h.unchanged,200000)||!integer(h.absent,200000)||!integer(h.history_count,500000)||h.new_versions+h.unchanged!==counts.source_entries+counts.destination_entries||h.history_count<h.new_versions+h.unchanged)return fail();
-    history={revision:h.revision,new_versions:h.new_versions,unchanged:h.unchanged,absent:h.absent,history_count:h.history_count};
+    history=checkedVersionSummary(r.history);
+    if(history.new_versions+history.unchanged!==counts.source_entries+counts.destination_entries)return fail();
   }
   return {...counts,source_bytes:r.source_bytes,destination_bytes:r.destination_bytes,preview,preview_truncated:total>100,history};
 }
@@ -69,6 +84,7 @@ const native:LocalSyncPreviewApi={
   chooseLocalSyncPreview:()=>invoke("choose_and_preview_local_sync"),
   chooseAndRecordLocalSync:()=>invoke("choose_and_record_local_sync"),
   clearLocalSyncHistory:()=>invoke("clear_local_sync_history"),
+  chooseAndWatchLocalSync:()=>invoke("choose_and_watch_local_sync"),
   // Existing shared read-only comparison permit; no arbitrary job IDs.
   cancelLocalSyncPreview:()=>invoke("cancel_directory_comparison"),
 };
