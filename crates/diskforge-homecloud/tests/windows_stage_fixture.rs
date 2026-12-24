@@ -3,11 +3,12 @@
 #![cfg(windows)]
 
 use rand_core::{OsRng, RngCore};
+use sha2::{Digest, Sha256};
 use std::{
     ffi::c_void,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
-    mem::{size_of, zeroed},
+    mem::{offset_of, size_of, zeroed},
     os::windows::{
         ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle},
@@ -20,8 +21,9 @@ use windows_sys::{
     Wdk::{
         Foundation::OBJECT_ATTRIBUTES,
         Storage::FileSystem::{
-            FileFsDeviceInformation, NtCreateFile, NtQueryVolumeInformationFile, FILE_CREATE,
-            FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
+            FileFsDeviceInformation, FileRenameInformation, NtCreateFile,
+            NtQueryVolumeInformationFile, NtSetInformationFile, FILE_CREATE,
+            FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,
             FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH,
         },
     },
@@ -353,6 +355,121 @@ fn opaque_name(id: &str) -> io::Result<String> {
     Ok(format!("blob-{id}.part"))
 }
 
+fn validate_internal_name(name: &str) -> io::Result<()> {
+    if name.len() != 42
+        || !name.starts_with("blob-")
+        || !(name.ends_with(".part") || name.ends_with(".blob"))
+    {
+        return Err(refused());
+    }
+    // The prefix/suffix boundaries are UTF-8 boundaries.
+    opaque_name(&name[5..37])?;
+    Ok(())
+}
+fn final_from_part(part: &str) -> io::Result<String> {
+    validate_internal_name(part)?;
+    let prefix = part.strip_suffix(".part").ok_or_else(refused)?;
+    Ok(format!("{prefix}.blob"))
+}
+fn digest(hash: Sha256) -> [u8; 32] {
+    hash.finalize().into()
+}
+fn fixture_digest(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+fn hash_exact(file: &mut File, expected: u64) -> io::Result<[u8; 32]> {
+    if expected > MAX_BYTES {
+        return Err(refused());
+    }
+    let mut buffer = [0u8; 64 * 1024];
+    let mut hash = Sha256::new();
+    let mut seen = 0u64;
+    while seen < expected {
+        let remain = (expected - seen).min(buffer.len() as u64) as usize;
+        let amount = file.read(&mut buffer[..remain])?;
+        if amount == 0 || amount > remain {
+            return Err(refused());
+        }
+        hash.update(&buffer[..amount]);
+        seen += amount as u64;
+    }
+    if file.read(&mut buffer[..1])? != 0 {
+        return Err(refused());
+    }
+    Ok(digest(hash))
+}
+
+#[derive(Debug)]
+struct PublishedFixture {
+    name: String,
+    identity: Identity,
+    bytes: u64,
+    hash: [u8; 32],
+}
+
+// P07's proven same-parent NTFS primitive, NOT the cross-parent #418
+// experiment. This is a separate proof harness, not a second production
+// engine; extraction into one shared module is a future integration gate.
+fn kernel_same_parent_noreplace(file: &File, final_name: &str) -> io::Result<()> {
+    validate_internal_name(final_name)?;
+    if !final_name.ends_with(".blob") {
+        return Err(refused());
+    }
+    let units: Vec<u16> = final_name.encode_utf16().collect();
+    #[repr(C)]
+    struct RenameBuffer {
+        flags: u32,
+        root: HANDLE,
+        length: u32,
+        name: [u16; 256],
+    }
+    assert_eq!(
+        offset_of!(RenameBuffer, root),
+        offset_of!(FILE_RENAME_INFORMATION, RootDirectory)
+    );
+    assert_eq!(
+        offset_of!(RenameBuffer, length),
+        offset_of!(FILE_RENAME_INFORMATION, FileNameLength)
+    );
+    assert_eq!(
+        offset_of!(RenameBuffer, name),
+        offset_of!(FILE_RENAME_INFORMATION, FileName)
+    );
+    let mut buffer = Box::new(RenameBuffer {
+        flags: 0,         // ReplaceIfExists=false
+        root: null_mut(), // same parent, never a path or a second root
+        length: (units.len() * 2) as u32,
+        name: [0; 256],
+    });
+    buffer.name[..units.len()].copy_from_slice(&units);
+    let mut iosb = Box::new(IO_STATUS_BLOCK::default());
+    // SAFETY: exactly the held DELETE-capable synchronous part handle;
+    // SDK offsets verified, canonical one-component UTF-16, buffers live.
+    let mut status = unsafe {
+        NtSetInformationFile(
+            file.as_raw_handle(),
+            &mut *iosb,
+            (&*buffer as *const RenameBuffer).cast(),
+            size_of::<RenameBuffer>() as u32,
+            FileRenameInformation,
+        )
+    };
+    if status == STATUS_PENDING {
+        if unsafe { WaitForSingleObject(file.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
+            std::mem::forget(iosb);
+            std::mem::forget(buffer);
+            return Err(refused());
+        }
+        status = unsafe { iosb.Anonymous.Status };
+    }
+    if status != STATUS_SUCCESS {
+        return Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status) } as i32,
+        ));
+    }
+    Ok(())
+}
+
 struct PrivateRoot {
     root: File,
     identity: Identity,
@@ -376,15 +493,16 @@ impl PrivateRoot {
         Ok(())
     }
     fn open_relative(&self, name: &str, create: bool) -> io::Result<File> {
-        // input is already generated from the exact canonical ID, but check
-        // again at this low-level boundary. No path, slash, colon, aliases.
-        if name.len() != 42
-            || !name.starts_with("blob-")
-            || !name.ends_with(".part")
-            || opaque_name(&name[5..37])? != name
-        {
+        if create && !name.ends_with(".part") {
             return Err(refused());
         }
+        self.open_relative_fixture(name, create)
+    }
+
+    // Only the test collision seeder may create a final name directly.
+    // The publication path never calls this with create=true for .blob.
+    fn open_relative_fixture(&self, name: &str, create: bool) -> io::Result<File> {
+        validate_internal_name(name)?;
         let mut units: Vec<u16> = name.encode_utf16().collect();
         let size = (units.len() * 2) as u16;
         let unicode = Box::new(UNICODE_STRING {
@@ -485,6 +603,7 @@ impl PrivateRoot {
             identity,
             expected,
             written: 0,
+            stream_hash: Sha256::new(),
         };
         self.check_part(&part)?;
         Ok(part)
@@ -513,7 +632,85 @@ impl PrivateRoot {
         part.file.write_all(bytes)?;
         checked(unsafe { FlushFileBuffers(part.file.as_raw_handle()) })?;
         part.written = next;
+        part.stream_hash.update(bytes);
         self.check_part(part)
+    }
+    fn require_absent(&self, name: &str) -> io::Result<()> {
+        self.revalidate()?;
+        match self.open_relative(name, false) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn verify_publish(
+        &self,
+        mut part: Pending,
+        expected_hash: [u8; 32],
+        // Test-only injection exactly after absence precheck, before kernel
+        // rename. No callback exists in the future production interface.
+        after_absence: impl FnOnce(&Self, &str) -> io::Result<()>,
+    ) -> io::Result<PublishedFixture> {
+        self.check_part(&part)?;
+        if part.written != part.expected || digest(part.stream_hash.clone()) != expected_hash {
+            return Err(refused());
+        }
+        part.file.seek(SeekFrom::Start(0))?;
+        let actual = hash_exact(&mut part.file, part.expected)?;
+        if actual != expected_hash {
+            return Err(refused());
+        }
+        self.check_part(&part)?;
+        checked(unsafe { FlushFileBuffers(part.file.as_raw_handle()) })?;
+        let final_name = final_from_part(&part.name)?;
+        self.require_absent(&final_name)?;
+        after_absence(self, &final_name)?;
+        self.check_part(&part)?;
+        // A competing target created after the precheck is refused by the
+        // kernel, never removed. Original handle stays locked throughout.
+        kernel_same_parent_noreplace(&part.file, &final_name)?;
+        // An error after rename must not claim success or roll back by name.
+        self.revalidate()?;
+        let observed = self.open_relative(&final_name, false)?;
+        let same = inspect(&part.file, &self.sid, false, Some(part.expected))?;
+        if same != part.identity
+            || inspect(&observed, &self.sid, false, Some(part.expected))? != same
+            || same.0 != self.identity.0
+        {
+            return Err(refused());
+        }
+        self.require_absent(&part.name)?;
+        checked(unsafe { FlushFileBuffers(part.file.as_raw_handle()) })?;
+        // Reconfirm after the final flush, including exact bytes by handle
+        // and a fresh observation of the final name.
+        part.file.seek(SeekFrom::Start(0))?;
+        let fresh_named = self.open_relative(&final_name, false)?;
+        if hash_exact(&mut part.file, part.expected)? != expected_hash
+            || inspect(&part.file, &self.sid, false, Some(part.expected))? != same
+            || inspect(&observed, &self.sid, false, Some(part.expected))? != same
+            || inspect(&fresh_named, &self.sid, false, Some(part.expected))? != same
+        {
+            return Err(refused());
+        }
+        self.revalidate()?;
+        self.require_absent(&part.name)?;
+        Ok(PublishedFixture {
+            name: final_name,
+            identity: same,
+            bytes: part.expected,
+            hash: expected_hash,
+        })
+    }
+
+    fn seed_collision(&self, final_name: &str, bytes: &[u8]) -> io::Result<Identity> {
+        if !final_name.ends_with(".blob") {
+            return Err(refused());
+        }
+        let mut existing = self.open_relative_fixture(final_name, true)?;
+        existing.write_all(bytes)?;
+        checked(unsafe { FlushFileBuffers(existing.as_raw_handle()) })?;
+        inspect(&existing, &self.sid, false, Some(bytes.len() as u64))
     }
 }
 struct Pending {
@@ -522,6 +719,7 @@ struct Pending {
     identity: Identity,
     expected: u64,
     written: u64,
+    stream_hash: Sha256,
 }
 
 struct Fixture(PathBuf);
@@ -665,5 +863,147 @@ fn existing_reparse_name_never_opens_or_overwrites_sentinel() {
     assert_eq!(fs::read(&sentinel).unwrap(), b"outside fixture unchanged");
     fs::remove_file(link).unwrap();
     fs::remove_file(sentinel).unwrap();
+    drop(root);
+}
+
+#[test]
+fn same_parent_verified_publication_keeps_identity_and_exact_bytes() {
+    let sid = FixtureSid::current().unwrap();
+    let fixture = Fixture::new(&sid, false).unwrap();
+    let root = PrivateRoot::from_handle(fixture.open().unwrap(), sid).unwrap();
+    for (id, bytes) in [(A, &b"fixture-payload"[..]), (B, &b""[..])] {
+        let mut part = root.stage(id, bytes.len() as u64).unwrap();
+        let identity = part.identity;
+        let part_path = fixture.0.join(&part.name);
+        let final_name = final_from_part(&part.name).unwrap();
+        for chunk in bytes.chunks(3) {
+            root.append_fixture(&mut part, chunk).unwrap();
+        }
+        let hash = fixture_digest(bytes);
+        let result = root.verify_publish(part, hash, |_, _| Ok(())).unwrap();
+        assert_eq!(result.identity, identity);
+        assert_eq!(result.hash, hash);
+        assert_eq!(result.bytes, bytes.len() as u64);
+        assert_eq!(result.name, final_name);
+        assert!(!part_path.exists());
+        let final_path = fixture.0.join(&result.name);
+        assert_eq!(fs::read(&final_path).unwrap(), bytes);
+        let observed = root.open_relative(&result.name, false).unwrap();
+        assert_eq!(
+            inspect(&observed, &root.sid, false, Some(result.bytes)).unwrap(),
+            identity
+        );
+        drop(observed);
+        fs::remove_file(final_path).unwrap();
+    }
+    drop(root);
+}
+
+#[test]
+fn publication_wrong_hash_tamper_and_short_part_never_publish() {
+    let sid = FixtureSid::current().unwrap();
+    let fixture = Fixture::new(&sid, false).unwrap();
+    let root = PrivateRoot::from_handle(fixture.open().unwrap(), sid).unwrap();
+    let mut part = root.stage(A, 3).unwrap();
+    root.append_fixture(&mut part, b"abc").unwrap();
+    let part_path = fixture.0.join(&part.name);
+    let final_path = fixture.0.join(final_from_part(&part.name).unwrap());
+    assert!(root
+        .verify_publish(part, fixture_digest(b"bad"), |_, _| panic!("hash invalid"))
+        .is_err());
+    assert_eq!(fs::read(&part_path).unwrap(), b"abc");
+    assert!(!final_path.exists());
+    fs::remove_file(&part_path).unwrap();
+
+    let mut part = root.stage(A, 3).unwrap();
+    root.append_fixture(&mut part, b"abc").unwrap();
+    // Simulate corruption on the exact held synthetic handle, same size.
+    part.file.seek(SeekFrom::Start(0)).unwrap();
+    part.file.write_all(b"xyz").unwrap();
+    assert!(root
+        .verify_publish(part, fixture_digest(b"abc"), |_, _| panic!(
+            "tamper invalid"
+        ))
+        .is_err());
+    assert_eq!(fs::read(&part_path).unwrap(), b"xyz");
+    assert!(!final_path.exists());
+    fs::remove_file(&part_path).unwrap();
+
+    let mut part = root.stage(A, 3).unwrap();
+    root.append_fixture(&mut part, b"ab").unwrap();
+    assert!(root
+        .verify_publish(part, fixture_digest(b"abc"), |_, _| panic!("short invalid"))
+        .is_err());
+    assert_eq!(fs::read(&part_path).unwrap(), b"ab");
+    assert!(!final_path.exists());
+    fs::remove_file(part_path).unwrap();
+    drop(root);
+}
+
+#[test]
+fn preexisting_and_tardy_collisions_preserve_both_exact_objects() {
+    let sid = FixtureSid::current().unwrap();
+    let fixture = Fixture::new(&sid, false).unwrap();
+    let root = PrivateRoot::from_handle(fixture.open().unwrap(), sid).unwrap();
+    let mut part = root.stage(A, 3).unwrap();
+    root.append_fixture(&mut part, b"new").unwrap();
+    let original_stage = part.identity;
+    let part_name = part.name.clone();
+    let final_name = final_from_part(&part.name).unwrap();
+    let original_final = root.seed_collision(&final_name, b"keep").unwrap();
+    // Existing target: precheck refuses, no syscall publication.
+    assert!(root
+        .verify_publish(part, fixture_digest(b"new"), |_, _| panic!(
+            "collision precheck"
+        ))
+        .is_err());
+    let a = root.open_relative(&part_name, false).unwrap();
+    let b = root.open_relative(&final_name, false).unwrap();
+    assert_eq!(
+        inspect(&a, &root.sid, false, Some(3)).unwrap(),
+        original_stage
+    );
+    assert_eq!(
+        inspect(&b, &root.sid, false, Some(4)).unwrap(),
+        original_final
+    );
+    drop(a);
+    drop(b);
+    assert_eq!(fs::read(fixture.0.join(&part_name)).unwrap(), b"new");
+    assert_eq!(fs::read(fixture.0.join(&final_name)).unwrap(), b"keep");
+    fs::remove_file(fixture.0.join(&part_name)).unwrap();
+    fs::remove_file(fixture.0.join(&final_name)).unwrap();
+
+    let mut part = root.stage(A, 3).unwrap();
+    root.append_fixture(&mut part, b"new").unwrap();
+    let original_stage = part.identity;
+    let mut collision_identity = None;
+    let error = root
+        .verify_publish(part, fixture_digest(b"new"), |root, target| {
+            // The precheck passed. Seed one independent fixture target using
+            // exclusive relative create before the exact kernel rename.
+            assert_eq!(target, final_name);
+            collision_identity = Some(root.seed_collision(target, b"late")?);
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    let collision_identity = collision_identity.expect("late target must really have been created");
+    let a = root.open_relative(&part_name, false).unwrap();
+    let b = root.open_relative(&final_name, false).unwrap();
+    assert_eq!(
+        inspect(&a, &root.sid, false, Some(3)).unwrap(),
+        original_stage
+    );
+    assert_eq!(
+        inspect(&b, &root.sid, false, Some(4)).unwrap(),
+        collision_identity
+    );
+    drop(a);
+    drop(b);
+    assert_eq!(fs::read(fixture.0.join(&part_name)).unwrap(), b"new");
+    assert_eq!(fs::read(fixture.0.join(&final_name)).unwrap(), b"late");
+    fs::remove_file(fixture.0.join(&part_name)).unwrap();
+    fs::remove_file(fixture.0.join(&final_name)).unwrap();
     drop(root);
 }
