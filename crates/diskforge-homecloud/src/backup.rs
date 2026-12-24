@@ -63,6 +63,12 @@ pub(crate) fn capture(
     let inventory = metadata
         .backup_inventory()
         .map_err(|_| BackupError::Refused)?;
+    if !source
+        .matches_inventory(inventory.iter().map(|r| r.id.clone()))
+        .map_err(|_| BackupError::Refused)?
+    {
+        return Err(BackupError::Refused);
+    }
     let db = metadata.backup_db_bytes().map_err(|_| BackupError::Limit)?;
     let mut archive = Vec::new();
     push(&mut archive, MAGIC)?;
@@ -100,4 +106,94 @@ pub(crate) fn capture(
     dest.verify_publish(stage, &hash)
         .map_err(|_| BackupError::Integrity)?;
     Ok(BackupReceipt { id, size, hash })
+}
+
+pub(crate) struct VerifiedArchive {
+    pub(crate) metadata: MetadataStore,
+    pub(crate) blobs: Vec<(BlobRecord, Vec<u8>)>,
+}
+fn take<'a>(input: &mut &'a [u8], count: usize) -> Result<&'a [u8], BackupError> {
+    if input.len() < count {
+        return Err(BackupError::Integrity);
+    }
+    let (a, b) = input.split_at(count);
+    *input = b;
+    Ok(a)
+}
+fn read_u64(input: &mut &[u8]) -> Result<u64, BackupError> {
+    Ok(u64::from_le_bytes(
+        take(input, 8)?
+            .try_into()
+            .map_err(|_| BackupError::Integrity)?,
+    ))
+}
+fn parse(archive: &[u8]) -> Result<VerifiedArchive, BackupError> {
+    if archive.len() > MAX_BLOB_BYTES as usize {
+        return Err(BackupError::Limit);
+    }
+    let mut input = archive;
+    if take(&mut input, 8)? != MAGIC {
+        return Err(BackupError::Integrity);
+    }
+    let db_len = usize::try_from(read_u64(&mut input)?).map_err(|_| BackupError::Limit)?;
+    if db_len == 0 || db_len > MAX_DATABASE_BYTES {
+        return Err(BackupError::Limit);
+    }
+    let db = take(&mut input, db_len)?;
+    let count = read_u64(&mut input)?;
+    if count > crate::storage_limits::MAX_UPLOAD_ROWS as u64 {
+        return Err(BackupError::Limit);
+    }
+    let mut blobs: Vec<(BlobRecord, Vec<u8>)> = Vec::new();
+    for _ in 0..count {
+        let text =
+            std::str::from_utf8(take(&mut input, 32)?).map_err(|_| BackupError::Integrity)?;
+        if !text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            return Err(BackupError::Integrity);
+        }
+        let id = BlobId::new(text).map_err(|_| BackupError::Integrity)?;
+        if blobs.last().is_some_and(|(v, _)| v.id >= id) {
+            return Err(BackupError::Integrity);
+        }
+        let size = read_u64(&mut input)?;
+        if size > MAX_BLOB_BYTES {
+            return Err(BackupError::Limit);
+        }
+        let hash = Digest::new(
+            std::str::from_utf8(take(&mut input, 64)?).map_err(|_| BackupError::Integrity)?,
+        )
+        .map_err(|_| BackupError::Integrity)?;
+        let bytes = take(&mut input, size as usize)?;
+        if digest(bytes)? != hash {
+            return Err(BackupError::Integrity);
+        }
+        blobs.push((BlobRecord { id, size, hash }, bytes.to_vec()));
+    }
+    if !input.is_empty() {
+        return Err(BackupError::Integrity);
+    }
+    let metadata = MetadataStore::from_backup_bytes(db).map_err(|_| BackupError::Integrity)?;
+    let inventory = metadata
+        .backup_inventory()
+        .map_err(|_| BackupError::Integrity)?;
+    if inventory != blobs.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>() {
+        return Err(BackupError::Integrity);
+    }
+    Ok(VerifiedArchive { metadata, blobs })
+}
+pub(crate) fn verify(
+    source: &BlobStore,
+    receipt: &BackupReceipt,
+    confirmed: bool,
+) -> Result<VerifiedArchive, BackupError> {
+    if !confirmed {
+        return Err(BackupError::Refused);
+    }
+    let archive = source
+        .read_verified(&receipt.id, receipt.size, &receipt.hash)
+        .map_err(|_| BackupError::Integrity)?;
+    parse(&archive)
 }

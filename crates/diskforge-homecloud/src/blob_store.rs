@@ -96,6 +96,29 @@ impl BlobStore {
             None => Ok(true),
         }
     }
+    pub(crate) fn matches_inventory(
+        &self,
+        ids: impl Iterator<Item = BlobId>,
+    ) -> Result<bool, BlobError> {
+        self.check_root()?;
+        let mut names = std::collections::BTreeSet::new();
+        for id in ids {
+            if !names.insert(Self::internal_name(&id, "blob")?) {
+                return Ok(false);
+            }
+        }
+        for item in self.root.entries().map_err(|_| BlobError::Unavailable)? {
+            let entry = item.map_err(|_| BlobError::Unavailable)?;
+            let raw = entry.file_name();
+            let Some(name) = raw.to_str() else {
+                return Ok(false);
+            };
+            if !names.remove(name) {
+                return Ok(false);
+            }
+        }
+        Ok(names.is_empty())
+    }
     // Server-generated opaque names, exact lower hex only; no supplied path.
     pub(crate) fn fresh_id() -> Result<BlobId, BlobError> {
         let mut bytes = [0u8; 16];

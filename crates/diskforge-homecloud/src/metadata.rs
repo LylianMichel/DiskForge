@@ -193,6 +193,56 @@ impl MetadataStore {
         Ok(data.to_vec())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn from_backup_bytes(bytes: &[u8]) -> Result<Self, MetadataError> {
+        if bytes.is_empty() || bytes.len() > crate::backup::MAX_DATABASE_BYTES {
+            return Err(MetadataError::Refused);
+        }
+        let mut db = Connection::open_in_memory().map_err(|_| MetadataError::Unavailable)?;
+        db.deserialize_read_exact(rusqlite::MAIN_DB, bytes, bytes.len(), false)
+            .map_err(|_| MetadataError::Refused)?;
+        db.pragma_update(None, "trusted_schema", "OFF")
+            .map_err(|_| MetadataError::Refused)?;
+        db.pragma_update(None, "foreign_keys", "ON")
+            .map_err(|_| MetadataError::Refused)?;
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(|_| MetadataError::Refused)?;
+        if version != 4 {
+            return Err(MetadataError::Refused);
+        }
+        // Exact schema including all triggers/indexes compared before business SQL.
+        // Never run migration or DDL from the snapshot.
+        fn signature(
+            db: &Connection,
+        ) -> Result<Vec<(String, String, String, Option<String>)>, MetadataError> {
+            let mut stmt = db
+                .prepare("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name")
+                .map_err(|_| MetadataError::Refused)?;
+            let mut rows = stmt.query([]).map_err(|_| MetadataError::Refused)?;
+            let mut result = Vec::new();
+            while let Some(row) = rows.next().map_err(|_| MetadataError::Refused)? {
+                if result.len() > 64 {
+                    return Err(MetadataError::Refused);
+                }
+                result.push((
+                    row.get(0).map_err(|_| MetadataError::Refused)?,
+                    row.get(1).map_err(|_| MetadataError::Refused)?,
+                    row.get(2).map_err(|_| MetadataError::Refused)?,
+                    row.get(3).map_err(|_| MetadataError::Refused)?,
+                ));
+            }
+            Ok(result)
+        }
+        let expected = Self::isolated()?;
+        if signature(&db)? != signature(&expected.db)? {
+            return Err(MetadataError::Refused);
+        }
+        let result = Self { db };
+        result.backup_inventory()?;
+        Ok(result)
+    }
+
     #[cfg(test)]
     pub(crate) fn seed_account(&mut self, owner: &AccountId) -> Result<(), MetadataError> {
         self.db
