@@ -21,3 +21,6 @@ pub mod share_audit;
 
 #[cfg(target_os = "linux")]
 mod backup;
+
+#[cfg(target_os = "linux")]
+pub mod durable;

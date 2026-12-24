@@ -43,6 +43,35 @@ fn hash_password(password: &[u8]) -> Result<StoredHash, AuthError> {
     Ok(StoredHash(result.to_string()))
 }
 
+// Production credential material may only cross the private persistence boundary.
+#[cfg(target_os = "linux")]
+pub(crate) fn prepare_persisted_hash(password: &[u8]) -> Result<Zeroizing<String>, AuthError> {
+    if !valid_password(password) {
+        return Err(AuthError::Refused);
+    }
+    Ok(Zeroizing::new(hash_password(password)?.0))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn validate_persisted_hash(raw: &str) -> Result<(), AuthError> {
+    if raw.len() > 256 {
+        return Err(AuthError::Unavailable);
+    }
+    let parsed = PasswordHash::new(raw).map_err(|_| AuthError::Unavailable)?;
+    if parsed.algorithm.as_str() != "argon2id"
+        || parsed.version != Some(19)
+        || parsed.params.iter().count() != 3
+        || parsed.params.get_decimal("m") != Some(MEMORY_KIB)
+        || parsed.params.get_decimal("t") != Some(ITERATIONS)
+        || parsed.params.get_decimal("p") != Some(PARALLELISM)
+        || parsed.salt.is_none()
+        || parsed.hash.is_none_or(|hash| hash.len() != 32)
+    {
+        return Err(AuthError::Unavailable);
+    }
+    Ok(())
+}
+
 fn valid_password(password: &[u8]) -> bool {
     (MIN_PASSWORD_BYTES..=MAX_PASSWORD_BYTES).contains(&password.len())
 }
@@ -86,6 +115,26 @@ impl AccountStore {
         let hash = hash_password(password)?;
         self.accounts.insert(id, hash);
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn authenticate_persisted(
+        &self,
+        id: &AccountId,
+        password: &[u8],
+        stored: Option<&str>,
+    ) -> Result<AuthenticatedAccount, AuthError> {
+        if !valid_password(password) {
+            return Err(AuthError::Refused);
+        }
+        let raw = stored.unwrap_or(&self.dummy.0);
+        validate_persisted_hash(raw)?;
+        let parsed = PasswordHash::new(raw).map_err(|_| AuthError::Unavailable)?;
+        if hasher()?.verify_password(password, &parsed).is_ok() && stored.is_some() {
+            Ok(AuthenticatedAccount(id.clone()))
+        } else {
+            Err(AuthError::Refused)
+        }
     }
 
     /// Unknown ID and invalid password share the same outward refusal. Do not

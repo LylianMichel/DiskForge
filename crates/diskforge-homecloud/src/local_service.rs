@@ -41,6 +41,8 @@ pub enum FolderView {
 pub struct LocalService {
     pub(crate) sessions: SessionService,
     pub(crate) metadata: MetadataStore,
+    #[cfg(target_os = "linux")]
+    durable: bool,
 }
 
 impl LocalService {
@@ -48,7 +50,23 @@ impl LocalService {
         Ok(Self {
             sessions: SessionService::new(accounts),
             metadata: MetadataStore::isolated()?,
+            #[cfg(target_os = "linux")]
+            durable: false,
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn durable(metadata: MetadataStore) -> Result<Self, LocalError> {
+        Ok(Self {
+            sessions: SessionService::new(AccountStore::new()?),
+            metadata,
+            durable: true,
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_durable(&self) -> bool {
+        self.durable
     }
 
     pub fn login(
@@ -56,6 +74,15 @@ impl LocalService {
         account: &AccountId,
         password: &[u8],
     ) -> Result<SessionToken, LocalError> {
+        #[cfg(target_os = "linux")]
+        if self.durable {
+            let hash = self.metadata.credential(account)?;
+            return Ok(self.sessions.login_persisted(
+                account,
+                password,
+                hash.as_deref().map(String::as_str),
+            )?);
+        }
         Ok(self.sessions.login(account, password)?)
     }
 

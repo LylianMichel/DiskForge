@@ -111,6 +111,8 @@ pub struct StorageService {
     pending: BTreeMap<BlobId, PendingTransfer>,
     shares: ShareStore,
     share_audit: ShareAudit,
+    // Last field: SQLite, blobs and pending descriptors drop before the lock.
+    _durable_lease: Option<crate::durable::DurableLease>,
 }
 
 impl StorageService {
@@ -121,15 +123,77 @@ impl StorageService {
             pending: BTreeMap::new(),
             shares: ShareStore::default(),
             share_audit: ShareAudit::default(),
+            _durable_lease: None,
         })
     }
+    pub(crate) fn durable(
+        metadata: crate::metadata::MetadataStore,
+        directory: Dir,
+        lease: crate::durable::DurableLease,
+    ) -> Result<Self, crate::durable::DurableError> {
+        use crate::durable::DurableError;
+        let blobs = BlobStore::from_dir(directory).map_err(|_| DurableError::Refused)?;
+        let reservations = metadata
+            .reservation_count()
+            .map_err(|_| DurableError::Refused)?;
+        // An interrupted process or a charged orphan must not be silently erased,
+        // reclaimed or promoted to committed data. Keep evidence for maintenance.
+        if reservations != 0 {
+            return Err(DurableError::RecoveryRequired { reservations });
+        }
+        let inventory = metadata
+            .backup_inventory()
+            .map_err(|_| DurableError::RecoveryRequired { reservations: 0 })?;
+        if !blobs
+            .matches_inventory(inventory.iter().map(|record| record.id.clone()))
+            .map_err(|_| DurableError::Refused)?
+        {
+            return Err(DurableError::RecoveryRequired { reservations: 0 });
+        }
+        for record in inventory {
+            blobs
+                .read_verified(&record.id, record.size, &record.hash)
+                .map_err(|_| DurableError::RecoveryRequired { reservations: 0 })?;
+        }
+        Ok(Self {
+            local: LocalService::durable(metadata).map_err(|_| DurableError::Unavailable)?,
+            blobs,
+            pending: BTreeMap::new(),
+            shares: ShareStore::default(),
+            share_audit: ShareAudit::default(),
+            _durable_lease: Some(lease),
+        })
+    }
+
+    pub(crate) fn provision_durable_account(
+        &mut self,
+        owner: &AccountId,
+        password: &[u8],
+        root: &FolderId,
+        label: &DisplayName,
+        quota: u64,
+    ) -> Result<(), crate::durable::DurableError> {
+        use crate::durable::DurableError;
+        if !self.local.is_durable() {
+            return Err(DurableError::Refused);
+        }
+        let phc =
+            crate::accounts::prepare_persisted_hash(password).map_err(|_| DurableError::Refused)?;
+        self.local
+            .metadata
+            .provision_durable_account(owner, root, label, &phc, quota)
+            .map_err(|_| DurableError::Refused)
+    }
+
     // Trusted local maintenance path only, intentionally not exposed through IPC.
     pub(crate) fn capture_backup(
         &mut self,
         destination: Dir,
         confirmed: bool,
     ) -> Result<crate::backup::BackupReceipt, crate::backup::BackupError> {
-        if !self.pending.is_empty() {
+        // The v4 fixture archive format deliberately excludes durable credentials.
+        // Never leak PHC hashes through a fixture-format backup.
+        if self.local.is_durable() || !self.pending.is_empty() {
             return Err(crate::backup::BackupError::Refused);
         }
         let dest =
