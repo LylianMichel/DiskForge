@@ -66,3 +66,10 @@ cargo run --locked --offline --manifest-path crates/diskforge-domain/Cargo.toml 
 L'exemple affiche `FileForge` et indique clairement que les données sont fictives. Il ne consulte pas le système de fichiers de la personne, ni le réseau. Cargo peut créer des artefacts de compilation dans le répertoire de développement. Le manifeste existant et son Cargo.lock restent inchangés (aucune dépendance ajoutée). Référence des commandes : [Cargo Book](https://doc.rust-lang.org/cargo/commands/cargo-run.html).
 
 Base de préparation locale : candidat DiskForge classique `1dcdf5b7`, en attente du socle S8 intégré. Le rattachement au contrat IPC et aux chemins autorisés #80–81 viendra avec les tickets suivants ; aucune route historique n'est remplacée.
+
+## Navigation native partielle — DFU-013 (#107)
+
+Voir [le branchement et la recette de navigation réelle](../ultimate/DFU-013-navigation-native.md).
+Dans Tauri, l'Explorateur peut proposer FileForge en lecture seule après choix
+natif explicite d'une racine locale. Les modules complets FileForge / SyncForge,
+la recherche FileForge et les opérations restent hors release.
