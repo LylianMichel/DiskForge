@@ -3,8 +3,10 @@
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, Metadata, MetadataExt, OpenOptions, OpenOptionsExt};
 use diskforge_domain::homecloud::contract::BlobId;
+use diskforge_domain::syncforge::sync_contract::Digest;
 use rand_core::{OsRng, RngCore};
-use std::io::{Read, Write};
+use sha2::{Digest as ShaDigest, Sha256};
+use std::io::{Read, Seek, SeekFrom, Write};
 
 use crate::storage_limits::MAX_BLOB_BYTES;
 const BUFFER: usize = 64 * 1024;
@@ -39,6 +41,7 @@ pub(crate) struct PendingBlob {
     pub(crate) expected: u64,
     pub(crate) written: u64,
     pub(crate) poisoned: bool,
+    stream_hash: Sha256,
 }
 
 pub(crate) struct BlobStore {
@@ -128,6 +131,7 @@ impl BlobStore {
             expected,
             written: 0,
             poisoned: false,
+            stream_hash: Sha256::new(),
         };
         self.check_pending(&pending)?;
         Ok(pending)
@@ -200,6 +204,7 @@ impl BlobStore {
                     .file
                     .write_all(&buf[..n])
                     .map_err(|_| BlobError::Interrupted)?;
+                pending.stream_hash.update(&buf[..n]);
                 pending.written += n as u64;
             }
             pending
@@ -214,6 +219,150 @@ impl BlobStore {
         }
         result
     }
+    /// Read back the exclusive part through its own handle, compare both
+    /// hashes and exact length, then rename in the same private directory
+    /// with kernel NOREPLACE. No weak fallback or overwriting rename.
+    pub(crate) fn verify_publish(
+        &self,
+        mut pending: PendingBlob,
+        expected: &Digest,
+    ) -> Result<VerifiedBlob, BlobError> {
+        if pending.poisoned || pending.written != pending.expected {
+            return Err(BlobError::Interrupted);
+        }
+        self.check_pending(&pending)?;
+        let streamed = hex_digest(pending.stream_hash.clone());
+        if streamed != expected.as_str() {
+            return Err(BlobError::Integrity);
+        }
+        pending
+            .file
+            .seek(SeekFrom::Start(0))
+            .map_err(|_| BlobError::Unavailable)?;
+        let (actual, size) = hash_bounded(&mut pending.file, pending.expected)?;
+        if size != pending.expected || actual != expected.as_str() {
+            return Err(BlobError::Integrity);
+        }
+        self.check_pending(&pending)?;
+        pending
+            .file
+            .sync_all()
+            .map_err(|_| BlobError::Unavailable)?;
+        // A cap-std directory may be O_PATH: obtain a readable descriptor
+        // relative to the already-authorized directory and verify identity.
+        let sync_dir = rustix::fs::openat(
+            &self.root,
+            ".",
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::NOFOLLOW
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|_| BlobError::Unavailable)?;
+        let sync_meta = rustix::fs::fstat(&sync_dir).map_err(|_| BlobError::Unavailable)?;
+        if sync_meta.st_dev as u64 != self.root_identity.device
+            || sync_meta.st_ino as u64 != self.root_identity.inode
+        {
+            return Err(BlobError::Refused);
+        }
+        let part = Self::internal_name(&pending.id, "part")?;
+        let final_name = Self::internal_name(&pending.id, "blob")?;
+        rustix::fs::renameat_with(
+            &self.root,
+            part.as_str(),
+            &self.root,
+            final_name.as_str(),
+            rustix::fs::RenameFlags::NOREPLACE,
+        )
+        .map_err(|error| {
+            if error == rustix::io::Errno::EXIST {
+                BlobError::Collision
+            } else {
+                BlobError::Unavailable
+            }
+        })?;
+        // Never trust a path observation alone: compare the renamed entry
+        // against the open handle. Private service directory excludes untrusted writers.
+        let post = self
+            .root
+            .symlink_metadata(&final_name)
+            .map_err(|_| BlobError::Unavailable)?;
+        let handle = pending
+            .file
+            .metadata()
+            .map_err(|_| BlobError::Unavailable)?;
+        if !post.is_file()
+            || !handle.is_file()
+            || identity(&post) != pending.identity
+            || identity(&handle) != pending.identity
+            || post.nlink() != 1
+            || handle.nlink() != 1
+            || post.len() != size
+            || handle.len() != size
+            || post.mode() & 0o777 != 0o600
+        {
+            return Err(BlobError::Integrity);
+        }
+        rustix::fs::fsync(&sync_dir).map_err(|_| BlobError::Unavailable)?;
+        Ok(VerifiedBlob {
+            id: pending.id,
+            bytes: size,
+            hash: expected.clone(),
+        })
+    }
+}
+
+pub(crate) struct VerifiedBlob {
+    id: BlobId,
+    bytes: u64,
+    hash: Digest,
+}
+impl VerifiedBlob {
+    pub(crate) fn id(&self) -> &BlobId {
+        &self.id
+    }
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+    pub(crate) fn hash(&self) -> &Digest {
+        &self.hash
+    }
+}
+
+pub(crate) fn hex_digest(hash: Sha256) -> String {
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hash_bounded(input: &mut impl Read, max: u64) -> Result<(String, u64), BlobError> {
+    let mut buffer = [0u8; BUFFER];
+    let mut hash = Sha256::new();
+    let mut total = 0u64;
+    loop {
+        let remain = (max - total).min(BUFFER as u64) as usize;
+        if remain == 0 {
+            if input
+                .read(&mut buffer[..1])
+                .map_err(|_| BlobError::Unavailable)?
+                != 0
+            {
+                return Err(BlobError::Integrity);
+            }
+            break;
+        }
+        let count = input
+            .read(&mut buffer[..remain])
+            .map_err(|_| BlobError::Unavailable)?;
+        if count == 0 {
+            break;
+        }
+        if count > remain {
+            return Err(BlobError::Integrity);
+        }
+        hash.update(&buffer[..count]);
+        total += count as u64;
+    }
+    Ok((hex_digest(hash), total))
 }
 
 #[cfg(test)]
@@ -318,5 +467,64 @@ pub(crate) mod tests {
             Err(BlobError::Refused)
         );
         assert_eq!(fs::read(root.0.join("alias")).unwrap(), b"");
+    }
+    pub(crate) fn proof(bytes: &[u8]) -> Digest {
+        let mut h = Sha256::new();
+        h.update(bytes);
+        Digest::new(&hex_digest(h)).unwrap()
+    }
+
+    #[test]
+    fn verified_hash_readback_and_noreplace() {
+        let root = RootFixture::new();
+        let store = root.store();
+        let id = BlobStore::fresh_id().unwrap();
+        let mut stage = store.stage(id.clone(), 5).unwrap();
+        store.append_stream(&mut stage, &mut &b"hello"[..]).unwrap();
+        let final_name = BlobStore::internal_name(&id, "blob").unwrap();
+        let verified = store.verify_publish(stage, &proof(b"hello")).unwrap();
+        assert_eq!(verified.bytes(), 5);
+        assert_eq!(fs::read(root.0.join(final_name)).unwrap(), b"hello");
+        assert!(!root
+            .0
+            .join(BlobStore::internal_name(&id, "part").unwrap())
+            .exists());
+        let next = BlobStore::fresh_id().unwrap();
+        let mut stage = store.stage(next.clone(), 1).unwrap();
+        store.append_stream(&mut stage, &mut &b"a"[..]).unwrap();
+        let final_name = BlobStore::internal_name(&next, "blob").unwrap();
+        fs::write(root.0.join(&final_name), b"untouched").unwrap();
+        assert!(matches!(
+            store.verify_publish(stage, &proof(b"a")),
+            Err(BlobError::Collision)
+        ));
+        assert_eq!(fs::read(root.0.join(final_name)).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn wrong_hash_tampered_part_and_short_upload_never_publish() {
+        let root = RootFixture::new();
+        let store = root.store();
+        for (bytes, expected, tamper) in [
+            (&b"abc"[..], &b"abd"[..], false),
+            (&b"abc"[..], &b"abc"[..], true),
+            (&b"ab"[..], &b"abc"[..], false),
+        ] {
+            let id = BlobStore::fresh_id().unwrap();
+            let mut stage = store.stage(id.clone(), 3).unwrap();
+            store.append_stream(&mut stage, &mut &*bytes).unwrap();
+            if tamper {
+                fs::write(
+                    root.0.join(BlobStore::internal_name(&id, "part").unwrap()),
+                    b"abd",
+                )
+                .unwrap();
+            }
+            assert!(store.verify_publish(stage, &proof(expected)).is_err());
+            assert!(!root
+                .0
+                .join(BlobStore::internal_name(&id, "blob").unwrap())
+                .exists());
+        }
     }
 }
