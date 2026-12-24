@@ -1974,4 +1974,59 @@ pub(crate) mod tests {
         assert!(out.is_empty());
         assert_eq!(service.share_audit(tb.bearer()).unwrap(), Vec::new());
     }
+    #[test]
+    fn v04_gate_expired_and_revoked_grants_fail_closed_no_global_listing() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let f = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "share.txt",
+                1,
+                proof(b"s").as_str(),
+                &mut &b"s"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = service.observe_file(ta.bearer(), &f).unwrap().revision;
+        let expired = service
+            .create_share(
+                ta.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_millis(1),
+                true,
+            )
+            .unwrap();
+        let revoked = service
+            .create_share(
+                ta.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        service.revoke_share(ta.bearer(), revoked.id, true).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        for token in [expired.token.bearer(), revoked.token.bearer()] {
+            let mut out = Vec::new();
+            assert_eq!(
+                service.shared_download(token, &f, SharePermission::Read, &mut out),
+                Err(ShareError::Refused)
+            );
+            assert_eq!(service.roots(token), Err(StorageError::Refused));
+            assert_eq!(service.files(token, &fa), Err(StorageError::Refused));
+            assert_eq!(service.files(token, &fb), Err(StorageError::Refused));
+            assert_eq!(service.share_audit(token), Err(ShareError::Refused));
+            assert!(out.is_empty());
+        }
+        assert!(service.share_audit(tb.bearer()).unwrap().is_empty());
+        let mut own = Vec::new();
+        service.download(ta.bearer(), &f, &mut own).unwrap();
+        assert_eq!(own, b"s");
+    }
 }
