@@ -1,0 +1,2 @@
+# #129 Gate V0.9 à V1.0 — PENDING
+DEV, dépend #128/#119. L'Explorer Windows natif doit rester disponible après désinstallation. Audit statique #128 antérieur n'est pas preuve runtime. Futur VM propre x64/ARM64 compte standard : SHA/artifact/empreinte, Explorer/associations avant, installation/lancement, arrêt, désinstallation, Explorer et associations inchangés après, sentinelles synthétiques. Observations uniquement, pas réglage/association. Lylian approuve GO/NO-GO après preuve; aucun tag/PR/clôture.
