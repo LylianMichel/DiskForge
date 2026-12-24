@@ -1,0 +1,8 @@
+[
+  {"job_ref":{"kind":"transfer","id":"fixture_job_1"},"seq":1,"phase":"selecting","progress":null},
+  {"job_ref":{"kind":"transfer","id":"fixture_job_1"},"seq":2,"phase":"running","progress":{"processed_bytes":0,"total_bytes":10,"processed_entries":null,"total_entries":null}},
+  {"job_ref":{"kind":"transfer","id":"fixture_job_1"},"seq":3,"phase":"running","progress":{"processed_bytes":10,"total_bytes":10,"processed_entries":null,"total_entries":null}},
+  {"job_ref":{"kind":"transfer","id":"fixture_job_1"},"seq":4,"phase":"verifying","progress":{"processed_bytes":10,"total_bytes":10,"processed_entries":null,"total_entries":null}},
+  {"job_ref":{"kind":"transfer","id":"fixture_job_1"},"seq":5,"phase":"verified","progress":{"processed_bytes":10,"total_bytes":10,"processed_entries":null,"total_entries":null}},
+  {"job_ref":{"kind":"transfer","id":"fixture_job_1"},"seq":6,"phase":"published","progress":{"processed_bytes":10,"total_bytes":10,"processed_entries":null,"total_entries":null}}
+]
