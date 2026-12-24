@@ -1,6 +1,6 @@
 //! P11-011: read-only catalog scoped to one explicitly selected directory.
 //! Identifiers correlate bounded observations; they are not filesystem authority.
-//! No IPC registration or file-content open. Re-selection creates a new catalog.
+//! Read-only catalog; no file-content open. Re-selection creates a new catalog.
 #[cfg(windows)]
 use crate::path_policy::forbidden_content_attributes;
 use crate::path_policy::{conservative_subfolder_syntax, unsafe_confirmation_char};
@@ -183,8 +183,8 @@ fn open_child(dir: &Dir, name: &str) -> Result<Dir, FileError> {
 }
 impl NativeCatalog {
     /// Called only with a folder chosen by a trusted native interaction. Never
-    /// expose as a renderer path argument. This constructor does not pick or
-    /// register a Tauri command; deployment remains gated by S8/S9 checks.
+    /// expose as a renderer path argument. The separate session owns native
+    /// selection; this catalog does not pick or register a Tauri command.
     pub fn from_selected_root(path: &Path) -> Result<Self, FileError> {
         conservative_subfolder_syntax(path).map_err(|_| FileError::OutsideRoot)?;
         for component in path.components() {
@@ -227,6 +227,44 @@ impl NativeCatalog {
     pub fn root_id(&self) -> &Identifier {
         &self.root_id
     }
+    /// Re-open the selected name using the scanner's component-by-component
+    /// no-follow reader. A moved, unplugged or substituted root is unavailable
+    /// even if the old held handle happens to remain usable.
+    fn validate_root_binding(&self) -> Result<(), FileError> {
+        let path = Path::new(&self.display);
+        crate::volume::validate_local_folder(path).map_err(|_| FileError::Unavailable)?;
+        let current =
+            diskforge_scanner::open_selected_root(path).map_err(|_| FileError::Unavailable)?;
+        if identity(&current)? != self.root_identity {
+            return Err(FileError::Unavailable);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn breadcrumb(
+        &self,
+        parent: Option<&EntryRef>,
+    ) -> Result<Vec<(String, Option<EntryRef>)>, FileError> {
+        if let Some(reference) = parent {
+            self.checked_ref(reference)?;
+        }
+        let data = self.data.lock().map_err(|_| FileError::Unavailable)?;
+        self.open_observed_directory(&data, parent.map(|r| r.id.as_str()))?;
+        let mut result = Vec::new();
+        let mut next = parent.map(|r| r.id.as_str());
+        while let Some(id) = next {
+            if result.len() >= MAX_DEPTH {
+                return Err(FileError::Unavailable);
+            }
+            let entry = data.entries.get(id).ok_or(FileError::NotFound)?;
+            result.push((entry.name.clone(), Some(entry.item.entry_ref().clone())));
+            next = entry.parent.as_deref();
+        }
+        result.push(("Racine sélectionnée".into(), None));
+        result.reverse();
+        Ok(result)
+    }
+
     fn checked_ref(&self, r: &EntryRef) -> Result<(), FileError> {
         if r.root_id != self.root_id {
             Err(FileError::OutsideRoot)
@@ -239,6 +277,7 @@ impl NativeCatalog {
         data: &Observations,
         parent: Option<&str>,
     ) -> Result<(Dir, PathBuf), FileError> {
+        self.validate_root_binding()?;
         let mut chain = Vec::new();
         let mut next = parent;
         while let Some(id) = next {

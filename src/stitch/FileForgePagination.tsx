@@ -12,9 +12,9 @@ type Outcome={catalog:FileCatalog;requestKey:string;page:ListPage;error?:never}|
 
 /** Pure renderer, supplied with an explicit read-only adapter. No default
  * fixture here: native consumers cannot accidentally fall back to demo data. */
-export function FileForgePagination({catalog,rootId,mode,detailsCatalog}:{catalog:FileCatalog;rootId:string;mode:"fixture"|"native";detailsCatalog?:FileDetailsCatalog}) {
+export function FileForgePagination({catalog,rootId,mode,detailsCatalog,initialParent=null}:{catalog:FileCatalog;rootId:string;mode:"fixture"|"native";detailsCatalog?:FileDetailsCatalog;initialParent?:EntryRef|null}) {
   const activeDetails=detailsCatalog===catalog?detailsCatalog:undefined;
-  const [parent,setParent]=useState<EntryRef|null>(null);
+  const [parent,setParent]=useState<EntryRef|null>(initialParent?.root_id===rootId?initialParent:null);
   const [offset,setOffset]=useState(0);
   const [presentationMode,setPresentationMode]=useState<FileForgeViewMode>("list");
   const [selected,setSelected]=useState<EntryRef|null>(null);
