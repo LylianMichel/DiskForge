@@ -95,6 +95,11 @@ jobs:
             echo "REFUS : hôte candidat active le serveur"; exit 1
           fi
 
+      - name: Tester les frontières de fenêtre HomeCloud pures (sans WebView)
+        run: |
+          rustc +stable --edition 2024 --test src-tauri/src/services/homecloud_guard.rs -o "$RUNNER_TEMP/homecloud-owner-tests"
+          "$RUNNER_TEMP/homecloud-owner-tests"
+
       - name: Tester HomeCloud PostgreSQL + HTTPS + client (fixture)
         shell: bash
         env:
@@ -275,6 +280,23 @@ jobs:
         run: |
           cargo check --locked --manifest-path src-tauri/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw 'Cargo check Tauri échoué' }
+      - name: Vérifier Tauri HomeCloud candidat Windows ARM64 (sans lancer l'application)
+        shell: pwsh
+        run: |
+          $default = cargo tree --locked --manifest-path src-tauri/Cargo.toml --target aarch64-pc-windows-msvc --no-default-features -e features
+          if ($LASTEXITCODE -ne 0 -or ($default -match 'diskforge-homecloud')) { throw 'HomeCloud doit rester absent du graphe desktop ordinaire' }
+          $candidate = cargo tree --locked --manifest-path src-tauri/Cargo.toml --target aarch64-pc-windows-msvc --no-default-features --features homecloud-native -e features
+          if ($LASTEXITCODE -ne 0 -or -not ($candidate -match 'diskforge-homecloud') -or ($candidate -match 'loopback-server')) { throw 'Graphe HomeCloud candidat invalide' }
+          cargo check --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features homecloud-native --tests
+          if ($LASTEXITCODE -ne 0) { throw 'Typecheck Tauri HomeCloud candidat échoué' }
+          $listed = cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features homecloud-native --lib services::homecloud_guard::tests -- --list
+          if ($LASTEXITCODE -ne 0 -or -not ($listed -match 'exact_local_origin_only_and_debug_dev_endpoint') -or -not ($listed -match 'reload_and_destroy_remove_readiness_and_invalidate_even_if_untrusted')) { throw 'Tests frontière HomeCloud Tauri absents' }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features homecloud-native --lib services::homecloud_guard::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Tests frontière HomeCloud Tauri échoués' }
+          $gate = cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features homecloud-native --lib services::homecloud_host::tests -- --list
+          if ($LASTEXITCODE -ne 0 -or -not ($gate -match 'runtime_gate_closed_and_ca_errors_static')) { throw 'Test barrière runtime HomeCloud absent' }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features homecloud-native --lib services::homecloud_host::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Tests barrière runtime HomeCloud échoués' }
       - name: Compilation Tauri release Windows ARM64 (sans installateur)
         shell: pwsh
         run: |

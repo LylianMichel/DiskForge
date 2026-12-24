@@ -5,7 +5,7 @@ pub mod services;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(diskforge_native::fileforge_search::NativeFileForgeSearchState::default())
         .manage(diskforge_native::NativeScanState::default())
@@ -16,7 +16,36 @@ pub fn run() {
             diskforge_native::transfer::directory_compare::NativeDirectoryComparisonState::default(
             ),
         )
-        .manage(diskforge_native::transfer::sync_schedule::NativeScheduleState::default())
+        .manage(diskforge_native::transfer::sync_schedule::NativeScheduleState::default());
+    #[cfg(all(windows, feature = "homecloud-native"))]
+    let builder = {
+        use tauri::Manager;
+        builder
+            .manage(services::homecloud_host::HomeCloudState::default())
+            .on_page_load(|webview, payload| {
+                if let Some(state) = webview.try_state::<services::homecloud_host::HomeCloudState>()
+                {
+                    state.page_load(
+                        webview.label(),
+                        payload.event() == tauri::webview::PageLoadEvent::Finished,
+                        payload.url(),
+                    );
+                }
+            })
+            .on_window_event(|window, event| {
+                if matches!(
+                    event,
+                    tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }
+                ) {
+                    if let Some(state) =
+                        window.try_state::<services::homecloud_host::HomeCloudState>()
+                    {
+                        state.close(window.label());
+                    }
+                }
+            })
+    };
+    builder
         .invoke_handler(tauri::generate_handler![
             commands::fileforge_search::fileforge_search_enable,
             commands::fileforge_search::fileforge_search_query,
@@ -73,6 +102,16 @@ pub fn run() {
             commands::volume_browse::fileforge_volume_breadcrumb,
             commands::volume_browse::fileforge_volume_close,
             commands::fileforge_edits::fileforge_edit_native,
+            #[cfg(all(windows, feature = "homecloud-native"))]
+            commands::homecloud::homecloud_session_snapshot,
+            #[cfg(all(windows, feature = "homecloud-native"))]
+            commands::homecloud::homecloud_begin_connect,
+            #[cfg(all(windows, feature = "homecloud-native"))]
+            commands::homecloud::homecloud_list_roots,
+            #[cfg(all(windows, feature = "homecloud-native"))]
+            commands::homecloud::homecloud_open_root,
+            #[cfg(all(windows, feature = "homecloud-native"))]
+            commands::homecloud::homecloud_disconnect,
         ])
         .run(tauri::generate_context!())
         .expect("Impossible de lancer DiskForge");

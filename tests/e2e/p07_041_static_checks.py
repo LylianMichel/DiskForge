@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -58,10 +59,55 @@ def main():
                 "reports::export_report", "reports::restore_report"}
     require(required <= set(commands), "commandes sensibles absentes de la revue")
     handler = (ROOT / "src-tauri/src/lib.rs").read_text(encoding="utf-8")
-    registered_block = re.search(r"tauri::generate_handler!\[(.*?)\]", handler, re.S)
+    # Match the entire invocation including the reviewed #[cfg(...)]
+    # annotations, not the first closing attribute bracket. Reject unknown
+    # list syntax, duplicate entries and conditionally hidden old commands.
+    require(handler.count("tauri::generate_handler![") == 1, "liste IPC unique requise")
+    registered_block = re.search(r"tauri::generate_handler!\[(.*?)\]\)", handler, re.S)
     require(registered_block is not None, "liste de handlers IPC introuvable")
-    registered = set(re.findall(r"commands::(\w+(?:::\w+)*)", registered_block.group(1)))
-    require(registered == set(commands), "la liste des commandes IPC déclarées et enregistrées diverge")
+    cfg = '#[cfg(all(windows, feature = "homecloud-native"))]'
+    entry = re.compile(r"(?:(?P<gate>" + re.escape(cfg) + r")\s*)?commands::(?P<name>\w+(?:::\w+)*),")
+    contents = registered_block.group(1)
+    require(not entry.sub("", contents).strip(), "syntaxe handler IPC non reconnue")
+    registered = {}
+    for match in entry.finditer(contents):
+        name = match.group("name")
+        require(name not in registered, f"handler IPC dupliqué : {name}")
+        registered[name] = match.group("gate") is not None
+    require(set(registered) == set(commands), "la liste des commandes IPC déclarées et enregistrées diverge")
+    homecloud = {
+        "homecloud::homecloud_session_snapshot": "window:WebviewWindow,state:State<'_,HomeCloudState>",
+        "homecloud::homecloud_begin_connect": "window:WebviewWindow,state:State<'_,HomeCloudState>,epoch:String",
+        "homecloud::homecloud_list_roots": "window:WebviewWindow,state:State<'_,HomeCloudState>,epoch:String",
+        "homecloud::homecloud_open_root": "window:WebviewWindow,state:State<'_,HomeCloudState>,epoch:String,revision:String,slot:u16",
+        "homecloud::homecloud_disconnect": "window:WebviewWindow,state:State<'_,HomeCloudState>,epoch:String",
+    }
+    require({name for name, gated in registered.items() if gated} == set(homecloud),
+            "seuls les cinq IPC HomeCloud évalués doivent être Windows feature-on")
+    require({name for name in registered if name.startswith("homecloud::")} == set(homecloud),
+            "surface IPC HomeCloud exacte")
+    for name, expected in homecloud.items():
+        actual = re.sub(r"\s+", "", commands[name]).rstrip(",")
+        require(actual == expected, f"signature IPC HomeCloud imprévue : {name}")
+    module = (command_root / "mod.rs").read_text(encoding="utf-8")
+    require(cfg + "\npub mod homecloud;" in module, "module HomeCloud doit rester Windows feature-on")
+    require(cfg + "\n    let builder =" in handler, "état HomeCloud doit rester Windows feature-on")
+    services = (ROOT / "src-tauri/src/services/mod.rs").read_text(encoding="utf-8")
+    require(cfg + "\npub(crate) mod homecloud_host;" in services,
+            "dispatcher HomeCloud doit rester Windows feature-on")
+    manifest = tomllib.loads((ROOT / "src-tauri/Cargo.toml").read_text(encoding="utf-8"))
+    require(manifest["features"].get("default") == [], "feature HomeCloud OFF par défaut")
+    require(manifest["features"].get("homecloud-native") ==
+            ["dep:diskforge-homecloud", "dep:tokio", "dep:windows-sys", "dep:zeroize"],
+            "feature HomeCloud doit sélectionner exactement les dépendances natives revues")
+    host_module = (ROOT / "src-tauri/src/services/homecloud_host.rs").read_text(encoding="utf-8")
+    require("const HOST_RUNTIME_ALLOWED: bool = false;" in host_module,
+            "dispatcher candidat compile/test seulement : activation interdite sans revue")
+    hc = manifest["target"]["cfg(windows)"]["dependencies"]["diskforge-homecloud"]
+    require(hc.get("optional") is True and hc.get("default-features") is False
+            and hc.get("features") == ["desktop-host-candidate"]
+            and "diskforge-homecloud" not in manifest["dependencies"],
+            "HomeCloud doit rester dépendance cliente Windows optionnelle")
     for name, params in commands.items():
         require(not re.search(r"\b(?:source|destination|target|path|root|command|shell|url)\s*:", params),
                 f"{name}: entrée de chemin/commande arbitraire à examiner")

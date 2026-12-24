@@ -26,6 +26,17 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 
+# Candidate Windows-only host. OFF in ordinary dev/release; no server.
+[features]
+default = []
+homecloud-native = ["dep:diskforge-homecloud", "dep:tokio", "dep:windows-sys", "dep:zeroize"]
+
+[target.'cfg(windows)'.dependencies]
+diskforge-homecloud = { path = "../crates/diskforge-homecloud", default-features = false, features = ["desktop-host-candidate"], optional = true }
+tokio = { version = "=1.55.0", default-features = false, features = ["sync"], optional = true }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls_Dialogs"], optional = true }
+zeroize = { version = "=1.9.2", optional = true }
+
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1
