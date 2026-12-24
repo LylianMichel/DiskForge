@@ -64,7 +64,7 @@ export function navigationSections(layout: NavigationLayout) {
     .filter(section=>section.entries.length>0);
 }
 
-export type ShellRoute = { kind:"legacy"; page:Page } | { kind:"unavailable"; entry:FutureEntry };
+export type ShellRoute = { kind:"legacy"; page:Page } | { kind:"unavailable"; entry:FutureEntry; exact:boolean };
 
 export function resolveShellRoute(hash:string):ShellRoute {
   const id=hash.slice(2);
@@ -75,7 +75,7 @@ export function resolveShellRoute(hash:string):ShellRoute {
   if(hash.startsWith("#/")) {
     const first=id.split(/[/?#]/,1)[0];
     const future=FUTURE_NAVIGATION.find(entry=>entry.route===first);
-    if(future) return {kind:"unavailable",entry:future};
+    if(future) return {kind:"unavailable",entry:future,exact:id===first};
   }
   return {kind:"legacy",page:"dashboard"};
 }

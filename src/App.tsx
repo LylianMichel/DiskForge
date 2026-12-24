@@ -65,7 +65,7 @@ export default function App({adapter}: {adapter?: NativeApi | null} = {}) {
   // explicit two-picker preview. Cold deep links still do not start native
   // volume inventory; the adapter has no effect until the user calls it.
   const syncPreviewApi=localSyncPreviewApiFor(api);
-  const isSyncPreviewRoute=route.kind==="unavailable"&&["syncforge","synchronisation","conflits"].includes(route.entry.route)&&location.hash==="#/"+route.entry.route;
+  const isSyncPreviewRoute=route.kind==="unavailable"&&["syncforge","synchronisation","conflits"].includes(route.entry.route)&&route.exact;
   const transfer=nativeState.transfer;
   const syncPreview=isSyncPreviewRoute&&syncPreviewApi?<NativeSyncForgePreview api={syncPreviewApi} disabled={transfer.busy||transfer.active||transfer.cancelling||transfer.directoryBusy||transfer.syncBusy} onBusyChange={transfer.previewBusy}/>:null;
   return <div className="min-h-screen flex w-full">
