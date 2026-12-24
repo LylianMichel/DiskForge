@@ -39,27 +39,41 @@ pub struct LocalSyncPreview {
     pub history: Option<super::sync_versions::VersionSummary>,
 }
 
+pub(super) fn manifest_pairs<'a>(
+    source: &'a DirectoryManifest,
+    destination: &'a DirectoryManifest,
+) -> BTreeMap<
+    String,
+    (
+        Option<(&'a str, &'a ManifestEntry)>,
+        Option<(&'a str, &'a ManifestEntry)>,
+    ),
+> {
+    // Manifests have already refused ambiguous names and case collisions
+    // inside each directory. Compare case-folded ASCII paths for cross-tree
+    // collisions without converting a name into a destination instruction.
+    let mut pairs: BTreeMap<
+        String,
+        (
+            Option<(&str, &ManifestEntry)>,
+            Option<(&str, &ManifestEntry)>,
+        ),
+    > = BTreeMap::new();
+    for (path, entry) in source.entries() {
+        pairs.entry(path.to_ascii_lowercase()).or_default().0 = Some((path, entry));
+    }
+    for (path, entry) in destination.entries() {
+        pairs.entry(path.to_ascii_lowercase()).or_default().1 = Some((path, entry));
+    }
+    pairs
+}
+
 impl LocalSyncPreview {
     pub(super) fn from_manifests(
         source: &DirectoryManifest,
         destination: &DirectoryManifest,
     ) -> Self {
-        // Manifests have already refused ambiguous names and case collisions
-        // inside each directory. Compare case-folded ASCII paths for cross-tree
-        // collisions without converting a name into a destination instruction.
-        let mut pairs: BTreeMap<
-            String,
-            (
-                Option<(&str, &ManifestEntry)>,
-                Option<(&str, &ManifestEntry)>,
-            ),
-        > = BTreeMap::new();
-        for (path, entry) in source.entries() {
-            pairs.entry(path.to_ascii_lowercase()).or_default().0 = Some((path, entry));
-        }
-        for (path, entry) in destination.entries() {
-            pairs.entry(path.to_ascii_lowercase()).or_default().1 = Some((path, entry));
-        }
+        let pairs = manifest_pairs(source, destination);
         let mut report = Self {
             source_entries: source.entries().len(),
             destination_entries: destination.entries().len(),

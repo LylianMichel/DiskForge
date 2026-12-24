@@ -236,6 +236,53 @@ pub async fn choose_and_watch_local_sync(
     }
 }
 
+/// Read-only comparison against previous common observations. No renderer path,
+/// no filesystem or index write, no new authority.
+#[tauri::command]
+pub async fn choose_and_inspect_sync_conflicts(
+    app: AppHandle,
+    state: State<'_, NativeDirectoryComparisonState>,
+    transfer: State<'_, NativeTransferState>,
+) -> Result<Option<diskforge_native::transfer::sync_conflicts::ConflictReport>, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state, transfer);
+        return Err("Conflits SyncForge réservés à Windows NTFS local.".into());
+    }
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        let transfer_permit = transfer.begin_selection()?;
+        let permit = state.begin()?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let _transfer_permit = transfer_permit;
+            let Some(plan) = select_local_sync_pair(&app, &permit)? else {
+                return Ok(None);
+            };
+            if !app
+                .dialog()
+                .message(plan.conflict_text())
+                .title("SyncForge — confirmer l'analyse des conflits")
+                .buttons(MessageDialogButtons::OkCancel)
+                .blocking_show()
+            {
+                return Ok(None);
+            }
+            if permit.is_cancelled() {
+                return Ok(None);
+            }
+            let db = app
+                .path()
+                .app_local_data_dir()
+                .map_err(|_| "Dossier de données local indisponible.")?
+                .join("sync-versions.sqlite3");
+            permit.inspect_sync_conflicts(plan, &db).map(Some)
+        })
+        .await
+        .map_err(|_| "Analyse des conflits interrompue ; aucun résultat confirmé.".to_owned())?
+    }
+}
+
 // Explicit app-owned history purge only, not a filesystem operation on a user folder.
 #[tauri::command]
 pub async fn clear_local_sync_history(

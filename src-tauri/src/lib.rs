@@ -44,6 +44,7 @@ pub fn run() {
             commands::directory_compare::choose_and_preview_local_sync,
             commands::directory_compare::choose_and_record_local_sync,
             commands::directory_compare::choose_and_watch_local_sync,
+            commands::directory_compare::choose_and_inspect_sync_conflicts,
             commands::directory_compare::clear_local_sync_history,
             commands::directory_compare::cancel_directory_comparison,
             commands::choose_game_library,

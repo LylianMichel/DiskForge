@@ -151,7 +151,6 @@ impl PreparedDirectoryComparison {
         format!("SyncForge : surveiller temporairement deux dossiers locaux, pendant une fenêtre de 3 minutes ; le dernier rescan borné peut dépasser cette fenêtre et un appel système bloqué ne peut pas être interrompu.\n\nSource :\n{}\n\nDestination :\n{}\n\nLes notifications de changement déclenchent un rescan borné, avec réconciliation périodique même sans notification. Quatre observations maximum, chacune limitée à 20 000 entrées, 4 Gio et 15 secondes par dossier. Les métadonnées et empreintes pseudonymisées sont stockées dans l'index local ; aucun transfert, suppression, écrasement ou réseau. Arrêt à la fin de la session, à l'annulation ou en cas d'erreur. Confirmer ?",self.reference_path.display(),self.destination_path.display())
     }
 
-    #[cfg(windows)]
     fn check_pair(&self) -> Result<(), String> {
         require_same(&self.reference, &self.reference_path)?;
         require_same(&self.destination, &self.destination_path)?;
@@ -162,23 +161,22 @@ impl PreparedDirectoryComparison {
             &self.destination_path,
         )
     }
-    fn preview_sync(
+    fn capture_sync(
         &self,
         limits: ManifestLimits,
         cancel: &CancellationToken,
         history: Option<&Path>,
-    ) -> Result<LocalSyncPreview, String> {
+    ) -> Result<
+        (
+            super::directory_verify::DirectoryManifest,
+            super::directory_verify::DirectoryManifest,
+        ),
+        String,
+    > {
         if cancel.is_cancelled() {
-            return Err("Aperçu annulé.".into());
+            return Err("Observation annulée.".into());
         }
-        require_same(&self.reference, &self.reference_path)?;
-        require_same(&self.destination, &self.destination_path)?;
-        require_disjoint(
-            &self.reference,
-            &self.reference_path,
-            &self.destination,
-            &self.destination_path,
-        )?;
+        self.check_pair()?;
         if let Some(db) = history {
             let db_key = selection_key(db)?;
             if db_key.starts_with(&selection_key(&self.reference_path)?)
@@ -211,42 +209,84 @@ impl PreparedDirectoryComparison {
             .map_err(|error| format!("Source refusée : {error}"))?;
         let destination = capture_manifest(&self.destination, limits, cancel)
             .map_err(|error| format!("Destination refusée : {error}"))?;
-        require_same(&self.reference, &self.reference_path)?;
-        require_same(&self.destination, &self.destination_path)?;
-        require_disjoint(
-            &self.reference,
-            &self.reference_path,
-            &self.destination,
-            &self.destination_path,
-        )?;
+        self.check_pair()?;
         if cancel.is_cancelled() {
-            return Err("Aperçu annulé.".into());
+            return Err("Observation annulée.".into());
         }
+        Ok((source, destination))
+    }
+
+    fn pair_fingerprint(&self) -> Result<[u8; 32], String> {
+        use super::{directory_verify::observation_identity, sync_versions::fingerprint};
+        let a =
+            observation_identity(&self.reference).map_err(|_| "Identité source indisponible.")?;
+        let b = observation_identity(&self.destination)
+            .map_err(|_| "Identité destination indisponible.")?;
+        let source_key = selection_key(&self.reference_path)?.join("/");
+        let destination_key = selection_key(&self.destination_path)?.join("/");
+        Ok(fingerprint(&[
+            b"diskforge-sync-pair-v1",
+            &a,
+            &b,
+            source_key.as_bytes(),
+            destination_key.as_bytes(),
+        ]))
+    }
+
+    #[cfg(windows)]
+    pub fn conflict_text(&self) -> String {
+        format!("SyncForge : détecter les écarts et éditions concurrentes possibles à partir des états communs précédemment observés.\n\nSource :\n{}\n\nDestination :\n{}\n\nConfirmer une lecture native complète des noms, types, tailles et SHA-256 du flux principal, puis interrogation en lecture seule de l'index historique propre à cette paire. 20 000 entrées, 4 Gio, 60 secondes par dossier ; aucun historique créé, aucun transfert, suppression, remplacement ou résolution automatique. En l'absence de preuve commune, l'écart reste indéterminé.",self.reference_path.display(),self.destination_path.display())
+    }
+
+    fn preview_sync(
+        &self,
+        limits: ManifestLimits,
+        cancel: &CancellationToken,
+        history: Option<&Path>,
+    ) -> Result<LocalSyncPreview, String> {
+        let (source, destination) = self.capture_sync(limits, cancel, history)?;
         let mut report = LocalSyncPreview::from_manifests(&source, &destination);
         if let Some(db) = history {
-            use super::{
-                directory_verify::observation_identity,
-                sync_versions::{fingerprint, record},
-            };
-            let a = observation_identity(&self.reference)
-                .map_err(|_| "Identité source indisponible.")?;
-            let b = observation_identity(&self.destination)
-                .map_err(|_| "Identité destination indisponible.")?;
-            let source_key = selection_key(&self.reference_path)?.join("/");
-            let destination_key = selection_key(&self.destination_path)?.join("/");
-            let pair = fingerprint(&[
-                b"diskforge-sync-pair-v1",
-                &a,
-                &b,
-                source_key.as_bytes(),
-                destination_key.as_bytes(),
-            ]);
-            report.history = Some(record(db, pair, &source, &destination, cancel)?);
+            let pair = self.pair_fingerprint()?;
+            report.history = Some(super::sync_versions::record(
+                db,
+                pair,
+                &source,
+                &destination,
+                cancel,
+            )?);
             // After commit, cancellation cannot undo a metadata observation.
             return Ok(report);
         }
         if cancel.is_cancelled() {
             return Err("Aperçu annulé.".into());
+        }
+        Ok(report)
+    }
+
+    fn conflicts(
+        &self,
+        db: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<super::sync_conflicts::ConflictReport, String> {
+        let limits = ManifestLimits {
+            max_entries: 20_000,
+            max_bytes: 4 * 1024 * 1024 * 1024,
+            max_duration: std::time::Duration::from_secs(60),
+            ..Default::default()
+        };
+        let (source, destination) = self.capture_sync(limits, cancel, Some(db))?;
+        let pair = self.pair_fingerprint()?;
+        let report = super::sync_conflicts::ConflictReport::analyze(
+            db,
+            pair,
+            &source,
+            &destination,
+            cancel,
+        )?;
+        self.check_pair()?;
+        if cancel.is_cancelled() {
+            return Err("Analyse des conflits annulée.".into());
         }
         Ok(report)
     }
@@ -405,6 +445,14 @@ impl DirectoryComparisonPermit {
                     .ok_or("Révision non confirmée.".into())
             },
         ))
+    }
+    /// Native-only explicit conflict observation; never creates or updates index.
+    pub fn inspect_sync_conflicts(
+        self,
+        plan: PreparedDirectoryComparison,
+        db: &Path,
+    ) -> Result<super::sync_conflicts::ConflictReport, String> {
+        plan.conflicts(db, &self.cancel)
     }
     /// Caller obtained native confirmation for this exact prepared pair.
     pub fn preview_sync(
