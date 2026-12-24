@@ -1,0 +1,11 @@
+# #152 / P14-015 — Protocole versionné, préparation uniquement
+
+Matrice S15–S26 et GitHub #152 relus le 24/12/2026. Le module préparatoire `crates/diskforge-native/tests/support/syncforge_protocol/` est purement in-memory. Importation prévue : `diskforge_domain::syncforge::sync_contract` (#141, source réutilisée par harness isolé), serde/serde_json déjà présents dans le moteur native ; aucun nouveau crate produit ni déclaration centrale/IPC avant #151 et revue. La V3 n'est pas livrée.
+
+WireEnvelope v1 strict : pair/device/share/folder IDs opaques (folder_id synthétique #145, jamais racine physique), sender/recipient distincts, nonce et fingerprint label **synthétiques**, génération d'autorisation + révision de politique bornées. Deux messages typés (Manifest/Refusal), aucun ACK/transfert. Manifest converti aux constructeurs #141 : entrées relatives, version/base, type, mesures/hash optionnels; inconnu n'est ni zéro ni absence. Descripteurs de blocs optionnels (offset/longueur/étiquette SHA-256 fictive) contigus et couverture exacte, pas de calcul de hash/crypto ici. Input JSON <=512 Kio, 1024 entrées, 4096 blocs au total, 256 par fichier, 1 Mio par bloc, entiers JS safe. Unknown fields et version différente rejetés. Aucun chemin absolu, token OS, secret, contenu fichier ou accès système. Politique wire littérale conservatrice accepte fixture épreuve précomposée, refuse alias et formes ambiguës ; la validation native des handles reste future.
+
+Preuves : tests harness pur sur fixture #141 exacte ; aucune preuve TLS, authentification, transport, réel accès ni mutation. #153 vérifie le contexte pair/share/scope/nonce et générations ; #154 diff dry-run ; #155 revue chemins. Gates #150/#151 PENDING.
+
+## Périmètre de branche préparatoire
+
+La copie de projet est exclusivement test-only sous `crates/diskforge-native/tests/support/syncforge_protocol/`, via `tests/syncforge_protocol_preparation.rs`. Les preuves historiques du harness privé sont distinctes de la validation de cette branche. Rejeu ciblé : `cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --test syncforge_protocol_preparation`. Aucun module runtime, nouveau crate, transport, TLS, IPC, consentement ou autorité. Les gates restent PENDING.
