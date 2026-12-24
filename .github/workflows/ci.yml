@@ -72,6 +72,7 @@ jobs:
           cargo +stable test --locked --manifest-path crates/diskforge-domain/Cargo.toml
           cargo +stable test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml
           cargo +stable test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features loopback-server
+          cargo +stable test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features loopback-server,loopback-client
           cargo +stable run --locked --manifest-path crates/diskforge-domain/Cargo.toml --example fileforge_fixture
           cargo +stable test --locked --manifest-path crates/diskforge-scanner/Cargo.toml -- --nocapture
           cargo +stable test --locked --manifest-path crates/diskforge-native/Cargo.toml
@@ -138,6 +139,16 @@ jobs:
         run: |
           cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw 'Tests HomeCloud échoués' }
+      - name: Tests client HomeCloud HTTPS Windows ARM64
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/diskforge-homecloud/target
+        run: |
+          Get-Command clang -ErrorAction Stop | Out-Null
+          clang --version
+          if ($LASTEXITCODE -ne 0) { throw 'Clang requis pour TLS ARM64 indisponible' }
+          cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features loopback-client
+          if ($LASTEXITCODE -ne 0) { throw 'Tests client HomeCloud HTTPS échoués' }
       - name: Exemple FileForge Windows ARM64
         shell: pwsh
         env:
