@@ -1,6 +1,8 @@
 import { ArrowLeftRight, Copy, FileWarning, FolderTree, FileSpreadsheet, Gamepad2, HardDrive, History, LayoutDashboard, LayoutGrid, PanelLeftClose } from "lucide-react";
 import type { Page } from "./viewState";
-export function Sidebar({page,expanded,toggleSidebar,native=false}: {page: Page;expanded:boolean;toggleSidebar:()=>void;native?:boolean}) {
+import { navigationSections, NAVIGATION_LAYOUT, type NavigationLayout } from "./moduleRegistry";
+const icons = { dashboard:LayoutDashboard, disques:HardDrive, treemap:LayoutGrid, explorateur:FolderTree, "fichiers-volumineux":FileWarning, doublons:Copy, transfert:ArrowLeftRight, historique:History, jeux:Gamepad2, rapports:FileSpreadsheet } satisfies Record<Page,typeof LayoutDashboard>;
+export function Sidebar({page,expanded,toggleSidebar,native=false,layout=NAVIGATION_LAYOUT}: {page: Page | null;expanded:boolean;toggleSidebar:()=>void;native?:boolean;layout?:NavigationLayout}) {
 return (
 <aside id="app-sidebar" className={"min-h-screen  shrink-0 bg-light-surface-container-low dark:bg-dark-surface-container-low border-r border-light-outline-variant dark:border-dark-outline-variant flex flex-col justify-between transition-colors duration-panel-slide ease-panel-slide" + (expanded ? " w-60" : " w-16")}>
 <div className="flex flex-col">
@@ -21,49 +23,16 @@ return (
 </button>
 </div>
 <nav className="p-gutter-sm flex flex-col gap-gutter-xs" aria-label="Navigation principale">
-<a href="#/dashboard" aria-label="Tableau de bord" title="Tableau de bord" aria-current={page === "dashboard" ? "page" : undefined} className={"flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded transition-colors duration-state-change" + (page === "dashboard" ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
-<LayoutDashboard className="w-4 h-4 shrink-0" aria-hidden="true" />
-<span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>{"Tableau de bord"}</span>
-</a>
-<a href="#/disques" aria-label="Disques" title="Disques" aria-current={page === "disques" ? "page" : undefined} className={"flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded transition-colors duration-state-change" + (page === "disques" ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
-<HardDrive className="w-4 h-4 shrink-0" aria-hidden="true" />
-<span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>{"Disques"}</span>
-</a>
-<a href="#/treemap" aria-label="Cartographie Treemap" title="Cartographie Treemap" aria-current={page === "treemap" ? "page" : undefined} className={"flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded transition-colors duration-state-change" + (page === "treemap" ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
-<LayoutGrid className="w-4 h-4 shrink-0" aria-hidden="true" />
-<span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>{"Cartographie Treemap"}</span>
-</a>
-<a href="#/explorateur" aria-label="Explorateur" title="Explorateur" aria-current={page === "explorateur" ? "page" : undefined} className={"flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded transition-colors duration-state-change" + (page === "explorateur" ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
-<FolderTree className="w-4 h-4 shrink-0" aria-hidden="true" />
-<span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>{"Explorateur"}</span>
-</a>
-<a href="#/fichiers-volumineux" aria-label="Fichiers volumineux" title="Fichiers volumineux" aria-current={page === "fichiers-volumineux" ? "page" : undefined} className={"flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded transition-colors duration-state-change" + (page === "fichiers-volumineux" ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
-<FileWarning className="w-4 h-4 shrink-0" aria-hidden="true" />
-<span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>{"Fichiers volumineux"}</span>
-</a>
-<a href="#/doublons" aria-label="Doublons" title="Doublons" aria-current={page === "doublons" ? "page" : undefined} className={"flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded transition-colors duration-state-change" + (page === "doublons" ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
-<span className="flex items-center gap-gutter-md">
-<Copy className="w-4 h-4 shrink-0" aria-hidden="true" />
-<span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>{"Doublons"}</span>
-</span>
-<span className="px-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-mono-sm tabular-nums" data-sidebar-label="" hidden={!expanded}>{native?"": "14"}</span>
-</a>
-<a href="#/transfert" aria-label="Assistant de transfert" title="Assistant de transfert" aria-current={page === "transfert" ? "page" : undefined} className={"flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded transition-colors duration-state-change" + (page === "transfert" ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
-<ArrowLeftRight className="w-4 h-4 shrink-0" aria-hidden="true" />
-<span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>{"Assistant de transfert"}</span>
-</a>
-<a href="#/historique" aria-label="Historique" title="Historique" aria-current={page === "historique" ? "page" : undefined} className={"flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded transition-colors duration-state-change" + (page === "historique" ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
-<History className="w-4 h-4 shrink-0" aria-hidden="true" />
-<span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>{"Historique"}</span>
-</a>
-<a href="#/jeux" aria-label="Bibliothèques de jeux" title="Bibliothèques de jeux" aria-current={page === "jeux" ? "page" : undefined} className={"flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded transition-colors duration-state-change" + (page === "jeux" ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
-<Gamepad2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-<span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>Bibliothèques de jeux</span>
-</a>
-<a href="#/rapports" aria-label="Rapports et restauration" title="Rapports et restauration" aria-current={page === "rapports" ? "page" : undefined} className={"flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded transition-colors duration-state-change" + (page === "rapports" ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
-<FileSpreadsheet className="w-4 h-4 shrink-0" aria-hidden="true" />
-<span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>Rapports et restauration</span>
-</a>
+{navigationSections(layout).map(section=><div key={section.group??"legacy"} className="flex flex-col gap-gutter-xs">
+{section.group&&<span className="px-gutter-md pt-gutter-xs text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" data-sidebar-label="" hidden={!expanded}>{section.group}</span>}
+{section.entries.map(entry=>{
+const Icon=icons[entry.page];
+const active=page===entry.page;
+return <a key={entry.page} href={"#/"+entry.page} aria-label={entry.label} title={entry.label} aria-current={active?"page":undefined} className={"flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded transition-colors duration-state-change" + (active ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
+{entry.page==="doublons"?<><span className="flex items-center gap-gutter-md"><Icon className="w-4 h-4 shrink-0" aria-hidden="true"/><span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>{entry.label}</span></span><span className="px-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-mono-sm tabular-nums" data-sidebar-label="" hidden={!expanded}>{native?"":"14"}</span></>:<><Icon className="w-4 h-4 shrink-0" aria-hidden="true"/><span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>{entry.label}</span></>}
+</a>;
+})}
+</div>)}
 </nav>
 </div>
 <div className="p-gutter-md border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-xs">
