@@ -1,6 +1,6 @@
 # [P14-044] Publier ou rester en bêta
 
-GitHub #185 — milestone 22, open, [object Object], [object Object], [object Object]. [Source](https://github.com/LylianMichel/DiskForge/issues/185).
+GitHub #185 — milestone 22, open, P0, responsable: DEV, release. [Source](https://github.com/LylianMichel/DiskForge/issues/185).
 
 **Sprint / milestone :** Sprint 21 — V3.0 — SyncForge : validation et livraison
 **Module :** SyncForge intégré à DiskForge Ultimate

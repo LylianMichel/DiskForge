@@ -1,6 +1,6 @@
 # [DFU-023] Auditer et livrer sync
 
-GitHub #186 — milestone 22, open, [object Object], [object Object], [object Object], [object Object]. [Source](https://github.com/LylianMichel/DiskForge/issues/186).
+GitHub #186 — milestone 22, open, P0, responsable: DEV, QA, milestone. [Source](https://github.com/LylianMichel/DiskForge/issues/186).
 
 **Sprint / milestone :** Sprint 21 — V3.0 — SyncForge : validation et livraison
 **Type / priorité :** QA / milestone · P0

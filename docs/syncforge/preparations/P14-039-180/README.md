@@ -1,6 +1,6 @@
 # [P14-039] Valider et clôturer le jalon V0.9 à V1.0
 
-GitHub #180 — milestone 22, open, [object Object], [object Object], [object Object], [object Object]. [Source](https://github.com/LylianMichel/DiskForge/issues/180).
+GitHub #180 — milestone 22, open, P0, responsable: DEV, QA, milestone. [Source](https://github.com/LylianMichel/DiskForge/issues/180).
 
 **Sprint / milestone :** Sprint 21 — V3.0 — SyncForge : validation et livraison
 **Module :** SyncForge intégré à DiskForge Ultimate

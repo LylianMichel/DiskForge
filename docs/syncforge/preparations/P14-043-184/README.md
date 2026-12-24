@@ -1,6 +1,6 @@
 # [P14-043] Écrire la documentation et préparer la release
 
-GitHub #184 — milestone 22, open, [object Object], [object Object], [object Object], [object Object]. [Source](https://github.com/LylianMichel/DiskForge/issues/184).
+GitHub #184 — milestone 22, open, P0, responsable: IA, docs, release. [Source](https://github.com/LylianMichel/DiskForge/issues/184).
 
 **Sprint / milestone :** Sprint 21 — V3.0 — SyncForge : validation et livraison
 **Module :** SyncForge intégré à DiskForge Ultimate
