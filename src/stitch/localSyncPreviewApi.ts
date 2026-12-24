@@ -1,3 +1,4 @@
+import type {ReportRow} from "./reportsApi";
 import type {ConflictReport} from "./localSyncConflictApi";
 import {invoke,isTauri} from "@tauri-apps/api/core";
 import type {NativeApi} from "./nativeApi";
@@ -13,6 +14,8 @@ export interface LocalSyncPreview {
 }
 export interface WatchReport {status:"duration_limit"|"observation_limit"|"cancelled"|"unavailable";observations:number;notifications:number;last_version:VersionSummary|null}
 export interface LocalSyncPreviewApi {
+  listSyncJournal?():Promise<ReportRow[]>;
+  exportSyncJournal?(format:"json"|"csv"):Promise<string|null>;
   chooseLocalSyncPreview():Promise<LocalSyncPreview|null>;
   cancelLocalSyncPreview():Promise<void>;
   chooseAndRecordLocalSync?():Promise<LocalSyncPreview|null>;
@@ -83,6 +86,8 @@ export function checkedLocalSyncPreview(value:unknown):LocalSyncPreview|null {
   return {...counts,source_bytes:r.source_bytes,destination_bytes:r.destination_bytes,preview,preview_truncated:total>100,history};
 }
 const native:LocalSyncPreviewApi={
+  listSyncJournal:()=>invoke("list_sync_journal"),
+  exportSyncJournal:format=>invoke("export_sync_journal",{format}),
   chooseLocalSyncPreview:()=>invoke("choose_and_preview_local_sync"),
   chooseAndRecordLocalSync:()=>invoke("choose_and_record_local_sync"),
   clearLocalSyncHistory:()=>invoke("clear_local_sync_history"),

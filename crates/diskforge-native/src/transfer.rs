@@ -10,7 +10,7 @@ pub mod sync_conflicts;
 pub mod sync_preview;
 pub mod sync_versions;
 pub mod sync_watch;
-pub use journal::TransferRecord;
+pub use journal::{TransferOrigin, TransferRecord};
 pub use session::{
     prepare_distinct_transfer, prepare_transfer, recent_transfers, NativeTransferState,
     PreparedTransfer, TransferSnapshot,
