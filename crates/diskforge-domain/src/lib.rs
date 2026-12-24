@@ -1,6 +1,7 @@
 //! Contrats métier purs : aucune opération système, aucune dépendance externe.
 mod aggregates;
 mod duplicates;
+pub mod fileforge;
 pub use aggregates::{
     aggregate_entries, FolderAggregate, ScanAggregates, SizeTotals, TypeAggregate,
 };
