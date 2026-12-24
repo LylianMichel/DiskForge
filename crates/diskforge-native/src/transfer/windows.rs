@@ -125,7 +125,7 @@ pub(super) fn open_source(path: &Path) -> Result<File, String> {
         .and_then(|f| f.into_std().metadata())
         .map_err(|e| e.to_string())?;
     if !native.is_file()
-        || native.file_attributes() & (0x4 | 0x400 | 0x1000 | 0x4000 | 0x40000 | 0x400000) != 0
+        || crate::path_policy::forbidden_content_attributes(native.file_attributes())
     {
         return Err("Attribut source incompatible.".into());
     }

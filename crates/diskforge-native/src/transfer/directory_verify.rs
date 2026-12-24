@@ -202,10 +202,7 @@ pub(super) fn safe_name(name: &OsStr) -> io::Result<&str> {
 }
 
 #[cfg(any(windows, test))]
-fn forbidden_attributes(attributes: u32) -> bool {
-    // Attribut système, reparse point, offline, chiffré, rappel cloud.
-    attributes & (0x4 | 0x400 | 0x1000 | 0x4000 | 0x40000 | 0x400000) != 0
-}
+use crate::path_policy::forbidden_content_attributes as forbidden_attributes;
 
 fn ordinary(meta: &Metadata, directory: bool) -> io::Result<()> {
     if meta.is_symlink()
