@@ -32,6 +32,35 @@ impl From<ContractError> for IndexError {
     }
 }
 
+/// Descriptive, synthetic evidence only. Never resolve a supplied target.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TargetScope {
+    Inside,
+    Outside,
+    Unknown,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkObservation {
+    AbsentVerified,
+    Symlink(TargetScope),
+    Junction(TargetScope),
+    OtherReparse,
+    Unknown,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoundaryClassification {
+    Ordinary,
+    OutgoingLink,
+    InternalLink,
+    UnresolvedLink,
+    ReparseOrUnknown,
+    OutsideRoot,
+    DifferentVolume,
+    AncestorUncertain,
+    UnsupportedAttributes,
+    HardLinkOrUnknown,
+}
+
 /// Synthetic facts, eventually provided only by the approved native boundary.
 /// Unknown, incomplete, or link/reparse evidence is refused even for known IDs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,18 +69,50 @@ pub struct BoundaryEvidence {
     pub volume_matches: bool,
     pub ancestors_no_follow: bool,
     pub ordinary_attributes: bool,
-    pub reparse_or_link: bool,
+    pub link: LinkObservation,
     pub file_link_count: Option<u32>,
 }
 impl BoundaryEvidence {
+    pub fn classify(self, kind: EntryKind) -> BoundaryClassification {
+        // Even a claimed target inside the scope is not traversable. Classify
+        // synthetic evidence; never open/resolve/link a path.
+        match self.link {
+            LinkObservation::Symlink(TargetScope::Outside)
+            | LinkObservation::Junction(TargetScope::Outside) => {
+                return BoundaryClassification::OutgoingLink
+            }
+            LinkObservation::Symlink(TargetScope::Inside)
+            | LinkObservation::Junction(TargetScope::Inside) => {
+                return BoundaryClassification::InternalLink
+            }
+            LinkObservation::Symlink(TargetScope::Unknown)
+            | LinkObservation::Junction(TargetScope::Unknown) => {
+                return BoundaryClassification::UnresolvedLink
+            }
+            LinkObservation::OtherReparse | LinkObservation::Unknown => {
+                return BoundaryClassification::ReparseOrUnknown
+            }
+            LinkObservation::AbsentVerified => {}
+        }
+        if !self.inside_selected_root {
+            return BoundaryClassification::OutsideRoot;
+        }
+        if !self.volume_matches {
+            return BoundaryClassification::DifferentVolume;
+        }
+        if !self.ancestors_no_follow {
+            return BoundaryClassification::AncestorUncertain;
+        }
+        if !self.ordinary_attributes {
+            return BoundaryClassification::UnsupportedAttributes;
+        }
+        if kind == EntryKind::File && self.file_link_count != Some(1) {
+            return BoundaryClassification::HardLinkOrUnknown;
+        }
+        BoundaryClassification::Ordinary
+    }
     pub fn validate(self, kind: EntryKind) -> Result<(), IndexError> {
-        if !self.inside_selected_root
-            || !self.volume_matches
-            || !self.ancestors_no_follow
-            || !self.ordinary_attributes
-            || self.reparse_or_link
-            || (kind == EntryKind::File && self.file_link_count != Some(1))
-        {
+        if self.classify(kind) != BoundaryClassification::Ordinary {
             return Err(IndexError::Boundary);
         }
         Ok(())
@@ -184,5 +245,139 @@ impl FixtureScanSnapshot {
     }
     pub fn entries(&self) -> &[ObservedEntry] {
         &self.entries
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn ordinary() -> BoundaryEvidence {
+        BoundaryEvidence {
+            inside_selected_root: true,
+            volume_matches: true,
+            ancestors_no_follow: true,
+            ordinary_attributes: true,
+            link: LinkObservation::AbsentVerified,
+            file_link_count: Some(1),
+        }
+    }
+    #[test]
+    fn external_internal_unknown_and_reparse_links_never_allowed() {
+        let ordinary = ordinary();
+        for (link, expected) in [
+            (
+                LinkObservation::Symlink(TargetScope::Outside),
+                BoundaryClassification::OutgoingLink,
+            ),
+            (
+                LinkObservation::Junction(TargetScope::Outside),
+                BoundaryClassification::OutgoingLink,
+            ),
+            (
+                LinkObservation::Symlink(TargetScope::Inside),
+                BoundaryClassification::InternalLink,
+            ),
+            (
+                LinkObservation::Junction(TargetScope::Inside),
+                BoundaryClassification::InternalLink,
+            ),
+            (
+                LinkObservation::Symlink(TargetScope::Unknown),
+                BoundaryClassification::UnresolvedLink,
+            ),
+            (
+                LinkObservation::Junction(TargetScope::Unknown),
+                BoundaryClassification::UnresolvedLink,
+            ),
+            (
+                LinkObservation::OtherReparse,
+                BoundaryClassification::ReparseOrUnknown,
+            ),
+            (
+                LinkObservation::Unknown,
+                BoundaryClassification::ReparseOrUnknown,
+            ),
+        ] {
+            let evidence = BoundaryEvidence { link, ..ordinary };
+            assert_eq!(evidence.classify(EntryKind::File), expected);
+            assert_eq!(
+                evidence.validate(EntryKind::File),
+                Err(IndexError::Boundary)
+            );
+            assert_eq!(
+                evidence.validate(EntryKind::Directory),
+                Err(IndexError::Boundary)
+            );
+        }
+    }
+    #[test]
+    fn scope_volume_ancestor_and_hard_link_uncertainty_fail_closed() {
+        let b = ordinary();
+        for (evidence, expected) in [
+            (
+                BoundaryEvidence {
+                    inside_selected_root: false,
+                    ..b
+                },
+                BoundaryClassification::OutsideRoot,
+            ),
+            (
+                BoundaryEvidence {
+                    volume_matches: false,
+                    ..b
+                },
+                BoundaryClassification::DifferentVolume,
+            ),
+            (
+                BoundaryEvidence {
+                    ancestors_no_follow: false,
+                    ..b
+                },
+                BoundaryClassification::AncestorUncertain,
+            ),
+            (
+                BoundaryEvidence {
+                    ordinary_attributes: false,
+                    ..b
+                },
+                BoundaryClassification::UnsupportedAttributes,
+            ),
+            (
+                BoundaryEvidence {
+                    file_link_count: None,
+                    ..b
+                },
+                BoundaryClassification::HardLinkOrUnknown,
+            ),
+            (
+                BoundaryEvidence {
+                    file_link_count: Some(2),
+                    ..b
+                },
+                BoundaryClassification::HardLinkOrUnknown,
+            ),
+        ] {
+            assert_eq!(evidence.classify(EntryKind::File), expected);
+            assert_eq!(
+                evidence.validate(EntryKind::File),
+                Err(IndexError::Boundary)
+            );
+        }
+        assert_eq!(b.validate(EntryKind::File), Ok(()));
+    }
+    #[test]
+    fn shared_relative_name_contract_refuses_hostile_components() {
+        for name in [
+            &["..", "x"][..],
+            &["C:", "x"],
+            &["a/b"],
+            &["a\\b"],
+            &["a:stream"],
+            &["nul.txt"],
+            &["a. "],
+            &["a\u{202e}"],
+        ] {
+            assert!(RelativeName::new(name).is_err());
+        }
     }
 }
