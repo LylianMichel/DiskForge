@@ -2405,4 +2405,95 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_dir(&dest.0).unwrap().count(), 3);
         assert_eq!(original.list_trash(token.bearer()).unwrap(), vec![trash]);
     }
+    #[test]
+    fn backup_access_boundary_old_grant_session_and_wrong_password_refused() {
+        let root = RootFixture::new();
+        let backup = RootFixture::new();
+        let dest = RootFixture::new();
+        let (mut original, a, b, fa, fb) = setup(&root);
+        let token = original.login(&a, PASSWORD_A).unwrap();
+        let tb = original.login(&b, PASSWORD_B).unwrap();
+        let f = original
+            .upload(
+                token.bearer(),
+                &fa,
+                "private.txt",
+                1,
+                proof(b"a").as_str(),
+                &mut &b"a"[..],
+            )
+            .unwrap()
+            .file;
+        let g = original
+            .upload(
+                tb.bearer(),
+                &fb,
+                "other.txt",
+                1,
+                proof(b"b").as_str(),
+                &mut &b"b"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = original.observe_file(token.bearer(), &f).unwrap().revision;
+        let grant = original
+            .create_share(
+                token.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let receipt = original.capture_backup(backup.dir(), true).unwrap();
+        let mut accounts = AccountStore::new().unwrap();
+        accounts.provision(a.clone(), PASSWORD_A).unwrap();
+        accounts.provision(b.clone(), PASSWORD_B).unwrap();
+        let mut restored =
+            StorageService::restore_backup(accounts, backup.dir(), dest.dir(), &receipt, true)
+                .unwrap();
+        assert!(matches!(
+            restored.login(&a, PASSWORD_B),
+            Err(StorageError::Refused)
+        ));
+        assert!(matches!(
+            restored.login(&b, PASSWORD_A),
+            Err(StorageError::Refused)
+        ));
+        assert_eq!(restored.roots(token.bearer()), Err(StorageError::Refused));
+        assert_eq!(
+            restored.roots(grant.token.bearer()),
+            Err(StorageError::Refused)
+        );
+        let mut out = Vec::new();
+        assert_eq!(
+            restored.shared_download(grant.token.bearer(), &f, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        let new_a = restored.login(&a, PASSWORD_A).unwrap();
+        let new_b = restored.login(&b, PASSWORD_B).unwrap();
+        assert_eq!(
+            restored.files(new_a.bearer(), &fb),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            restored.files(new_b.bearer(), &fa),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            restored.download(new_a.bearer(), &g, &mut out),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            restored.download(new_b.bearer(), &f, &mut out),
+            Err(StorageError::Refused)
+        );
+        assert!(out.is_empty());
+        restored.download(new_a.bearer(), &f, &mut out).unwrap();
+        assert_eq!(out, b"a");
+        let mut other = Vec::new();
+        restored.download(new_b.bearer(), &g, &mut other).unwrap();
+        assert_eq!(other, b"b");
+        assert!(restored.share_audit(new_a.bearer()).unwrap().is_empty());
+    }
 }
