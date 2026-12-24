@@ -8,8 +8,6 @@ suppression de fichier ni modification de quota. Le prochain appel
 partagé doit revalider le grant ; aucune révocation rétroactive
 d'octets déjà délivrés. #176/#159.
 Test ajouté : refus étrangers, révocation réelle et autre grant
-indépendant encore valide. Exécution de cette branche PENDING :
-le cloud a redémarré et perdu Argon2 du cache ; cargo offline refuse,
-le premier téléchargement officiel a expiré. Ne pas traiter comme
-validation. Dernière base prouvée #340 (31/31 tests).
+indépendant encore valide. 32/32 tests Rust réellement exécutés et réussis après récupération
+des dépendances verrouillées. Cloud rétabli après redémarrage.
 Production, TLS, Windows et persistance non validés.
