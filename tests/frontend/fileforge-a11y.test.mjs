@@ -53,11 +53,12 @@ test("FileForge : filtres accessibles et focus après fermeture d'onglet actif o
  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
  let root;
  const calls=[];
- const catalog={list:async req=>{calls.push(req);return {offset:req.offset,total:0,items:[]};},inspect:async()=>null,breadcrumb:async()=>[{entry_ref:null,label:"Racine"}]};
+ const items=[{entry_ref:{id:"file",root_id:"scope"},display_path:"fixture.txt",kind:"file",size_bytes:8,modified_unix_seconds:null}];
+ const catalog={list:async req=>{calls.push(req);return {offset:req.offset,total:items.length,items};},inspect:async()=>null,breadcrumb:async()=>[{entry_ref:null,label:"Racine"}]};
  try{
   const {FileForgeWorkspace}=await server.ssrLoadModule("/src/stitch/NativeFileForge.tsx");
   root=createRoot(document.getElementById("root"));
-  await act(async()=>root.render(React.createElement(FileForgeWorkspace,{api:catalog,selection:{root_id:"scope",initial_parent:null}})));
+  await act(async()=>root.render(React.createElement(FileForgeWorkspace,{api:catalog,selection:{root_id:"scope",initial_parent:null},copyIntentAvailable:true})));
   const search=document.querySelector("label input[type=search]");
   assert.ok(search.classList.contains("fileforge-search"));
   for (const select of document.querySelectorAll("label select")){
@@ -73,11 +74,23 @@ test("FileForge : filtres accessibles et focus après fermeture d'onglet actif o
   const tab=id=>document.querySelector('[data-fileforge-tab="'+id+'"]');
   await act(async()=>add().click());await act(async()=>add().click());
   assert.equal(tab(3).getAttribute("aria-pressed"),"true");
+  const double=[...document.querySelectorAll("button")].find(b=>b.textContent.includes("Double panneau"));
+  await act(async()=>double.click());
+  const left=document.querySelector('[aria-label="Panneau gauche FileForge"]');
+  const right=document.querySelector('[aria-label="Panneau droit FileForge"]');
+  const source=left.querySelector('div:not([hidden]) > section[aria-label="FileForge navigation"] button[draggable=true]');
+  assert.ok(source);
+  await act(async()=>source.click());
+  const destination=[...right.querySelectorAll("button")].find(b=>b.textContent.includes("Marquer ce panneau comme destination"));
+  assert.ok(destination);
+  await act(async()=>destination.click());
+  assert.equal(document.activeElement.textContent,"Aller à la copie native");
   await close(2);
+  assert.doesNotMatch(document.querySelector('[aria-label="Intention de copie FileForge"]').textContent,/Intention marquée/);
   assert.equal(document.activeElement,tab(3));assert.equal(tab(3).getAttribute("aria-pressed"),"true");
   await close(3);
   assert.equal(document.activeElement,tab(1));assert.equal(tab(1).getAttribute("aria-pressed"),"true");
   assert.equal(document.querySelector('button[aria-label="Fermer l’onglet 1"]'),null);
-  assert.equal(calls.length,3);
+  assert.equal(calls.length,4);
  }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
 });
