@@ -314,6 +314,15 @@ pub fn cancel_transfer(
 }
 
 #[tauri::command]
+pub fn set_transfer_paused(
+    id: u64,
+    paused: bool,
+    state: State<'_, diskforge_native::transfer::NativeTransferState>,
+) -> Result<(), String> {
+    state.set_paused(id, paused)
+}
+
+#[tauri::command]
 pub async fn transfer_history(
     app: AppHandle,
 ) -> Result<Vec<diskforge_native::transfer::TransferRecord>, String> {

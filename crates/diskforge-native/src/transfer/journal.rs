@@ -44,6 +44,9 @@ pub struct TransferRecord {
     pub error: Option<String>,
     pub updated_at: i64,
     pub origin: TransferOrigin,
+    /// Ephemeral native worker observation; never persisted nor used as authorization.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<TransferPhase>,
 }
 
 #[cfg(any(windows, test))]
@@ -74,6 +77,7 @@ fn row_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<TransferRecord> {
         sha256: row.get(7)?,
         error: row.get(8)?,
         updated_at: row.get(9)?,
+        phase: None,
         origin: match row.get::<_, String>(10)?.as_str() {
             "unknown" => TransferOrigin::Unknown,
             "syncforge_distinct" => TransferOrigin::SyncForgeDistinct,
@@ -367,13 +371,43 @@ pub(crate) fn fail_preflight(
 #[cfg(any(windows, test))]
 pub(crate) fn execute_with_publisher(
     journal: &Journal,
-    mut record: TransferRecord,
+    record: TransferRecord,
     source: &mut File,
     destination: &Dir,
     final_name: &str,
     available: u64,
     cancel: &CancellationToken,
     progress: impl FnMut(CopyProgress),
+    publish: impl FnOnce(&mut PartialCopy, &Dir, &str) -> io::Result<()>,
+) -> Result<TransferRecord, String> {
+    execute_with_pause(
+        journal,
+        record,
+        source,
+        destination,
+        final_name,
+        available,
+        cancel,
+        None,
+        |_, _, _| Ok(()),
+        progress,
+        |_, _, _| Ok(()),
+        publish,
+    )
+}
+#[cfg(any(windows, test))]
+pub(super) fn execute_with_pause(
+    journal: &Journal,
+    mut record: TransferRecord,
+    source: &mut File,
+    destination: &Dir,
+    final_name: &str,
+    available: u64,
+    cancel: &CancellationToken,
+    pause: Option<&super::pause::PauseControl>,
+    revalidate: impl FnMut(&File, &Dir, Option<(&File, &str, u64)>) -> io::Result<()>,
+    progress: impl FnMut(CopyProgress),
+    pre_publish: impl FnOnce(&mut PartialCopy, &Dir, &str) -> io::Result<()>,
     publish: impl FnOnce(&mut PartialCopy, &Dir, &str) -> io::Result<()>,
 ) -> Result<TransferRecord, String> {
     if record.status != "planned" {
@@ -395,13 +429,15 @@ pub(crate) fn execute_with_publisher(
     record.status = "copying".into();
     record.partial_name = Some(format!(".diskforge-{:016x}.part", record.id));
     journal.save(&mut record)?;
-    let mut partial = match copy_to_partial(
+    let mut partial = match super::copy_to_partial_controlled(
         source,
         destination,
         record.id,
         record.total_bytes,
         available,
         cancel,
+        pause,
+        revalidate,
         progress,
     ) {
         Ok(p) => p,
@@ -441,8 +477,18 @@ pub(crate) fn execute_with_publisher(
     // Do not publish unless a durable verification record was written first.
     match cancelled(cancel)
         .and_then(|_| require_absent(destination, final_name))
-        .and_then(|_| publish(&mut partial, destination, final_name))
-    {
+        .and_then(|_| pre_publish(&mut partial, destination, final_name))
+        .and_then(|_| {
+            // Path/capacity/handle checks may take time. A cancellation
+            // accepted during them must never reach publication. The active
+            // pause gate serializes cancellation against the final rename.
+            if let Some(pause) = pause {
+                pause.begin_publication(cancel)?;
+            } else {
+                cancelled(cancel)?;
+            }
+            publish(&mut partial, destination, final_name)
+        }) {
         Ok(()) => {
             record.status = "published".into();
             record.partial_name = None;
