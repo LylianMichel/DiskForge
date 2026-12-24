@@ -197,3 +197,53 @@ pub(crate) fn verify(
         .map_err(|_| BackupError::Integrity)?;
     parse(&archive)
 }
+
+/// Write only verified archive to a newly supplied empty private root.
+/// On any interruption, no metadata/service is returned; retain uncertain
+/// outputs without deleting them, and refuse retry into the same nonempty root.
+pub(crate) fn restore(
+    source: &BlobStore,
+    dest: &BlobStore,
+    receipt: &BackupReceipt,
+    accounts: &crate::accounts::AccountStore,
+    confirmed: bool,
+) -> Result<MetadataStore, BackupError> {
+    if !confirmed
+        || source.same_root(dest)
+        || !dest.empty_root().map_err(|_| BackupError::Refused)?
+    {
+        return Err(BackupError::Refused);
+    }
+    let verified = verify(source, receipt, true)?;
+    if verified
+        .metadata
+        .backup_accounts()
+        .map_err(|_| BackupError::Integrity)?
+        != accounts.account_ids()
+    {
+        return Err(BackupError::Refused);
+    }
+    for (record, bytes) in &verified.blobs {
+        let mut stage = dest
+            .stage(record.id.clone(), record.size)
+            .map_err(|_| BackupError::Unavailable)?;
+        dest.append_stream(&mut stage, &mut &bytes[..])
+            .map_err(|_| BackupError::Unavailable)?;
+        dest.verify_publish(stage, &record.hash)
+            .map_err(|_| BackupError::Integrity)?;
+        if dest
+            .read_verified(&record.id, record.size, &record.hash)
+            .map_err(|_| BackupError::Integrity)?
+            != *bytes
+        {
+            return Err(BackupError::Integrity);
+        }
+    }
+    if !dest
+        .matches_inventory(verified.blobs.iter().map(|(r, _)| r.id.clone()))
+        .map_err(|_| BackupError::Refused)?
+    {
+        return Err(BackupError::Refused);
+    }
+    Ok(verified.metadata)
+}
