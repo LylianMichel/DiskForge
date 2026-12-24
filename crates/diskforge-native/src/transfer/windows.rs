@@ -202,6 +202,15 @@ pub(super) fn revalidate_partial(dir: &Dir, partial: &PartialCopy) -> io::Result
 /// refuses this primitive, the verified part is retained; no unsafe fallback.
 pub(super) fn publish(partial: &mut PartialCopy, dir: &Dir, name: &str) -> io::Result<()> {
     journal::require_absent(dir, name)?;
+    rename_handle_no_replace(&partial.file, name)
+}
+
+/// Shared same-parent NTFS rename of an exact locked handle, with no overwrite.
+/// Caller must have checked the selected root, handle identity and confirmation.
+pub(crate) fn rename_handle_no_replace(file: &File, name: &str) -> io::Result<()> {
+    if !journal::safe_name(name) {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
     let units: Vec<u16> = name.encode_utf16().collect();
     #[repr(C)]
     struct RenameBuffer {
@@ -242,7 +251,7 @@ pub(super) fn publish(partial: &mut PartialCopy, dir: &Dir, name: &str) -> io::R
     // ReplaceIfExists=false. No source handle or ambient path is used.
     let mut status = unsafe {
         NtSetInformationFile(
-            partial.file.as_raw_handle(),
+            file.as_raw_handle(),
             &mut *iosb,
             (&*buffer as *const RenameBuffer).cast(),
             size_of::<RenameBuffer>() as u32,
@@ -252,7 +261,7 @@ pub(super) fn publish(partial: &mut PartialCopy, dir: &Dir, name: &str) -> io::R
     if status == STATUS_PENDING {
         // Defensive handling if a driver returns pending despite synchronous
         // open. Never release the buffers while the operation may use them.
-        if unsafe { WaitForSingleObject(partial.file.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
+        if unsafe { WaitForSingleObject(file.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
             std::mem::forget(iosb);
             std::mem::forget(buffer);
             return Err(io::Error::other(
