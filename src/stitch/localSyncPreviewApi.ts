@@ -1,0 +1,67 @@
+import {invoke,isTauri} from "@tauri-apps/api/core";
+import type {NativeApi} from "./nativeApi";
+
+const kinds=["source_only","destination_only","content_different","type_conflict","case_conflict"] as const;
+export type DifferenceKind=typeof kinds[number];
+export interface Difference {kind:DifferenceKind;source:string|null;destination:string|null}
+export interface LocalSyncPreview {
+  source_entries:number;destination_entries:number;source_bytes:number;destination_bytes:number;
+  equal:number;source_only:number;destination_only:number;different:number;conflicts:number;
+  preview:Difference[];preview_truncated:boolean;
+}
+export interface LocalSyncPreviewApi {
+  chooseLocalSyncPreview():Promise<LocalSyncPreview|null>;
+  cancelLocalSyncPreview():Promise<void>;
+}
+function integer(v:unknown,max:number):v is number {
+  return typeof v==="number"&&Number.isSafeInteger(v)&&v>=0&&v<=max;
+}
+function relative(v:unknown):v is string {
+  return typeof v==="string"&&v.length>0&&v.length<=4096&&v.split("/").every(p=>
+    p.length>0&&p.length<=255&&p!=="."&&p!==".."&&!p.startsWith(" ")&&!/[ .]$/.test(p)&&
+    /^[\x20-\x7e]+$/.test(p)&&!/[<>:"\\|?*~]/.test(p)&&
+    !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(p.split(".")[0].trimEnd()));
+}
+export function checkedLocalSyncPreview(value:unknown):LocalSyncPreview|null {
+  if(value===null)return null;
+  const fail=()=>{throw new Error("Aperçu natif invalide ; aucun résultat confirmé.");};
+  if(!value||typeof value!=="object")return fail();
+  const r=value as Record<string,unknown>;
+  const fields=["source_entries","destination_entries","equal","source_only","destination_only","different","conflicts"] as const;
+  if(!fields.every(key=>integer(r[key],100000))||!integer(r.source_bytes,256*1024**3)||!integer(r.destination_bytes,256*1024**3))return fail();
+  const counts=Object.fromEntries(fields.map(key=>[key,r[key]])) as Record<typeof fields[number],number>;
+  if(counts.source_entries!==counts.equal+counts.source_only+counts.different+counts.conflicts||
+     counts.destination_entries!==counts.equal+counts.destination_only+counts.different+counts.conflicts)return fail();
+  const total=counts.source_only+counts.destination_only+counts.different+counts.conflicts;
+  if(!Array.isArray(r.preview)||r.preview.length!==Math.min(total,100)||r.preview_truncated!==(total>100))return fail();
+  const seen=new Set<string>(), tally={source_only:0,destination_only:0,content_different:0,type_conflict:0,case_conflict:0};
+  const preview:Difference[]=[];
+  for(const item of r.preview){
+    if(!item||typeof item!=="object"||!kinds.includes(item.kind))return fail();
+    const d=item as Difference;
+    if(d.kind==="source_only"){
+      if(!relative(d.source)||d.destination!==null)return fail();
+    }else if(d.kind==="destination_only"){
+      if(d.source!==null||!relative(d.destination))return fail();
+    }else{
+      if(!relative(d.source)||!relative(d.destination)||d.source.toLowerCase()!==d.destination.toLowerCase())return fail();
+      if((d.kind==="case_conflict")!==(d.source!==d.destination))return fail();
+    }
+    const key=(d.source??d.destination)!.toLowerCase();
+    if(seen.has(key))return fail();
+    seen.add(key);tally[d.kind]++;preview.push({kind:d.kind,source:d.source,destination:d.destination});
+  }
+  if(tally.source_only>counts.source_only||tally.destination_only>counts.destination_only||
+     tally.content_different>counts.different||tally.type_conflict+tally.case_conflict>counts.conflicts)return fail();
+  return {...counts,source_bytes:r.source_bytes,destination_bytes:r.destination_bytes,preview,preview_truncated:total>100};
+}
+const native:LocalSyncPreviewApi={
+  chooseLocalSyncPreview:()=>invoke("choose_and_preview_local_sync"),
+  // Existing shared read-only comparison permit; no arbitrary job IDs.
+  cancelLocalSyncPreview:()=>invoke("cancel_directory_comparison"),
+};
+export function localSyncPreviewApiFor(adapter:NativeApi|null):LocalSyncPreviewApi|null {
+  if(!adapter)return null;
+  const injected=adapter as NativeApi&Partial<LocalSyncPreviewApi>;
+  return typeof injected.chooseLocalSyncPreview==="function"&&typeof injected.cancelLocalSyncPreview==="function"?injected as LocalSyncPreviewApi:isTauri()?native:null;
+}
