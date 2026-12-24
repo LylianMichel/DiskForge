@@ -1,0 +1,32 @@
+{
+  "status": "draft-not-publishable",
+  "basisCommit": "5dd922892360d66cbf673e3ac6f73b128aed1eeb",
+  "currentTechnicalVersion": "0.1.0",
+  "proposedCandidateVersion": "1.0.0-rc.1",
+  "approvedVersion": null,
+  "candidateCommit": null,
+  "candidateCiRun": null,
+  "releaseChannel": null,
+  "tag": null,
+  "licenseApproval": null,
+  "signatureVerified": false,
+  "targetArchitectures": [
+    "x64",
+    "arm64"
+  ],
+  "validatedInstallArchitectures": [],
+  "artifacts": [],
+  "baselineEvidence": {
+    "mainV04MergeCommit": "57d74451956d5aa176ef2cc7685ddf7b95cd157f",
+    "ciMainRun": "51457654280",
+    "ciDevRun": "51457759604",
+    "ciTransferPrRun": "51442933804",
+    "transferValidationIssue": 29,
+    "linuxTestsPassed": true,
+    "windowsArm64BuildAndTestsPassed": true,
+    "windowsArm64SyntheticTransferVerified": true,
+    "finalInstallerValidated": false
+  },
+  "releaseDecision": null,
+  "notes": "Branche temporaire test/sprints-5-7-cloud pour validation anticipée, dev/main préservés. Finaliser #34–44 selon preuves réelles, synchroniser manifests/verrouillages selon décision #44, revalider artefacts exacts, licences et signature. Aucun tag ni publication."
+}

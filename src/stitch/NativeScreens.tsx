@@ -1,5 +1,6 @@
 import { NativeGames } from "./NativeGames";
 import { NativeTransfer, NativeTransferHistory } from "./NativeTransfer";
+import { NativeReports } from "./NativeReports";
 import { useEffect, useState } from "react";
 import { AlertOctagon, Database, Clock, Save, Trash2, FolderOpen, HardDrive, RefreshCw, ScanLine, Sun } from "lucide-react";
 import { bytes, type NativeVolume } from "./nativeApi";
@@ -13,7 +14,7 @@ const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 const mono="font-mono text-mono-sm tabular-nums";
 const button="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-lg disabled:opacity-40";
 const secondary="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-label-lg disabled:opacity-40";
-const labels: Record<Page,string>={dashboard:"Tableau de bord",disques:"Disques & Volumes SMART",treemap:"Cartographie Treemap",explorateur:"Explorateur de fichiers","fichiers-volumineux":"Fichiers volumineux (> 1 Go)",doublons:"Doublons (SHA-256)",transfert:"Assistant de transfert sécurisé",historique:"Historique des opérations",jeux:"Bibliothèques de jeux"};
+const labels: Record<Page,string>={dashboard:"Tableau de bord",disques:"Disques & Volumes SMART",treemap:"Cartographie Treemap",explorateur:"Explorateur de fichiers","fichiers-volumineux":"Fichiers volumineux (> 1 Go)",doublons:"Doublons (SHA-256)",transfert:"Assistant de transfert sécurisé",historique:"Historique des opérations",jeux:"Bibliothèques de jeux",rapports:"Rapports et restauration"};
 const states={running:"Analyse en cours",completed:"Analyse terminée",cancelled:"Analyse annulée",failed:"Analyse échouée"};
 function StatusError({message}:{message:string}) {
   return <div role="alert" className="flex items-start gap-gutter-md rounded-md bg-light-error-container dark:bg-dark-error-container border border-light-error dark:border-dark-error p-gutter-lg text-light-on-error-container dark:text-dark-on-error-container"><AlertOctagon className="w-5 h-5 shrink-0" aria-hidden="true"/><div><h2 className="font-title text-title-md">Erreur native</h2><p className="text-body-sm break-all">{message}</p></div></div>;
@@ -141,7 +142,7 @@ function CachePanel({state}:{state:NativeState}) {
 }
 export function NativeScreen({page,theme,toggleTheme,state}:{page:Page;theme:Theme;toggleTheme:()=>void;state:NativeState}) {
   const scanSupported=page==="dashboard"||page==="disques"||page==="explorateur"||page==="treemap"||page==="fichiers-volumineux"||page==="doublons";
-  const supported=scanSupported||page==="transfert"||page==="historique"||page==="jeux";
+  const supported=scanSupported||page==="transfert"||page==="historique"||page==="jeux"||page==="rapports";
   return <div className="flex-1 flex flex-col min-w-0">
     <header className="h-14 px-gutter-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-gutter-md">
       <div className="flex items-center gap-gutter-md min-w-0"><h1 className="font-headline text-headline-md">{labels[page]}</h1><span className={"inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-label-sm "+muted}>{supported?"Données natives":"Indisponible"}</span></div>
@@ -165,6 +166,7 @@ export function NativeScreen({page,theme,toggleTheme,state}:{page:Page;theme:The
       {page==="transfert"&&<NativeTransfer api={state.transferApi}/>}
       {page==="historique"&&<NativeTransferHistory api={state.transferApi}/>}
       {page==="jeux"&&<NativeGames api={state.transferApi}/>}
+      {page==="rapports"&&<NativeReports api={state.reportsApi}/>}
       {!supported&&<section className={surface+" p-gutter-xl flex flex-col gap-gutter-md items-center text-center"}><HardDrive className="w-10 h-10 text-accent" aria-hidden="true"/><h2 className="font-headline text-headline-md">Fonctionnalité native non disponible</h2><p className={"text-body-md "+muted}>Ce module est une maquette dans la version web. Aucun résultat fictif n’est affiché dans l’application native.</p><a className={button} href="#/explorateur">Revenir à l’explorateur</a></section>}
     </main>
   </div>;

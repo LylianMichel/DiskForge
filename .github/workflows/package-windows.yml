@@ -1,0 +1,228 @@
+name: Installateurs Windows DiskForge (candidats)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - '.github/workflows/package-windows.yml'
+      - 'src-tauri/tauri-installer.conf.json'
+      - 'src-tauri/tauri.conf.json'
+  push:
+    branches: ['ci/package-*']
+    paths:
+      - '.github/workflows/package-windows.yml'
+      - 'src-tauri/tauri-installer.conf.json'
+      - 'src-tauri/tauri.conf.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diskforge-package-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: NSIS Windows ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025-vs2026
+            target: x86_64-pc-windows-msvc
+            pe: '0x8664'
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            pe: '0xAA64'
+    env:
+      DISKFORGE_TARGET: ${{ matrix.target }}
+      DISKFORGE_PE: ${{ matrix.pe }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          architecture: ${{ matrix.arch }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Installer Rust natif
+        shell: pwsh
+        run: |
+          rustup toolchain install "stable-$env:DISKFORGE_TARGET" --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Installation Rust échouée' }
+          rustup default "stable-$env:DISKFORGE_TARGET"
+          if ($LASTEXITCODE -ne 0) { throw 'Sélection Rust échouée' }
+          rustc -Vv
+          cargo --version
+      - name: Installer les dépendances verrouillées
+        run: npm ci
+      - name: Tests natifs
+        shell: pwsh
+        run: |
+          cargo test --locked --manifest-path crates/diskforge-scanner/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Tests scanner échoués' }
+          cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Tests natifs échoués' }
+      - name: QA S5–S7 — parcours et garde-fous sur fixtures
+        if: github.event_name == 'pull_request' && github.head_ref == 'test/sprints-5-7-cloud' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository
+        shell: pwsh
+        run: |
+          # Les suites 'Tests natifs' exécutent déjà platform_qa et P07-040/P07-041.
+          # Les traces --nocapture distinguent refus observés et tests non reproductibles.
+          cargo test --locked --manifest-path crates/diskforge-scanner/Cargo.toml --test platform_qa -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'P07-035 échoué' }
+          cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --test p07_040_journey -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'P07-040 Rust échoué' }
+          cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --test p07_041_boundaries -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'P07-041 Rust échoué' }
+          cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml transfer::reports -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "P07-037 rapports échoué" }
+          node --test tests/frontend/p07_040_journey.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'P07-040 renderer injecté échoué' }
+          python tests/e2e/p07_041_static_checks.py
+          if ($LASTEXITCODE -ne 0) { throw 'P07-041 garde statique échouée' }
+          $qa = ./tests/integration/s6-media-fixture.ps1 -Parent $env:RUNNER_TEMP
+          if ($qa.ExpectedFiles -ne 3 -or $qa.ExpectedLogicalBytes -ne 17 -or $qa.LongPathLength -le 260) {
+            throw 'Fixture P07-035 non conforme'
+          }
+          $verified = ./tests/integration/s6-media-fixture.ps1 -Fixture $qa.Fixture
+          if ($verified.Sources -ne '3 empreintes conformes' -or $verified.CopieAbin -ne 'absent') {
+            throw 'Fixture P07-035 altérée ou copie inattendue'
+          }
+          Write-Host 'Fixture P07-035 (17 octets, 3 empreintes sources, chemin long) conforme, aucune copie effectuée.'
+          Write-Warning 'Pas de preuve USB/HDD/SSD physique ni ACL interactive ; données fictives uniquement.'
+      - name: Construire le candidat NSIS
+        shell: pwsh
+        run: |
+          cargo check --locked --manifest-path src-tauri/Cargo.toml --target $env:DISKFORGE_TARGET
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo check échoué' }
+          npm run tauri build -- --config src-tauri/tauri-installer.conf.json --bundles nsis --target $env:DISKFORGE_TARGET
+          if ($LASTEXITCODE -ne 0) { throw 'Bundling NSIS échoué' }
+          git diff --exit-code -- package-lock.json src-tauri/Cargo.lock crates/diskforge-scanner/Cargo.lock crates/diskforge-native/Cargo.lock
+          if ($LASTEXITCODE -ne 0) { throw 'Lockfiles modifiés' }
+      - name: Vérifier la cible et préparer les preuves
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = Join-Path "src-tauri/target/$env:DISKFORGE_TARGET" 'release'
+          $app = (Resolve-Path -LiteralPath (Join-Path $release 'diskforge.exe')).Path
+          $expected = [Convert]::ToUInt16($env:DISKFORGE_PE.Substring(2), 16)
+          $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($app))
+          try {
+            if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'En-tête MZ absent' }
+            $reader.BaseStream.Position = 0x3c
+            $offset = $reader.ReadInt32()
+            if ($offset -lt 0 -or $offset -gt ($reader.BaseStream.Length - 6)) { throw 'En-tête PE invalide' }
+            $reader.BaseStream.Position = $offset
+            if ($reader.ReadUInt32() -ne 0x00004550) { throw 'Signature PE absente' }
+            if ($reader.ReadUInt16() -ne $expected) { throw 'Architecture du binaire applicatif incorrecte' }
+          } finally {
+            $reader.Dispose()
+          }
+          $setups = @(Get-ChildItem -LiteralPath (Join-Path $release 'bundle/nsis') -File -Filter '*-setup.exe')
+          if ($setups.Count -ne 1 -or $setups[0].Length -le 0) { throw 'Installateur NSIS absent ou ambigu' }
+          $out = New-Item -ItemType Directory -Path 'package-candidate' -ErrorAction Stop
+          Copy-Item -LiteralPath $setups[0].FullName -Destination $out.FullName
+          $setupHash = (Get-FileHash -LiteralPath $setups[0].FullName -Algorithm SHA256).Hash
+          $appHash = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash
+          "$setupHash  $($setups[0].Name)" | Set-Content -LiteralPath (Join-Path $out.FullName 'SHA256SUMS.txt') -Encoding ascii
+          $commit = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Commit inconnu' }
+          [ordered]@{
+            commit = $commit
+            target = $env:DISKFORGE_TARGET
+            app_sha256 = $appHash
+            installer_sha256 = $setupHash
+            installer = $setups[0].Name
+            status = 'candidate-unsigned'
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out.FullName 'build-info.json') -Encoding utf8
+      - name: Déposer l'installateur candidat
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: diskforge-windows-${{ matrix.arch }}-installer-candidate
+          path: package-candidate/
+          if-no-files-found: error
+          retention-days: 7
+  smoke-install:
+    name: Installation NSIS Windows ${{ matrix.arch }} (runner éphémère)
+    if: github.event_name == 'pull_request' && github.head_ref == 'test/sprints-5-7-cloud' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: package
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025-vs2026
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Télécharger le candidat NSIS du même run
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: diskforge-windows-${{ matrix.arch }}-installer-candidate
+          path: ${{ runner.temp }}/diskforge-candidate
+          digest-mismatch: error
+      - name: Vérifier puis installer et désinstaller sans effacer les données
+        shell: pwsh
+        run: ./tests/e2e/p07_042_cloud_nsis_smoke.ps1 -Architecture ${{ matrix.arch }}
+      - name: Déposer les preuves (même en cas d'échec)
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: diskforge-windows-${{ matrix.arch }}-smoke-proof
+          path: ${{ runner.temp }}/diskforge-smoke-proof/
+          if-no-files-found: warn
+          retention-days: 7
+
+  benchmark-windows:
+    name: Mesures scanner Windows ${{ matrix.arch }} (fixtures)
+    if: github.event_name == 'pull_request' && github.head_ref == 'test/sprints-5-7-cloud' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025-vs2026
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+    env:
+      DISKFORGE_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Installer Rust natif (benchmark indépendant)
+        shell: pwsh
+        run: |
+          rustup toolchain install "stable-$env:DISKFORGE_TARGET" --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Installation Rust échouée' }
+          rustup default "stable-$env:DISKFORGE_TARGET"
+          if ($LASTEXITCODE -ne 0) { throw 'Sélection Rust échouée' }
+          rustc -Vv
+      - name: Mesurer deux tailles de fixtures, trois répétitions et un cas limité
+        shell: pwsh
+        run: ./tests/e2e/p07_036_cloud_benchmark.ps1 -Architecture ${{ matrix.arch }}
+      - name: Déposer les mesures observées (même partielles)
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: diskforge-windows-${{ matrix.arch }}-benchmark-proof
+          path: ${{ runner.temp }}/diskforge-benchmark-proof/
+          if-no-files-found: warn
+          retention-days: 7

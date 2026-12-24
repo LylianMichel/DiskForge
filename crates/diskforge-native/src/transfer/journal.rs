@@ -186,6 +186,24 @@ fn describe(error: &io::Error) -> String {
         .collect()
 }
 #[cfg(any(windows, test))]
+fn unsafe_display_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}' |
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// Confirmation must faithfully display the entire chosen path, including
+/// parent components. Refuse non-UTF-8 and bidi/control spoofing.
+#[cfg(any(windows, test))]
+pub(crate) fn safe_display_path(path: &Path) -> bool {
+    path.to_str()
+        .is_some_and(|value| !value.is_empty() && !value.chars().any(unsafe_display_char))
+}
+
+#[cfg(any(windows, test))]
 pub(crate) fn safe_name(name: &str) -> bool {
     if name.is_empty()
         || name.encode_utf16().count() > 255
@@ -194,7 +212,7 @@ pub(crate) fn safe_name(name: &str) -> bool {
         || name.ends_with(' ')
         || name
             .chars()
-            .any(|c| c.is_control() || "<>:\"/\\|?*~".contains(c))
+            .any(|c| unsafe_display_char(c) || "<>:\"/\\|?*~".contains(c))
     {
         return false;
     }
