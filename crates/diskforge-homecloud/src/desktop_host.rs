@@ -18,32 +18,34 @@ impl DesktopHost {
         self.state.invalidate()
     }
 
-    pub async fn list_roots(&self) -> Result<HostView, HostError> {
-        let mut lease = self.state.begin(Operation::Read)?;
+    pub async fn list_roots(&self, epoch: &str) -> Result<HostView, HostError> {
+        let mut lease = self.state.begin_observed(epoch, Operation::Read)?;
         let session = lease.session_mut()?;
         let view = session.roots().await.clone();
         let has_session = session.has_session();
-        lease.read_complete(view, has_session)?;
-        self.snapshot()
+        lease.read_complete(view, has_session)
     }
-    pub async fn open_root(&self, revision: &str, slot: u16) -> Result<HostView, HostError> {
+    pub async fn open_root(
+        &self,
+        epoch: &str,
+        revision: &str,
+        slot: u16,
+    ) -> Result<HostView, HostError> {
         // Only a current opaque 128-bit revision and bounded display slot.
         // No remote IDs, path, address or credential arguments.
         if !valid_selection(revision, slot) {
             return Err(HostError::Refused);
         }
-        let mut lease = self.state.begin(Operation::Read)?;
+        let mut lease = self.state.begin_observed(epoch, Operation::Read)?;
         let session = lease.session_mut()?;
         let view = session.open_root(revision, slot as usize).await.clone();
         let has_session = session.has_session();
-        lease.read_complete(view, has_session)?;
-        self.snapshot()
+        lease.read_complete(view, has_session)
     }
-    pub async fn disconnect(&self) -> Result<HostView, HostError> {
-        let mut lease = self.state.begin(Operation::Disconnect)?;
+    pub async fn disconnect(&self, epoch: &str) -> Result<HostView, HostError> {
+        let mut lease = self.state.begin_observed(epoch, Operation::Disconnect)?;
         let view = lease.session_mut()?.disconnect().await.clone();
-        lease.disconnected(view)?;
-        self.snapshot()
+        lease.disconnected(view)
     }
 }
 
@@ -99,33 +101,34 @@ mod native {
     impl DesktopHost {
         /// Invoked only after an explicit user action in a trusted host.
         /// Not started on startup, tab navigation, reload or by this crate.
-        pub async fn connect<D: NativeDialogs>(&self, dialogs: &D) -> Result<HostView, HostError> {
-            let lease = self.state.begin(Operation::Connect)?;
+        pub async fn connect<D: NativeDialogs>(
+            &self,
+            epoch: &str,
+            dialogs: &D,
+        ) -> Result<HostView, HostError> {
+            let lease = self.state.begin_observed(epoch, Operation::Connect)?;
             let confirmed = match dialogs.select_and_confirm(lease.fence()?).await {
                 Ok(confirmed) => confirmed,
                 Err(error) => {
-                    lease.connect_failed(failure(error))?;
-                    return self.snapshot();
+                    return lease.connect_failed(failure(error));
                 }
             };
             lease.phase(Phase::VerifyingTls)?;
             let verified = match confirmed.verify().await {
                 Ok(verified) => verified,
                 Err(error) => {
-                    lease.connect_failed(match error {
+                    return lease.connect_failed(match error {
                         ExplorerError::Trust => SessionStatus::TrustRefused,
                         ExplorerError::Offline => SessionStatus::Offline,
                         _ => SessionStatus::RequestRefused,
-                    })?;
-                    return self.snapshot();
+                    });
                 }
             };
             lease.phase(Phase::Prompting)?;
             let login = match dialogs.prompt_verified(verified, lease.fence()?).await {
                 Ok(login) => login,
                 Err(error) => {
-                    lease.connect_failed(failure(error))?;
-                    return self.snapshot();
+                    return lease.connect_failed(failure(error));
                 }
             };
             lease.phase(Phase::Authenticating)?;
@@ -134,13 +137,11 @@ mod native {
                 // A failed/lost response may have created a remote session;
                 // never claim logged out in that case.
                 Err(_) => {
-                    lease.connect_failed(SessionStatus::UnconfirmedLogout)?;
-                    return self.snapshot();
+                    return lease.connect_failed(SessionStatus::UnconfirmedLogout);
                 }
             };
             let view = session.view().clone();
-            lease.connected(session, view)?;
-            self.snapshot()
+            lease.connected(session, view)
         }
     }
 }
@@ -156,18 +157,32 @@ mod tests {
     async fn disconnected_adapter_refuses_all_requests_without_transport() {
         let host = DesktopHost::default();
         assert_eq!(host.snapshot().unwrap().status, SessionStatus::Disconnected);
-        assert!(matches!(host.list_roots().await, Err(HostError::Refused)));
+        let epoch = host.snapshot().unwrap().epoch;
         assert!(matches!(
-            host.open_root(&"0".repeat(32), 0).await,
+            host.list_roots(&epoch).await,
             Err(HostError::Refused)
         ));
-        assert!(matches!(host.disconnect().await, Err(HostError::Refused)));
+        assert!(matches!(
+            host.open_root(&epoch, &"0".repeat(32), 0).await,
+            Err(HostError::Refused)
+        ));
+        assert!(matches!(
+            host.disconnect(&epoch).await,
+            Err(HostError::Refused)
+        ));
         host.invalidate_native_owner().unwrap();
         assert!(host.snapshot().unwrap().page.is_none());
+        assert_eq!(host.list_roots(&epoch).await, Err(HostError::Invalidated));
+        assert_eq!(host.disconnect(&epoch).await, Err(HostError::Invalidated));
+        assert_eq!(
+            host.open_root(&epoch, &"0".repeat(32), 0).await,
+            Err(HostError::Invalidated)
+        );
         let serialized = serde_json::to_value(host.snapshot().unwrap()).unwrap();
         let fields = serialized.as_object().unwrap();
-        assert_eq!(fields.len(), 5);
+        assert_eq!(fields.len(), 6);
         for key in [
+            "epoch",
             "phase",
             "busy",
             "status",

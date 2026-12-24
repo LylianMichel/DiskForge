@@ -20,6 +20,9 @@ pub enum Phase {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostView {
+    /// Opaque local observation fence, not an authentication grant.
+    /// Changes before every operation and on native owner invalidation.
+    pub epoch: String,
     pub phase: Phase,
     pub busy: bool,
     pub status: SessionStatus,
@@ -74,6 +77,17 @@ impl<S> Inner<S> {
         Ok(next)
     }
 
+    fn projection(&self) -> HostView {
+        HostView {
+            epoch: format!("{:016x}", self.generation),
+            phase: self.phase,
+            busy: self.busy.is_some(),
+            status: self.view.status,
+            prior_revocation_unconfirmed: self.prior_revocation_unconfirmed,
+            page: self.view.page.clone(),
+        }
+    }
+
     fn may_have_remote_session(&self) -> bool {
         self.session.is_some()
             || matches!(
@@ -125,13 +139,7 @@ impl<S> Default for HostSession<S> {
 impl<S> HostSession<S> {
     pub fn snapshot(&self) -> Result<HostView, HostError> {
         let inner = Inner::lock(&self.inner)?;
-        Ok(HostView {
-            phase: inner.phase,
-            busy: inner.busy.is_some(),
-            status: inner.view.status,
-            prior_revocation_unconfirmed: inner.prior_revocation_unconfirmed,
-            page: inner.view.page.clone(),
-        })
+        Ok(inner.projection())
     }
 
     /// Called only by the native owner lifecycle. Never accepts a
@@ -148,10 +156,30 @@ impl<S> HostSession<S> {
         Ok(())
     }
 
-    pub fn begin(&self, operation: Operation) -> Result<Lease<S>, HostError> {
+    #[cfg(test)]
+    fn begin(&self, operation: Operation) -> Result<Lease<S>, HostError> {
+        let epoch = self.snapshot()?.epoch;
+        self.begin_observed(&epoch, operation)
+    }
+
+    /// The caller can only echo a current projection epoch. Validate it
+    /// atomically with reservation; a queued request from a previous
+    /// document/operation cannot touch a new authenticated session.
+    pub fn begin_observed(&self, epoch: &str, operation: Operation) -> Result<Lease<S>, HostError> {
+        if epoch.len() != 16
+            || !epoch
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(HostError::Refused);
+        }
+        let expected = u64::from_str_radix(epoch, 16).map_err(|_| HostError::Refused)?;
         let mut inner = Inner::lock(&self.inner)?;
         if inner.exhausted {
             return Err(HostError::Unavailable);
+        }
+        if expected != inner.generation {
+            return Err(HostError::Invalidated);
         }
         if inner.busy.is_some() {
             return Err(HostError::Busy);
@@ -298,7 +326,7 @@ impl<S> Lease<S> {
 
     /// Connect must pass all phases and publish only a genuinely
     /// authenticated native session; completion before auth is refused.
-    pub fn connected(mut self, session: S, view: SessionView) -> Result<(), HostError> {
+    pub fn connected(mut self, session: S, view: SessionView) -> Result<HostView, HostError> {
         if self.operation != Operation::Connect
             || view.status != SessionStatus::Authenticated
             || view.page.is_some()
@@ -320,7 +348,11 @@ impl<S> Lease<S> {
 
     /// Only read-only page snapshots, or a known failure. Caller must
     /// pass retain_session=false when the transport has dropped its token.
-    pub fn read_complete(self, view: SessionView, retain_session: bool) -> Result<(), HostError> {
+    pub fn read_complete(
+        self,
+        view: SessionView,
+        retain_session: bool,
+    ) -> Result<HostView, HostError> {
         if self.operation != Operation::Read
             || view.page.is_some() != (view.status == SessionStatus::ReadOnly)
             || (retain_session
@@ -337,7 +369,7 @@ impl<S> Lease<S> {
         self.complete(view, retain_session)
     }
 
-    pub fn disconnected(self, view: SessionView) -> Result<(), HostError> {
+    pub fn disconnected(self, view: SessionView) -> Result<HostView, HostError> {
         if self.operation != Operation::Disconnect
             || !matches!(
                 view.status,
@@ -350,7 +382,7 @@ impl<S> Lease<S> {
         self.complete(view, false)
     }
 
-    pub fn connect_failed(self, status: SessionStatus) -> Result<(), HostError> {
+    pub fn connect_failed(self, status: SessionStatus) -> Result<HostView, HostError> {
         if self.operation != Operation::Connect
             || !matches!(
                 status,
@@ -378,7 +410,7 @@ impl<S> Lease<S> {
         self.complete(SessionView { status, page: None }, false)
     }
 
-    fn complete(mut self, view: SessionView, retain_session: bool) -> Result<(), HostError> {
+    fn complete(mut self, view: SessionView, retain_session: bool) -> Result<HostView, HostError> {
         let mut inner = Inner::lock(&self.inner)?;
         if !self.is_current(&inner) {
             return Err(HostError::Invalidated);
@@ -399,7 +431,7 @@ impl<S> Lease<S> {
         inner.phase = Phase::Idle;
         inner.busy = None;
         self.finished = true;
-        Ok(())
+        Ok(inner.projection())
     }
 }
 impl<S> Drop for Lease<S> {
@@ -448,6 +480,39 @@ mod tests {
             .connected(Fake(Arc::clone(drops)), view(SessionStatus::Authenticated))
             .unwrap();
     }
+    #[test]
+    fn old_document_or_operation_epoch_cannot_access_new_session() {
+        let host = HostSession::<Fake>::default();
+        let drops = Arc::new(AtomicUsize::new(0));
+        let first = host.snapshot().unwrap().epoch;
+        connect(&host, &drops);
+        let connected = host.snapshot().unwrap().epoch;
+        assert_ne!(first, connected);
+        assert!(matches!(
+            host.begin_observed(&first, Operation::Read),
+            Err(HostError::Invalidated)
+        ));
+        host.invalidate().unwrap();
+        connect(&host, &drops);
+        assert!(matches!(
+            host.begin_observed(&connected, Operation::Read),
+            Err(HostError::Invalidated)
+        ));
+        assert!(matches!(
+            host.begin_observed(&connected, Operation::Disconnect),
+            Err(HostError::Invalidated)
+        ));
+        assert!(matches!(
+            host.begin_observed("bad", Operation::Read),
+            Err(HostError::Refused)
+        ));
+        let current = host.snapshot().unwrap().epoch;
+        let lease = host.begin_observed(&current, Operation::Read).unwrap();
+        assert_ne!(host.snapshot().unwrap().epoch, current);
+        drop(lease);
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+    }
+
     #[test]
     fn one_operation_busy_and_stale_modal_does_not_resurrect() {
         let host = HostSession::<Fake>::default();
