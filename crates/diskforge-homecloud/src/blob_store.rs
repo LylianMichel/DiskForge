@@ -1,6 +1,6 @@
 //! Linux-only direct local stage, no ambient path, no transport, no publication.
 //! Requires a dedicated service-owned, non-shared 0700 directory capability.
-use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
 use cap_std::fs::{Dir, File, Metadata, MetadataExt, OpenOptions, OpenOptionsExt};
 use diskforge_domain::homecloud::contract::BlobId;
 use diskforge_domain::syncforge::sync_contract::Digest;
@@ -219,6 +219,81 @@ impl BlobStore {
         }
         result
     }
+    /// Reopen only an internal committed name from trusted database metadata.
+    /// Buffer is bounded by MAX_BLOB_BYTES to verify before producing any bytes.
+    pub(crate) fn read_verified(
+        &self,
+        id: &BlobId,
+        bytes: u64,
+        expected: &Digest,
+    ) -> Result<Vec<u8>, BlobError> {
+        self.check_root()?;
+        if bytes > MAX_BLOB_BYTES {
+            return Err(BlobError::Limit);
+        }
+        let name = Self::internal_name(id, "blob")?;
+        let before = self
+            .root
+            .symlink_metadata(&name)
+            .map_err(|_| BlobError::Refused)?;
+        if !before.is_file()
+            || before.nlink() != 1
+            || before.len() != bytes
+            || before.dev() != self.root_identity.device
+            || before.mode() & 0o777 != 0o600
+            || before.uid() != rustix::process::geteuid().as_raw()
+        {
+            return Err(BlobError::Refused);
+        }
+        let mut options = OpenOptions::new();
+        options.read(true).nonblock(true).follow(FollowSymlinks::No);
+        let mut file = self
+            .root
+            .open_with(&name, &options)
+            .map_err(|_| BlobError::Refused)?;
+        let opened = file.metadata().map_err(|_| BlobError::Unavailable)?;
+        if !unchanged_regular(&before, &opened, bytes) {
+            return Err(BlobError::Integrity);
+        }
+        let mut result = Vec::with_capacity(bytes as usize);
+        let mut hash = Sha256::new();
+        let mut buffer = [0u8; BUFFER];
+        loop {
+            let remain = (bytes - result.len() as u64).min(BUFFER as u64) as usize;
+            if remain == 0 {
+                if file
+                    .read(&mut buffer[..1])
+                    .map_err(|_| BlobError::Unavailable)?
+                    != 0
+                {
+                    return Err(BlobError::Integrity);
+                }
+                break;
+            }
+            let n = file
+                .read(&mut buffer[..remain])
+                .map_err(|_| BlobError::Unavailable)?;
+            if n == 0 {
+                return Err(BlobError::Integrity);
+            }
+            hash.update(&buffer[..n]);
+            result.extend_from_slice(&buffer[..n]);
+        }
+        let after = file.metadata().map_err(|_| BlobError::Unavailable)?;
+        let named = self
+            .root
+            .symlink_metadata(&name)
+            .map_err(|_| BlobError::Refused)?;
+        self.check_root()?;
+        if !unchanged_regular(&opened, &after, bytes)
+            || !unchanged_regular(&opened, &named, bytes)
+            || hex_digest(hash) != expected.as_str()
+        {
+            return Err(BlobError::Integrity);
+        }
+        Ok(result)
+    }
+
     /// Read back the exclusive part through its own handle, compare both
     /// hashes and exact length, then rename in the same private directory
     /// with kernel NOREPLACE. No weak fallback or overwriting rename.
@@ -311,6 +386,23 @@ impl BlobStore {
             hash: expected.clone(),
         })
     }
+}
+
+fn unchanged_regular(a: &Metadata, b: &Metadata, bytes: u64) -> bool {
+    a.is_file()
+        && b.is_file()
+        && identity(a) == identity(b)
+        && a.nlink() == 1
+        && b.nlink() == 1
+        && a.len() == bytes
+        && b.len() == bytes
+        && a.mode() & 0o777 == 0o600
+        && b.mode() & 0o777 == 0o600
+        && a.uid() == b.uid()
+        && a.ctime() == b.ctime()
+        && a.ctime_nsec() == b.ctime_nsec()
+        && a.mtime() == b.mtime()
+        && a.mtime_nsec() == b.mtime_nsec()
 }
 
 pub(crate) struct VerifiedBlob {

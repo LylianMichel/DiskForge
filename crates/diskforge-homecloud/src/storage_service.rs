@@ -12,7 +12,7 @@ use diskforge_domain::{
     homecloud::contract::{AccountId, DisplayName, FileId, FolderId, VersionId},
     syncforge::sync_contract::Digest,
 };
-use std::io::Read;
+use std::io::{Read, Write};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StorageError {
@@ -57,6 +57,12 @@ pub struct UploadResult {
     pub size_bytes: u64,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DownloadResult {
+    pub label: DisplayName,
+    pub size_bytes: u64,
+}
+
 pub struct StorageService {
     local: LocalService,
     blobs: BlobStore,
@@ -84,6 +90,46 @@ impl StorageService {
     }
     pub fn logout(&mut self, bearer: &[u8]) -> Result<(), StorageError> {
         Ok(self.local.logout(bearer)?)
+    }
+
+    /// Local download to an explicitly supplied writer (not a path). A bounded
+    /// verified buffer is delivered only after all checks; no streaming of
+    /// unauthenticated or corrupt blob data and no output on refusal.
+    pub fn download(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+        output: &mut impl Write,
+    ) -> Result<DownloadResult, StorageError> {
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(LocalError::from)?;
+        let (label, id, bytes, hash) = self.local.metadata.download_info(&owner, file)?;
+        let data = self.blobs.read_verified(&id, bytes, &hash)?;
+        if self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(LocalError::from)?
+            != owner
+        {
+            return Err(StorageError::Refused);
+        }
+        // Reconfirm the exact committed metadata before releasing any bytes.
+        if self.local.metadata.download_info(&owner, file)? != (label.clone(), id, bytes, hash) {
+            return Err(StorageError::Refused);
+        }
+        for chunk in data.chunks(64 * 1024) {
+            output
+                .write_all(chunk)
+                .map_err(|_| StorageError::Interrupted)?;
+        }
+        Ok(DownloadResult {
+            label,
+            size_bytes: bytes,
+        })
     }
 
     /// Verified single upload. Quota reservation is transactional within the isolated
@@ -250,5 +296,80 @@ pub(crate) mod tests {
         assert!(
             matches!(service.files(ta.bearer(),&fa),Ok(FolderView::Ready(rows)) if rows.len()==1 && rows[0].id==result.file)
         );
+    }
+    #[test]
+    fn download_owner_safe_label_and_foreign_or_revoked_tokens_never_write() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let data = b"fixture-download";
+        let result = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "safe.txt",
+                data.len() as u64,
+                proof(data).as_str(),
+                &mut &data[..],
+            )
+            .unwrap();
+        let mut out = Vec::new();
+        let downloaded = service
+            .download(ta.bearer(), &result.file, &mut out)
+            .unwrap();
+        assert_eq!(downloaded.label.as_str(), "safe.txt");
+        assert_eq!(downloaded.size_bytes, data.len() as u64);
+        assert_eq!(out, data);
+        let mut rejected = Vec::new();
+        assert_eq!(
+            service.download(tb.bearer(), &result.file, &mut rejected),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            service.download(ta.bearer(), &FileId::new("absent").unwrap(), &mut rejected),
+            Err(StorageError::Refused)
+        );
+        service.logout(ta.bearer()).unwrap();
+        assert_eq!(
+            service.download(ta.bearer(), &result.file, &mut rejected),
+            Err(StorageError::Refused)
+        );
+        assert!(rejected.is_empty());
+    }
+    #[test]
+    fn tampered_blob_or_hardlink_refused_before_any_output() {
+        let root = RootFixture::new();
+        let (mut service, a, _, fa, _) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let result = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "safe.txt",
+                3,
+                proof(b"abc").as_str(),
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        let path = std::fs::read_dir(&root.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|e| e.path().extension().is_some_and(|x| x == "blob"))
+            .unwrap()
+            .path();
+        std::fs::hard_link(&path, root.0.join("alias")).unwrap();
+        let mut out = Vec::new();
+        assert_eq!(
+            service.download(ta.bearer(), &result.file, &mut out),
+            Err(StorageError::Refused)
+        );
+        std::fs::remove_file(root.0.join("alias")).unwrap();
+        std::fs::write(&path, b"abd").unwrap();
+        assert_eq!(
+            service.download(ta.bearer(), &result.file, &mut out),
+            Err(StorageError::Integrity)
+        );
+        assert!(out.is_empty());
     }
 }
