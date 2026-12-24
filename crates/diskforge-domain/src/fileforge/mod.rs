@@ -11,8 +11,10 @@ pub fn module_banner() -> String {
 mod fixture;
 mod models;
 mod navigation;
+mod panes;
 pub use fixture::FixtureCatalog;
 pub use models::*;
 pub use navigation::*;
+pub use panes::*;
 
 pub mod open_policy;
