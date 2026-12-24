@@ -90,3 +90,34 @@ L'intégration de cette DA est purement frontend. Conserver intégralement les
 raccordements natifs des branches #364, #367, #368 et suivantes lors de
 l'intégration ; les tests de sécurité/fonctionnels de ces branches restent
 applicables.
+
+## Second export : six écrans SyncForge / HomeCloud
+
+Source complémentaire exacte : `stitch_diskforge_ultimate_storage_suite (2).zip`
+(735 699 octets, SHA-256
+`17606f607b056d6ded71a5199dd98c55bca50063abb56638a0a870d06e1d9461`).
+19 entrées contrôlées ; lecture statique des six fichiers HTML et inspection
+des six captures PNG. Aucun script tiers exécuté ; aucun serveur, jeton,
+rôle, dialogue simulé, fichier ou télémétrie de la maquette réutilisé.
+
+Les vues ajoutées sont adaptées aux capacités existantes : table dense,
+inspecteur latéral, bandeau d'état explicite, cartes de contexte et
+préférences globales. La navigation donne accès à des *pages informatives*
+de disponibilité, distinctes des routes opérationnelles. Les boutons
+d'actions incomplètes sont désactivés et sans gestionnaire. Aucun appel natif,
+appairage, sélection ou lecture ne démarre sur ces URL, ni à froid ni après
+changement d'accent.
+
+| Export Stitch (2) | Écran résultant |
+|---|---|
+| v2_syncforge_synchronisation | Synchronisation C:/D: & appareils, aperçu manuel de deux dossiers une fois le worker #368 intégré ; aucune paire persistée, aucun appareil supposé connecté, aucun scheduler ni bouton d'application. |
+| v2_syncforge_diff_rences_conflits | Différences & conflits, table et inspecteur ; aperçu réel commun après raccordement #368, sans résolution et sans diff de contenu textuel inventés. |
+| v2_syncforge_sauvegardes_versions | Sauvegardes & historique des versions : structure d'écran, instantanés et versions indisponibles, pas de fausse archive/restauration. |
+| v2_homecloud_explorateur_cloud_nas | Explorateur Cloud/NAS : tableau de ressources non disponibles, inspecteur de serveur sans quota, latence, chiffrement ou fichiers inventés. |
+| v2_homecloud_partages_permissions | Ressources/accès/rôles/expiration : aucun partage accessible ni droit simulé. |
+| v2_homecloud_restauration | Source, destination, détails et simulation de restauration explicitement indisponibles ; le parcours de restauration des rapports DiskForge reste séparé. |
+
+Tests des six routes, états et actions désactivés : aucun IPC supplémentaire.
+L'aperçu natif SyncForge doit ensuite être raccordé au worker #368 sans
+dédoubler son état ou réservation. Le transport et les quatre vues non
+implémentées restent désactivés. Le thème/accent ne donne aucun droit.

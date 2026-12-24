@@ -6,7 +6,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 
 const paths=["dashboard","disques","treemap","explorateur","fichiers-volumineux","doublons","transfert","historique","jeux","rapports"];
-const reserved=["fileforge","recherche","syncforge","synchronisation","sauvegardes","homecloud","homecloud/pairing","parametres","syncforge/appareils","recherche?mot=foo"];
+const reserved=["fileforge","recherche","syncforge","synchronisation","sauvegardes","conflits","homecloud","homecloud/pairing","partages-cloud","restauration-cloud","parametres","syncforge/appareils","recherche?mot=foo"];
 test("coque modulaire : seules les routes historiques sont actives",async()=>{
   const dom=new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>",{url:"http://localhost/#/syncforge"});
   for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"]) {
@@ -18,7 +18,7 @@ test("coque modulaire : seules les routes historiques sont actives",async()=>{
   const calls=[];
   const api=new Proxy({listVolumes:async()=>{calls.push("listVolumes");return [];}},{get(target,key){if(key in target)return target[key];if(key==="reportsApi")return undefined;return (...args)=>{calls.push([key,args]);return Promise.reject(Error("IPC inattendu"));};}});
   const navigate=async route=>await act(async()=>{location.hash="/"+route;window.dispatchEvent(new Event("hashchange"));});
-  const navPaths=()=>Array.from(document.querySelectorAll("nav a"),a=>a.getAttribute("href").slice(2));
+  const navPaths=()=>Array.from(document.querySelectorAll("nav a[data-live-route]"),a=>a.getAttribute("href").slice(2));
   try{
     const {default:App}=await server.ssrLoadModule("/src/App.tsx");
     const {FEATURE_FLAGS,MODULES,navigationSections,resolveShellRoute}=await server.ssrLoadModule("/src/stitch/moduleRegistry.ts");
@@ -44,8 +44,9 @@ test("coque modulaire : seules les routes historiques sont actives",async()=>{
       assert.match(document.querySelector("main [role=status]").textContent,/Indisponible/);
       assert.ok(!document.body.textContent.includes("Données fictives"));
       assert.deepEqual(navPaths().sort(),[...paths].sort());
-      assert.equal(document.querySelector('nav [aria-current=page]'),null);
+      assert.equal(document.querySelector('nav [data-live-route][aria-current=page]'),null);
       assert.deepEqual(calls,[]);
+      assert.equal(document.querySelectorAll("nav a[data-future-route]").length,6);
     }
     assert.equal(localStorage.getItem("diskforge-theme"),"light");
     assert.equal(document.documentElement.classList.contains("dark"),false);

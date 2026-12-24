@@ -48,14 +48,17 @@ const FUTURE_NAVIGATION: readonly FutureEntry[] = [
   {route:"recherche",label:"Recherche",group:"Fichiers",module:"fileforge",reason:"La recherche du futur index FileForge n’est pas encore disponible."},
   {route:"syncforge",label:"SyncForge",group:"Synchronisation",module:"syncforge",reason:"Le module de synchronisation n’est pas encore disponible."},
   {route:"synchronisation",label:"Synchronisation",group:"Synchronisation",module:"syncforge",reason:"La synchronisation n’est pas encore disponible."},
+  {route:"conflits",label:"Différences et conflits",group:"Synchronisation",module:"syncforge",reason:"La résolution de conflits n’est pas encore disponible."},
   {route:"sauvegardes",label:"Sauvegardes",group:"Synchronisation",module:"syncforge",reason:"La gestion des versions de sauvegarde n’est pas encore disponible."},
   {route:"homecloud",label:"HomeCloud",group:"Intégrations",module:"homecloud",reason:"Le stockage réseau HomeCloud n’est pas encore disponible."},
+  {route:"partages-cloud",label:"Partages et permissions",group:"Intégrations",module:"homecloud",reason:"Les permissions distantes ne sont pas encore disponibles."},
+  {route:"restauration-cloud",label:"Restauration Cloud / NAS",group:"Intégrations",module:"homecloud",reason:"La restauration distante n’est pas encore disponible."},
   {route:"parametres",label:"Paramètres",group:"Préférences",module:"diskforge",reason:"Cette nouvelle vue n’est pas encore disponible."},
 ];
 const GROUPS: readonly NavigationGroup[] = ["Analyse","Fichiers","Opérations","Synchronisation","Intégrations","Préférences"];
 
 export function navigationSections(layout: NavigationLayout) {
-  // Future entries have no mounted screens and are never navigation links.
+  // This registry exposes only enabled operational routes. Informational V2 previews are separate.
   if(layout === "legacy") return [{group:null, entries: LEGACY_NAVIGATION}];
   return GROUPS.map(group=>({group,entries:LEGACY_NAVIGATION.filter(entry=>entry.group===group)}))
     .filter(section=>section.entries.length>0);

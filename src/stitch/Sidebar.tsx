@@ -1,10 +1,12 @@
+import {storageModuleRoute} from "./StorageModuleScreen";
 import {storageNavigation} from "./storageNavigation";
 import {AppearanceControls,type AppearanceSettings} from "./AppearanceControls";
-import { ArrowLeftRight, Copy, FileWarning, FolderTree, FileSpreadsheet, Gamepad2, HardDrive, History, LayoutDashboard, LayoutGrid, PanelLeftClose } from "lucide-react";
+import { Archive, Cloud, LockKeyhole, RotateCcw, FolderSync, ShieldAlert, ArrowLeftRight, Copy, FileWarning, FolderTree, FileSpreadsheet, Gamepad2, HardDrive, History, LayoutDashboard, LayoutGrid, PanelLeftClose } from "lucide-react";
 import type { Page } from "./viewState";
 import { navigationSections, NAVIGATION_LAYOUT, type NavigationLayout } from "./moduleRegistry";
+const previewIcons={synchronisation:FolderSync,conflits:ShieldAlert,sauvegardes:Archive,homecloud:Cloud,"partages-cloud":LockKeyhole,"restauration-cloud":RotateCcw};
 const icons = { dashboard:LayoutDashboard, disques:HardDrive, treemap:LayoutGrid, explorateur:FolderTree, "fichiers-volumineux":FileWarning, doublons:Copy, transfert:ArrowLeftRight, historique:History, jeux:Gamepad2, rapports:FileSpreadsheet } satisfies Record<Page,typeof LayoutDashboard>;
-export function Sidebar({page,expanded,toggleSidebar,native=false,layout=NAVIGATION_LAYOUT,appearance}: {page: Page | null;expanded:boolean;toggleSidebar:()=>void;native?:boolean;layout?:NavigationLayout;appearance?:AppearanceSettings}) {
+export function Sidebar({page,expanded,toggleSidebar,native=false,layout=NAVIGATION_LAYOUT,appearance,futureRoute}: {futureRoute?:string|null;page: Page | null;expanded:boolean;toggleSidebar:()=>void;native?:boolean;layout?:NavigationLayout;appearance?:AppearanceSettings}) {
 return (
 <aside id="app-sidebar" className={"min-h-screen  shrink-0 bg-light-surface-container-low dark:bg-dark-surface-container-low border-r border-light-outline-variant dark:border-dark-outline-variant flex flex-col justify-between transition-colors duration-panel-slide ease-panel-slide" + (expanded ? " w-[232px]" : " w-16")}>
 <div className="flex flex-col">
@@ -25,15 +27,22 @@ return (
 </button>
 </div>
 <nav className="p-gutter-sm flex flex-col gap-gutter-xs" aria-label="Navigation principale">
-{(layout==="grouped"?storageNavigation():navigationSections(layout).map(section=>({...section,availability:undefined}))).map(section=><div key={section.group??"legacy"} className="flex flex-col gap-gutter-xs">
+{(layout==="grouped"?storageNavigation():navigationSections(layout).map(section=>({...section,availability:undefined,previews:[]}))).map(section=><div key={section.group??"legacy"} className="flex flex-col gap-gutter-xs">
 {section.group&&<span className="px-gutter-md pt-gutter-xs text-label-sm uppercase tracking-wide text-light-on-surface-variant dark:text-dark-on-surface-variant" data-sidebar-label="" hidden={!expanded}>{section.group}</span>}
 {section.availability&&<span className="px-gutter-md py-gutter-xs text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" data-sidebar-label="" hidden={!expanded}>{section.availability}</span>}
 {section.entries.map(entry=>{
 const Icon=icons[entry.page];
 const active=page===entry.page;
-return <a key={entry.page} href={"#/"+entry.page} aria-label={entry.label} title={entry.label} aria-current={active?"page":undefined} className={"flex items-center gap-gutter-md px-gutter-md py-[6px] rounded transition-colors duration-state-change" + (active ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
+return <a data-live-route="" key={entry.page} href={"#/"+entry.page} aria-label={entry.label} title={entry.label} aria-current={active?"page":undefined} className={"flex items-center gap-gutter-md px-gutter-md py-[6px] rounded transition-colors duration-state-change" + (active ? " bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-medium" : " text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
 <Icon className="w-4 h-4 shrink-0" aria-hidden="true"/><span className="text-label-lg" data-sidebar-label="" hidden={!expanded}>{entry.label}</span>
 </a>;
+})}
+{section.previews.map(entry=>{
+  const Icon=previewIcons[entry.route as keyof typeof previewIcons];
+  const active=futureRoute!=null&&storageModuleRoute(futureRoute)===entry.route;
+  return <a key={entry.route} href={"#/"+entry.route} data-future-route={entry.route} aria-label={entry.label+" — aperçu de disponibilité"} title={entry.label+" — aperçu, opérations indisponibles"} aria-current={active?"page":undefined} className={"flex items-center gap-gutter-sm px-gutter-md py-[6px] rounded transition-colors duration-state-change "+(active?"bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container":"text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
+    <Icon className="w-4 h-4 shrink-0" aria-hidden="true"/><span data-sidebar-label="" hidden={!expanded} className="text-label-lg">{entry.label}</span>
+  </a>;
 })}
 </div>)}
 </nav>

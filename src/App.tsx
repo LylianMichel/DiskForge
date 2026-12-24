@@ -1,3 +1,4 @@
+import {StorageModuleScreen,storageModuleRoute} from "./stitch/StorageModuleScreen";
 import {applyAppearance,readAppearance,saveAppearance,type Accent} from "./stitch/appearance";
 import { useEffect, useRef, useState } from "react";
 import { detectNative, nativeApi, type NativeApi } from "./stitch/nativeApi";
@@ -59,8 +60,8 @@ export default function App({adapter}: {adapter?: NativeApi | null} = {}) {
   const toggleTheme=()=>setTheme(v=>v==="dark"?"light":"dark");
   const page=route.kind==="legacy"?route.page:null;
   return <div className="min-h-screen flex w-full">
-    <Sidebar native={api!==null} page={page} expanded={expanded} toggleSidebar={()=>setExpanded(v=>!v)} appearance={{theme,accent,setTheme,setAccent}} layout="grouped"/>
-    {route.kind==="unavailable" ? <main className="flex-1 min-w-0 p-gutter-xl">
+    <Sidebar native={api!==null} page={page} expanded={expanded} toggleSidebar={()=>setExpanded(v=>!v)} appearance={{theme,accent,setTheme,setAccent}} layout="grouped" futureRoute={route.kind==="unavailable"?route.entry.route:null}/>
+    {route.kind==="unavailable" ? storageModuleRoute(route.entry.route)?<StorageModuleScreen route={route.entry.route}/>:<main className="flex-1 min-w-0 p-gutter-xl">
       <section className="rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-lg">
         <h1 className="font-headline text-headline-md">{route.entry.label}</h1>
         <p role="status" className="my-gutter-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Indisponible. {route.entry.reason} Aucune opération de ce module n’a été lancée.</p>
