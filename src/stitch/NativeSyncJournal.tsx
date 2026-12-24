@@ -1,13 +1,14 @@
 import {useEffect,useRef,useState} from "react";
 import type {LocalSyncPreviewApi} from "./localSyncPreviewApi";
 import type {ReportRow} from "./reportsApi";
+import {NativeSyncBackup} from "./NativeSyncBackup";
 import {bytes} from "./nativeApi";
 const states=["planned","copying","verified","published","interrupted","failed","verified_unpublished"];
 export function checkedSyncJournal(value:unknown):ReportRow[]{
   if(!Array.isArray(value)||value.length>100)throw Error("Journal SyncForge invalide.");
   let last=Infinity;
   return value.map((r)=>{
-    if(!r||!Number.isSafeInteger(r.id)||r.id<=0||r.id>=last||!Number.isSafeInteger(r.total_bytes)||r.total_bytes<0||!Number.isSafeInteger(r.copied_bytes)||r.copied_bytes<0||r.copied_bytes>r.total_bytes||!states.includes(r.status)||!Number.isSafeInteger(r.updated_at)||r.updated_at<0||typeof r.restore_candidate!=="boolean")throw Error("Journal SyncForge invalide.");
+    if(!r||!Number.isSafeInteger(r.id)||r.id<=0||r.id>=last||!Number.isSafeInteger(r.total_bytes)||r.total_bytes<0||!Number.isSafeInteger(r.copied_bytes)||r.copied_bytes<0||r.copied_bytes>r.total_bytes||!states.includes(r.status)||!Number.isSafeInteger(r.updated_at)||r.updated_at<0||typeof r.restore_candidate!=="boolean"||(r.restore_candidate&&(r.status!=="published"||r.copied_bytes!==r.total_bytes||r.total_bytes>1024**3)))throw Error("Journal SyncForge invalide.");
     last=r.id;
     return {id:r.id,total_bytes:r.total_bytes,copied_bytes:r.copied_bytes,status:r.status,updated_at:r.updated_at,restore_candidate:r.restore_candidate};
   });
@@ -28,6 +29,7 @@ export function NativeSyncJournal({api,disabled,onBusyChange}:{api:LocalSyncPrev
   const button="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-label-lg disabled:opacity-40";
   return <section aria-label="Journal SyncForge" className="rounded border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm">
     <h3 className="font-title">Journal des copies distinctes SyncForge</h3>
+    <NativeSyncBackup api={api} rows={rows??[]} disabled={disabled||busy} onBusyChange={onBusyChange}/>
     <p>100 opérations identifiées au maximum, hors anciens transferts non attribués. Aucune preuve de synchronisation complète. Les chemins, noms de fichiers, empreintes et erreurs brutes sont exclus de l’export.</p>
     <div className="flex flex-wrap gap-gutter-sm">
       <button type="button" className={button} disabled={disabled||busy} onClick={()=>void run()}>Consulter le journal SyncForge</button>

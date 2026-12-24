@@ -19,6 +19,7 @@ export interface LocalSyncPreviewApi {
   setSyncSchedulePaused?(paused:boolean):Promise<void>;
 
   listSyncJournal?():Promise<ReportRow[]>;
+  restoreSyncBackup?(id:number):Promise<ReportRow|null>;
   exportSyncJournal?(format:"json"|"csv"):Promise<string|null>;
   chooseLocalSyncPreview():Promise<LocalSyncPreview|null>;
   cancelLocalSyncPreview():Promise<void>;
@@ -102,6 +103,7 @@ const native:LocalSyncPreviewApi={
   chooseAndScheduleLocalSync:(delaySeconds,rateMib)=>invoke("choose_and_schedule_local_sync",{delaySeconds,rateMib}),
   setSyncSchedulePaused:paused=>invoke("set_sync_schedule_paused",{paused}),
   listSyncJournal:()=>invoke("list_sync_journal"),
+  restoreSyncBackup:id=>invoke("restore_sync_backup",{id}),
   exportSyncJournal:format=>invoke("export_sync_journal",{format}),
   chooseLocalSyncPreview:()=>invoke("choose_and_preview_local_sync"),
   chooseAndRecordLocalSync:()=>invoke("choose_and_record_local_sync"),

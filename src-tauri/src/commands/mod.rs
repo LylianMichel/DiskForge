@@ -208,7 +208,7 @@ pub async fn choose_and_start_transfer(
     app: AppHandle,
     state: State<'_, diskforge_native::transfer::NativeTransferState>,
 ) -> Result<Option<diskforge_native::transfer::TransferSnapshot>, String> {
-    run_native_copy(app, state, false).await
+    run_native_copy(app, state, CopyMode::Standard).await
 }
 
 #[tauri::command]
@@ -216,17 +216,31 @@ pub async fn choose_and_start_distinct_copy(
     app: AppHandle,
     state: State<'_, diskforge_native::transfer::NativeTransferState>,
 ) -> Result<Option<diskforge_native::transfer::TransferSnapshot>, String> {
-    run_native_copy(app, state, true).await
+    run_native_copy(app, state, CopyMode::Distinct).await
+}
+
+#[tauri::command]
+pub async fn choose_and_start_sync_backup(
+    app: AppHandle,
+    state: State<'_, diskforge_native::transfer::NativeTransferState>,
+) -> Result<Option<diskforge_native::transfer::TransferSnapshot>, String> {
+    run_native_copy(app, state, CopyMode::Backup).await
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyMode {
+    Standard,
+    Distinct,
+    Backup,
 }
 
 async fn run_native_copy(
     app: AppHandle,
     state: State<'_, diskforge_native::transfer::NativeTransferState>,
-    distinct: bool,
+    mode: CopyMode,
 ) -> Result<Option<diskforge_native::transfer::TransferSnapshot>, String> {
     #[cfg(not(windows))]
     {
-        let _ = (app, state, distinct);
+        let _ = (app, state, mode);
         return Err("Copie native V0.4 réservée à Windows NTFS local.".into());
     }
     #[cfg(windows)]
@@ -256,16 +270,20 @@ async fn run_native_copy(
                 Some(FilePath::Path(p)) => p,
                 Some(_) => return Err("Chemin local requis.".into()),
             };
-            let plan=if distinct{
-                diskforge_native::transfer::prepare_distinct_transfer(source,dest)?
-            }else{
-                diskforge_native::transfer::prepare_transfer(source,dest)?
+            let plan=match mode{
+                CopyMode::Standard=>diskforge_native::transfer::prepare_transfer(source,dest)?,
+                CopyMode::Distinct=>diskforge_native::transfer::prepare_distinct_transfer(source,dest)?,
+                CopyMode::Backup=>diskforge_native::transfer::prepare_sync_backup(source,dest)?,
             };
-            let preview=if distinct{format!("Conserver une copie distincte : le nom proposé ci-dessous est figé. En cas de collision tardive la publication est refusée ; aucun remplacement ni changement de nom automatique.\n\n{}",plan.preview())}else{plan.preview()};
+            let (preview,title)=match mode{
+                CopyMode::Standard=>(plan.preview(),"DiskForge — confirmer la copie"),
+                CopyMode::Distinct=>(format!("Conserver une copie distincte : le nom proposé ci-dessous est figé. En cas de collision tardive la publication est refusée ; aucun remplacement ni changement de nom automatique.\n\n{}",plan.preview()),"SyncForge — confirmer la copie distincte"),
+                CopyMode::Backup=>(format!("Sauvegarder un seul fichier (au maximum 1 Gio) en copie distincte vérifiée. Le nom est figé ; aucun remplacement, aucune suppression, aucune sauvegarde complète de dossier. Le journal local conservera la preuve de copie.\n\n{}",plan.preview()),"SyncForge — confirmer la sauvegarde mono-fichier"),
+            };
             if !app
                 .dialog()
                 .message(preview)
-                .title(if distinct{"SyncForge — confirmer la copie distincte"}else{"DiskForge — confirmer la copie"})
+                .title(title)
                 .buttons(MessageDialogButtons::OkCancel)
                 .blocking_show()
             {

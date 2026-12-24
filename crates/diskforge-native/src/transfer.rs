@@ -13,8 +13,8 @@ pub mod sync_versions;
 pub mod sync_watch;
 pub use journal::{TransferOrigin, TransferRecord};
 pub use session::{
-    prepare_distinct_transfer, prepare_transfer, recent_transfers, NativeTransferState,
-    PreparedTransfer, TransferSnapshot,
+    prepare_distinct_transfer, prepare_sync_backup, prepare_transfer, recent_transfers,
+    NativeTransferState, PreparedTransfer, TransferSnapshot,
 };
 #[cfg(windows)]
 pub(crate) mod windows;
