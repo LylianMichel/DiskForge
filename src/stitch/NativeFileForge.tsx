@@ -1,5 +1,5 @@
 import type { EditControls } from "./FileForgeEditControls";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { FolderOpen, PanelLeft, Plus, X } from "lucide-react";
 import { FileForgePagination } from "./FileForgePagination";
 import type { EntryRef, FileDetailsCatalog } from "./fileForgeCatalog";
@@ -14,6 +14,7 @@ export function FileForgeWorkspace({api,selection,edits}:{api:FileDetailsCatalog
   const [tabs,setTabs]=useState([{id:1,parent:selection.initial_parent}]);
   const [active,setActive]=useState(1);
   const [next,setNext]=useState(2);
+  const tabGroup=useRef<HTMLDivElement>(null);
   const create=(parent:EntryRef|null)=>{
     if(tabs.length>=8)return;
     setTabs(v=>[...v,{id:next,parent}]);setActive(next);setNext(v=>v+1);
@@ -21,13 +22,17 @@ export function FileForgeWorkspace({api,selection,edits}:{api:FileDetailsCatalog
   const remove=(id:number)=>{
     if(tabs.length<=1)return;
     const remaining=tabs.filter(tab=>tab.id!==id);
-    setTabs(remaining);if(active===id)setActive(remaining[0].id);
+    const nextActive=active===id?remaining[0].id:active;
+    setTabs(remaining);setActive(nextActive);
+    // The remaining tab button already exists; retain focus instead of
+    // leaving it on the close button which is about to be removed.
+    tabGroup.current?.querySelector<HTMLButtonElement>(`[data-fileforge-tab="${nextActive}"]`)?.focus();
   };
   return <>
     <div className="flex flex-wrap gap-gutter-xs items-center justify-between">
-      <div role="group" aria-label="Onglets FileForge" className="flex flex-wrap items-center gap-gutter-xs">
+      <div ref={tabGroup} role="group" aria-label="Onglets FileForge" className="flex flex-wrap items-center gap-gutter-xs">
         {tabs.map(tab=><span className="flex gap-gutter-xs" key={tab.id}>
-          <button type="button" className={button+(active===tab.id?" bg-light-primary-container dark:bg-dark-primary-container":"")} aria-pressed={active===tab.id} onClick={()=>setActive(tab.id)}>Onglet {tab.id}</button>
+          <button type="button" data-fileforge-tab={tab.id} className={button+(active===tab.id?" bg-light-primary-container dark:bg-dark-primary-container":"")} aria-pressed={active===tab.id} onClick={()=>setActive(tab.id)}>Onglet {tab.id}</button>
           {tabs.length>1&&<button type="button" className={button} aria-label={"Fermer l’onglet "+tab.id} onClick={()=>remove(tab.id)}><X className="w-4 h-4"/></button>}
         </span>)}
         <button type="button" className={button} disabled={tabs.length>=8} onClick={()=>create(null)}><Plus className="w-4 h-4"/>Nouvel onglet</button>
