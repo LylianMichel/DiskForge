@@ -1,0 +1,21 @@
+{
+  "source_sha": "ed88f3f5d48b43052105d1e81e637341dc35876d",
+  "scope": "limited static historical/preparatory commit",
+  "checks": {
+    "fileforge_and_trash_off": true,
+    "fixture_mount_gated": true,
+    "no_fileforge_ipc_registered": true,
+    "no_capability_permissions": true,
+    "read_only_module_no_obvious_mutator": true,
+    "nofollow_local_policy_visible": true
+  },
+  "files_sha256": {
+    "src/stitch/moduleRegistry.ts": "b768fe491befe4c640478b457c8124d68c94efb791d343b635a578040be8cc26",
+    "src/stitch/Explorateur.tsx": "84a37d3f1c300c1d84eab68c12792fd8ceb9a2351d6623a5b4848b059d376fed",
+    "src-tauri/src/lib.rs": "bfe2ebb362f362c2ec09315c160b55ab3327e92b3a14fa102db61f5c48c3c960",
+    "src-tauri/capabilities/default.json": "9400082dd6247966ce7cf8e18763bb0ba4b4116e5a99781cdfcbfe5a2e273c3f",
+    "crates/diskforge-native/src/fileforge.rs": "c033abc7b3da5849eef775d6ca5f9151b8cc8c85e62eac52d32325f7a29a4c4b"
+  },
+  "security_approval": false,
+  "limitation": "Not exhaustive exploit analysis, OS/ACL/TOCTOU test or validation of future S13/S14."
+}

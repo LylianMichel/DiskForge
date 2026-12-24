@@ -1,0 +1,4 @@
+# #131 droits/confidentialité
+Dépend #130/#119. 6 checks statiques limités exact #98 + hashes 5 fichiers (JSON), 3 tests fixture réutilisent S13 et S14; cas collision, accès refusé, lock simulé, suppression OFF, annulation, lien sorti, réseau coupé, 50k, entrées malformées/format actif. Pas analyse exhaustive ni preuve ACL/TOCTOU/lock native. Futur audit SHA candidat, droit standard, scopes/handles, reparse/alias, stale refs, preview, log minimisé, journal incertain, confirmation, limites, dépendances/SBOM, tests VM fictifs autorisés. Refus release si contournement/fuite/perte/faux succès, Lylian arbitre. Pas mutation réelle.
+
+Base préparatoire #119 `ed88f3f5d48b43052105d1e81e637341dc35876d` : 6/6 contrôles statiques limités rejoués, voir `audit-base-119.json`. Les résultats restent préparatoires, pas de validation runtime. Script accepte SHA exact optionnel (défaut conservé #98), lecture seule.
