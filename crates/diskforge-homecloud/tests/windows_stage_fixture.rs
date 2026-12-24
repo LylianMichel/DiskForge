@@ -46,12 +46,12 @@ use windows_sys::{
         },
         Storage::FileSystem::{
             CreateDirectoryW, CreateFileW, FileAttributeTagInfo, FileIdInfo, FileStandardInfo,
-            FlushFileBuffers, GetFileInformationByHandleEx, GetFileType,
+            FileStreamInfo, FlushFileBuffers, GetFileInformationByHandleEx, GetFileType,
             GetVolumeInformationByHandleW, DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
             FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
             FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-            FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_TYPE_DISK,
-            OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_STREAM_INFO, FILE_TRAVERSE,
+            FILE_TYPE_DISK, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
         },
         System::{
             Threading::{GetCurrentProcess, OpenProcessToken, WaitForSingleObject, INFINITE},
@@ -287,6 +287,48 @@ fn inspect(
     Ok(Identity(id.VolumeSerialNumber, id.FileId.Identifier))
 }
 
+// Only the documented default NTFS stream is accepted. Refuse an incomplete,
+// oversized, failed or unexpected enumeration rather than ignoring ADS.
+// The bounded buffer has the SDK's required 8-byte alignment.
+fn verify_unnamed_stream(file: &File, expected: u64) -> io::Result<()> {
+    let mut buffer = vec![0u64; 8192];
+    let capacity = buffer.len() * size_of::<u64>();
+    checked(unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStreamInfo,
+            buffer.as_mut_ptr().cast(),
+            capacity as u32,
+        )
+    })?;
+    // SAFETY: the aligned, initialized allocation exceeds FILE_STREAM_INFO,
+    // a POD SDK header. Name bytes are read separately using its array offset.
+    let header = unsafe { &*buffer.as_ptr().cast::<FILE_STREAM_INFO>() };
+    let length = header.StreamNameLength as usize;
+    let offset = offset_of!(FILE_STREAM_INFO, StreamName);
+    let canonical: Vec<u16> = "::$DATA".encode_utf16().collect();
+    if header.NextEntryOffset != 0
+        || length != canonical.len() * size_of::<u16>()
+        || offset.checked_add(length).is_none_or(|end| end > capacity)
+        || header.StreamSize < 0
+        || header.StreamSize as u64 != expected
+        || header.StreamAllocationSize < 0
+    {
+        return Err(refused());
+    }
+    // SAFETY: offset and length fit the aligned allocation, length even.
+    let name = unsafe {
+        std::slice::from_raw_parts(
+            buffer.as_ptr().cast::<u8>().add(offset).cast::<u16>(),
+            length / size_of::<u16>(),
+        )
+    };
+    if name != canonical {
+        return Err(refused());
+    }
+    Ok(())
+}
+
 fn local_ntfs(file: &File) -> io::Result<()> {
     let mut flags = 0;
     let mut name = [0u16; 32];
@@ -401,6 +443,7 @@ fn hash_exact(file: &mut File, expected: u64) -> io::Result<[u8; 32]> {
 
 #[derive(Debug)]
 struct PublishedFixture {
+    root_identity: Identity,
     name: String,
     identity: Identity,
     bytes: u64,
@@ -502,7 +545,14 @@ impl PrivateRoot {
     // Only the test collision seeder may create a final name directly.
     // The publication path never calls this with create=true for .blob.
     fn open_relative_fixture(&self, name: &str, create: bool) -> io::Result<File> {
+        self.open_relative_mode(name, create, false)
+    }
+
+    fn open_relative_mode(&self, name: &str, create: bool, read_data: bool) -> io::Result<File> {
         validate_internal_name(name)?;
+        if read_data && (create || !name.ends_with(".blob")) {
+            return Err(refused());
+        }
         let mut units: Vec<u16> = name.encode_utf16().collect();
         let size = (units.len() * 2) as u16;
         let unicode = Box::new(UNICODE_STRING {
@@ -529,10 +579,12 @@ impl PrivateRoot {
         let mut handle = Box::new(INVALID_HANDLE_VALUE);
         let access = if create {
             GENERIC_READ | GENERIC_WRITE | DELETE | READ_CONTROL | SYNCHRONIZE
+        } else if read_data {
+            GENERIC_READ | READ_CONTROL | SYNCHRONIZE
         } else {
             FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE
         };
-        let share = if create {
+        let share = if create || read_data {
             FILE_SHARE_READ
         } else {
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
@@ -613,6 +665,7 @@ impl PrivateRoot {
         let named = self.open_relative(&part.name, false)?;
         let actual = inspect(&part.file, &self.sid, false, Some(part.written))?;
         let observed = inspect(&named, &self.sid, false, Some(part.written))?;
+        verify_unnamed_stream(&part.file, part.written)?;
         if actual != part.identity || observed != actual || actual.0 != self.identity.0 {
             return Err(refused());
         }
@@ -693,14 +746,54 @@ impl PrivateRoot {
         {
             return Err(refused());
         }
+        verify_unnamed_stream(&part.file, part.expected)?;
         self.revalidate()?;
         self.require_absent(&part.name)?;
         Ok(PublishedFixture {
+            root_identity: self.identity,
             name: final_name,
             identity: same,
             bytes: part.expected,
             hash: expected_hash,
         })
+    }
+
+    // A prior explicit publication receipt is required. This fixture models
+    // reopening under the same root identity, not a persistent DB commit.
+    // No directory discovery, no part promotion, no repair or removal.
+    fn read_verified_fixture(&self, receipt: &PublishedFixture) -> io::Result<Vec<u8>> {
+        self.revalidate()?;
+        if receipt.root_identity != self.identity
+            || receipt.identity.0 != self.identity.0
+            || receipt.bytes > MAX_BYTES
+        {
+            return Err(refused());
+        }
+        let prefix = receipt.name.strip_suffix(".blob").ok_or_else(refused)?;
+        validate_internal_name(&receipt.name)?;
+        let part_name = format!("{prefix}.part");
+        self.require_absent(&part_name)?;
+        let mut file = self.open_relative_mode(&receipt.name, false, true)?;
+        if inspect(&file, &self.sid, false, Some(receipt.bytes))? != receipt.identity {
+            return Err(refused());
+        }
+        verify_unnamed_stream(&file, receipt.bytes)?;
+        // Read a bounded buffer privately and return no bytes on any refusal.
+        let mut data = Vec::new();
+        (&mut file).take(receipt.bytes + 1).read_to_end(&mut data)?;
+        if data.len() as u64 != receipt.bytes || fixture_digest(&data) != receipt.hash {
+            return Err(refused());
+        }
+        let observed = self.open_relative(&receipt.name, false)?;
+        if inspect(&file, &self.sid, false, Some(receipt.bytes))? != receipt.identity
+            || inspect(&observed, &self.sid, false, Some(receipt.bytes))? != receipt.identity
+        {
+            return Err(refused());
+        }
+        verify_unnamed_stream(&file, receipt.bytes)?;
+        self.revalidate()?;
+        self.require_absent(&part_name)?;
+        Ok(data)
     }
 
     fn seed_collision(&self, final_name: &str, bytes: &[u8]) -> io::Result<Identity> {
@@ -1006,4 +1099,70 @@ fn preexisting_and_tardy_collisions_preserve_both_exact_objects() {
     fs::remove_file(fixture.0.join(&part_name)).unwrap();
     fs::remove_file(fixture.0.join(&final_name)).unwrap();
     drop(root);
+}
+
+#[test]
+fn reopen_verified_receipt_refuses_tamper_missing_part_and_foreign_root() {
+    let sid = FixtureSid::current().unwrap();
+    let fixture = Fixture::new(&sid, false).unwrap();
+    let foreign = Fixture::new(&sid, false).unwrap();
+    let root = PrivateRoot::from_handle(fixture.open().unwrap(), sid).unwrap();
+    let mut part = root.stage(A, 3).unwrap();
+    root.append_fixture(&mut part, b"abc").unwrap();
+    let name = final_from_part(&part.name).unwrap();
+    let path = fixture.0.join(&name);
+    let part_path = fixture.0.join(&part.name);
+    let receipt = root
+        .verify_publish(part, fixture_digest(b"abc"), |_, _| Ok(()))
+        .unwrap();
+    drop(root);
+    let reopen = || {
+        PrivateRoot::from_handle(fixture.open().unwrap(), FixtureSid::current().unwrap()).unwrap()
+    };
+    let root = reopen();
+    assert_eq!(root.read_verified_fixture(&receipt).unwrap(), b"abc");
+    let other =
+        PrivateRoot::from_handle(foreign.open().unwrap(), FixtureSid::current().unwrap()).unwrap();
+    assert!(other.read_verified_fixture(&receipt).is_err());
+    let part = root.stage(A, 1).unwrap();
+    assert!(root.read_verified_fixture(&receipt).is_err()); // uncertain pair, no promotion
+    drop(part);
+    assert_eq!(fs::read(&path).unwrap(), b"abc");
+    assert_eq!(fs::read(&part_path).unwrap(), b"");
+    fs::remove_file(&part_path).unwrap();
+    drop(root);
+    fs::write(&path, b"xyz").unwrap();
+    let root = reopen();
+    assert!(root.read_verified_fixture(&receipt).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"xyz");
+    fs::remove_file(&path).unwrap();
+    assert!(root.read_verified_fixture(&receipt).is_err());
+    drop(root);
+}
+
+#[test]
+fn named_stream_refused_without_deleting_or_returning_default_bytes() {
+    let sid = FixtureSid::current().unwrap();
+    let fixture = Fixture::new(&sid, false).unwrap();
+    let root = PrivateRoot::from_handle(fixture.open().unwrap(), sid).unwrap();
+    let mut part = root.stage(B, 3).unwrap();
+    root.append_fixture(&mut part, b"abc").unwrap();
+    let receipt = root
+        .verify_publish(part, fixture_digest(b"abc"), |_, _| Ok(()))
+        .unwrap();
+    let path = fixture.0.join(&receipt.name);
+    assert_eq!(root.read_verified_fixture(&receipt).unwrap(), b"abc");
+    drop(root);
+    // Seed a named stream by path only in the synthetic fixture after closing
+    // all handles. This is equivalent to an untrusted pre-existing ADS.
+    let ads = fixture.0.join(format!("{}:synthetic", receipt.name));
+    fs::write(&ads, b"extra").unwrap();
+    let root =
+        PrivateRoot::from_handle(fixture.open().unwrap(), FixtureSid::current().unwrap()).unwrap();
+    assert!(root.read_verified_fixture(&receipt).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"abc");
+    assert_eq!(fs::read(&ads).unwrap(), b"extra");
+    drop(root);
+    fs::remove_file(&ads).unwrap();
+    fs::remove_file(&path).unwrap();
 }
