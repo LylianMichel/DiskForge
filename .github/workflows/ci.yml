@@ -51,12 +51,14 @@ jobs:
           workspaces: |
             exercises/size-demo -> target
             crates/diskforge-domain -> target
+            crates/diskforge-homecloud -> target
             crates/diskforge-scanner -> target
             crates/diskforge-native -> target
       - name: Vérifier le formatage Rust
         run: |
           cargo +stable fmt --manifest-path exercises/size-demo/Cargo.toml -- --check
           cargo +stable fmt --manifest-path crates/diskforge-domain/Cargo.toml -- --check
+          cargo +stable fmt --manifest-path crates/diskforge-homecloud/Cargo.toml -- --check
           cargo +stable fmt --manifest-path crates/diskforge-scanner/Cargo.toml -- --check
           cargo +stable fmt --manifest-path crates/diskforge-native/Cargo.toml -- --check
           cargo +stable fmt --manifest-path src-tauri/Cargo.toml --all -- --check
@@ -68,6 +70,7 @@ jobs:
         run: |
           cargo +stable test --locked --manifest-path exercises/size-demo/Cargo.toml
           cargo +stable test --locked --manifest-path crates/diskforge-domain/Cargo.toml
+          cargo +stable test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml
           cargo +stable run --locked --manifest-path crates/diskforge-domain/Cargo.toml --example fileforge_fixture
           cargo +stable test --locked --manifest-path crates/diskforge-scanner/Cargo.toml -- --nocapture
           cargo +stable test --locked --manifest-path crates/diskforge-native/Cargo.toml
@@ -103,6 +106,7 @@ jobs:
           cache-on-failure: 'false'
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') }}
           workspaces: |
+            crates/diskforge-homecloud -> target
             crates/diskforge-scanner -> target
             crates/diskforge-native -> target
             src-tauri -> target
@@ -113,6 +117,8 @@ jobs:
         run: |
           cargo test --locked --manifest-path crates/diskforge-domain/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw 'Tests domaine échoués' }
+          cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Tests HomeCloud échoués' }
           cargo run --locked --manifest-path crates/diskforge-domain/Cargo.toml --example fileforge_fixture
           if ($LASTEXITCODE -ne 0) { throw 'Exemple FileForge échoué' }
           cargo test --locked --manifest-path crates/diskforge-scanner/Cargo.toml -- --nocapture
@@ -125,7 +131,7 @@ jobs:
           cargo check --locked --manifest-path src-tauri/Cargo.toml
           npm run tauri build -- --no-bundle
       - name: Vérifier les lockfiles
-        run: git diff --exit-code -- package-lock.json src-tauri/Cargo.lock crates/diskforge-domain/Cargo.lock crates/diskforge-scanner/Cargo.lock crates/diskforge-native/Cargo.lock
+        run: git diff --exit-code -- package-lock.json src-tauri/Cargo.lock crates/diskforge-domain/Cargo.lock crates/diskforge-scanner/Cargo.lock crates/diskforge-native/Cargo.lock crates/diskforge-homecloud/Cargo.lock
       - name: Vérifier l’architecture et calculer SHA-256
         shell: pwsh
         run: |
