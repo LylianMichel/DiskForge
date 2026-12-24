@@ -24,3 +24,9 @@ export function displayedEntries(items:FileItem[],query:string,library:LibraryFi
   if(sort==="size")return filtered.sort((a,b)=>(b.size_bytes??-1)-(a.size_bytes??-1));
   return filtered;
 }
+export function pageRecommendations(items:FileItem[]){
+  // Logical bytes are a fact, not expected savings; hard links, compression, use
+  // and ownership are not established by this DTO. No reclaim estimate.
+  return items.filter(item=>item.kind==="file"&&item.size_bytes!==null&&item.size_bytes>=LARGE_FILE_BYTES)
+    .sort((a,b)=>(b.size_bytes??0)-(a.size_bytes??0)).slice(0,5);
+}

@@ -2,7 +2,7 @@ import { FileForgeEditControls, type EditControls } from "./FileForgeEditControl
 import {useEffect,useMemo,useState,type DragEvent} from "react";
 import {ChevronLeft, ChevronRight, Folder, File, Link2} from "lucide-react";
 import {fixtureCatalog,FIXTURE_ROOT,isFileItem,type EntryRef,type FileCatalog,type FileDetailsCatalog,type FileItem,type ListPage} from "./fileForgeCatalog";
-import {displayedEntries,entryName,type LibraryFilter,type PageSort} from "./fileForgeIntelligence";
+import {displayedEntries,entryName,pageRecommendations,type LibraryFilter,type PageSort} from "./fileForgeIntelligence";
 import {FileForgeMetadata} from "./FileForgeMetadata";
 import {FileForgePresentation,type FileForgeViewMode} from "./fileforge/FileForgePresentation";
 
@@ -46,6 +46,7 @@ export function FileForgePagination({catalog,rootId,mode,detailsCatalog,initialP
   const enter=(ref:EntryRef|null)=>{setQuery("");setLibrary("all");setParent(ref);setSelected(null);setDetailRevision(v=>v+1);setOffset(0);setRetry(v=>v+1);};
   const page=result?.page;
   const visible=page?displayedEntries(page.items,query,library,sort):[];
+  const recommendations=mode==="native"&&page?pageRecommendations(page.items):[];
   // Only an explicitly fictional composition can enable the new grid.
   // Never reuse this fixture visual on a native route or start another list request.
   const grid=mode==="fixture"&&presentationMode==="grid";
@@ -75,6 +76,11 @@ export function FileForgePagination({catalog,rootId,mode,detailsCatalog,initialP
     <FileForgeMetadata catalog={activeDetails} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={selected?.root_id===rootId?selected:null} onNavigate={enter} revision={detailRevision}/>
     {!result&&<p role="status" aria-busy="true">Chargement…</p>}
     {result?.error&&<div role="alert" className="p-gutter-md rounded border border-light-error dark:border-dark-error"><p>{result.error}</p><button className={button} type="button" onClick={()=>setRetry(v=>v+1)}>Réessayer</button></div>}
+    {mode==="native"&&recommendations.length>0&&<section aria-label="Recommandations de vérification" className={surface+" p-gutter-md"}>
+      <h3 className="font-headline text-title-md">À examiner • fichiers volumineux observés</h3>
+      <p className={muted+" text-body-sm"}>Risque : usage et impact inconnus. Taille logique observée, espace récupérable non estimable. Aucune action automatique ni suppression.</p>
+      <ul>{recommendations.map(item=><li key={item.entry_ref.id} className="break-all">{entryName(item)} — {item.size_bytes?.toLocaleString("fr-FR")} octets</li>)}</ul>
+    </section>}
     {page&&<>
       {!grid&&visible.length===0&&<p role="status">Aucune entrée disponible sur cette page.</p>}
       {grid?<FileForgePresentation state={{kind:"ready",items:visible}} mode="grid" onModeChange={setPresentationMode} showModePicker={false} selectedRef={selected} onSelect={inspect} onEnter={enter} onInspect={activeDetails?inspect:undefined}/>:<div className="overflow-auto"><table className="w-full text-left text-body-sm">
