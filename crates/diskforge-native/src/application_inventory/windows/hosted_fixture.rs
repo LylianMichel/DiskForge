@@ -136,7 +136,10 @@ fn owned_by_token(key: &Key) -> bool {
         return false;
     }
     let mut actual = null_mut();
-    if unsafe { GetSecurityDescriptorOwner(ptr, &mut actual, null_mut()) } == 0 {
+    // Win32 writes this mandatory BOOL when the descriptor has an owner.
+    // Passing NULL here can raise STATUS_ACCESS_VIOLATION.
+    let mut owner_defaulted = 0;
+    if unsafe { GetSecurityDescriptorOwner(ptr, &mut actual, &mut owner_defaulted) } == 0 {
         return false;
     }
     fn inside(ptr: *mut core::ffi::c_void, start: usize, len: usize) -> bool {
@@ -347,7 +350,9 @@ fn write_text(key: &Key, name: &str, text: &str) {
 #[ignore = "explicit GitHub-hosted Windows volatile HKCU fixture only"]
 fn actual_readonly_registry_fixture_refuses_link_and_never_uses_commands() {
     hosted_windows_only();
+    eprintln!("fixture: hosted runner guard passed");
     let mut fixture = fixture_root();
+    eprintln!("fixture: owned volatile root verified");
     {
         let app = fixture.create_child("fixture-app", REG_OPTION_VOLATILE);
         write_text(app, "DisplayName", "Application fictive");
@@ -358,6 +363,7 @@ fn actual_readonly_registry_fixture_refuses_link_and_never_uses_commands() {
             "fixture-command-never-read-or-executed",
         );
     }
+    eprintln!("fixture: synthetic app created");
     let target_path = {
         let target = fixture.create_child("fixture-target", REG_OPTION_VOLATILE);
         physical_name(target).expect("private fixture target path")
@@ -372,10 +378,12 @@ fn actual_readonly_registry_fixture_refuses_link_and_never_uses_commands() {
             .collect();
         write_value(link, "SymbolicLinkValue", REG_LINK, &data);
     }
+    eprintln!("fixture: synthetic link created");
     assert!(matches!(
         open_child(fixture.root().0, "fixture-link", KEY_WOW64_64KEY),
         Err(OpenFailure::Refused | OpenFailure::Denied)
     ));
+    eprintln!("fixture: link refused");
     let cancel = CancellationToken::default();
     let (batch, omitted) = read_root(
         USER64,
@@ -402,4 +410,5 @@ fn actual_readonly_registry_fixture_refuses_link_and_never_uses_commands() {
     );
     drop(app);
     assert!(fixture.cleanup(), "fixture cleanup failed");
+    eprintln!("fixture: read-only projection and exact-handle cleanup verified");
 }

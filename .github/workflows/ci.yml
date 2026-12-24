@@ -207,7 +207,7 @@ jobs:
           $name = 'application_inventory::windows::hosted_fixture::actual_readonly_registry_fixture_refuses_link_and_never_uses_commands'
           $listed = cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --features application-inventory --lib $name -- --list
           if ($LASTEXITCODE -ne 0 -or -not ($listed -match ([regex]::Escape($name)))) { throw 'Fixture registre Windows absente' }
-          $executed = cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --features application-inventory --lib $name -- --ignored --exact
+          $executed = cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --features application-inventory --lib $name -- --ignored --exact --nocapture
           $exit = $LASTEXITCODE
           $executed | Write-Output
           if ($exit -ne 0 -or -not ($executed -match '1 passed; 0 failed')) { throw 'Fixture registre Windows non réussie' }

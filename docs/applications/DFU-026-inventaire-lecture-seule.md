@@ -153,3 +153,10 @@ et décodeur mémoire sont indépendants du système.
   l'exécution réussie d'un test réel. Registre Uninstall de l'utilisateur,
   validation des vues x64/ARM64 et affichage dans une vraie fenêtre
   restent à vérifier après consentement et gates. Pas de GO/activation.
+
+Correctif de fixture ARM64 : le paramètre de sortie BOOL `lpbOwnerDefaulted`
+de `GetSecurityDescriptorOwner` est obligatoire lorsqu’un propriétaire existe.
+Les premiers runs ont quitté avec `STATUS_ACCESS_VIOLATION` ; fournir une variable
+initialisée et des jalons statiques sans SID, nom de clé ni donnée permet de
+retester le chemin réel. La vérification de propriété et le nettoyage exact
+restent obligatoires. Voir [contrat Win32](https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-getsecuritydescriptorowner).
