@@ -105,6 +105,22 @@ impl ShareStore {
             token: ShareToken(token),
         })
     }
+    pub(crate) fn revoke(
+        &mut self,
+        owner: &AccountId,
+        id: GrantId,
+        now: Instant,
+    ) -> Result<(), ShareError> {
+        self.expire(now)?;
+        let key = self
+            .grants
+            .iter()
+            .find(|(_, g)| g.id == id && &g.owner == owner)
+            .map(|(key, _)| *key)
+            .ok_or(ShareError::Refused)?;
+        self.grants.remove(&key).ok_or(ShareError::Refused)?;
+        Ok(())
+    }
     pub(crate) fn resolve(&mut self, token: &[u8], now: Instant) -> Result<Grant, ShareError> {
         self.expire(now)?;
         self.grants
