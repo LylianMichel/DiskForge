@@ -2496,4 +2496,106 @@ pub(crate) mod tests {
         assert_eq!(other, b"b");
         assert!(restored.share_audit(new_a.bearer()).unwrap().is_empty());
     }
+    #[test]
+    fn v09_fixture_user_upload_version_share_revoke_restore() {
+        let root = RootFixture::new();
+        let backup = RootFixture::new();
+        let dest = RootFixture::new();
+        let (mut original, a, b, fa, fb) = setup(&root);
+        let ta = original.login(&a, PASSWORD_A).unwrap();
+        let f = original
+            .upload(
+                ta.bearer(),
+                &fa,
+                "journey.txt",
+                3,
+                proof(b"one").as_str(),
+                &mut &b"one"[..],
+            )
+            .unwrap()
+            .file;
+        let observed = original.observe_file(ta.bearer(), &f).unwrap();
+        let next = original
+            .begin_version_upload(
+                ta.bearer(),
+                &f,
+                observed.revision,
+                3,
+                proof(b"two").as_str(),
+            )
+            .unwrap();
+        original
+            .append_upload(
+                ta.bearer(),
+                &next.reference,
+                0,
+                &next.prefix_sha256,
+                &mut &b"two"[..],
+            )
+            .unwrap();
+        original
+            .finish_upload(ta.bearer(), &next.reference)
+            .unwrap();
+        let rev = original.observe_file(ta.bearer(), &f).unwrap().revision;
+        let grant = original
+            .create_share(
+                ta.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let mut out = Vec::new();
+        original
+            .shared_download(grant.token.bearer(), &f, SharePermission::Read, &mut out)
+            .unwrap();
+        assert_eq!(out, b"two");
+        original.revoke_share(ta.bearer(), grant.id, true).unwrap();
+        out.clear();
+        assert_eq!(
+            original.shared_download(grant.token.bearer(), &f, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert!(out.is_empty());
+        let trash = original.trash_file(ta.bearer(), &f, rev, true).unwrap();
+        let history = original.list_versions(ta.bearer(), &f).unwrap();
+        let receipt = original.capture_backup(backup.dir(), true).unwrap();
+        let mut accounts = AccountStore::new().unwrap();
+        accounts.provision(a.clone(), PASSWORD_A).unwrap();
+        accounts.provision(b.clone(), PASSWORD_B).unwrap();
+        let mut restored =
+            StorageService::restore_backup(accounts, backup.dir(), dest.dir(), &receipt, true)
+                .unwrap();
+        let new_a = restored.login(&a, PASSWORD_A).unwrap();
+        let new_b = restored.login(&b, PASSWORD_B).unwrap();
+        assert_eq!(
+            restored.restore_trash(
+                new_b.bearer(),
+                &f,
+                trash.file.revision,
+                &history[0].id,
+                &fb,
+                "restored.txt",
+                true
+            ),
+            Err(OrganizationError::Refused)
+        );
+        restored
+            .restore_trash(
+                new_a.bearer(),
+                &f,
+                trash.file.revision,
+                &history[0].id,
+                &fa,
+                "restored.txt",
+                true,
+            )
+            .unwrap();
+        restored.download(new_a.bearer(), &f, &mut out).unwrap();
+        assert_eq!(out, b"one");
+        assert_eq!(restored.list_versions(new_a.bearer(), &f).unwrap().len(), 2);
+        assert!(restored.list_trash(new_a.bearer()).unwrap().is_empty());
+        assert_eq!(original.list_trash(ta.bearer()).unwrap(), vec![trash]);
+    }
 }
