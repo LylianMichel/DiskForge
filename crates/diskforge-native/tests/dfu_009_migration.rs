@@ -5,22 +5,66 @@ use migration::*;
 use rusqlite::{params, Connection};
 use std::{
     fs,
+    io::ErrorKind,
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
+
+fn create_fixture_dir(prefix: &str) -> PathBuf {
+    // The clock is not guaranteed to distinguish concurrent test threads.
+    // Allocate atomically and never reuse an existing directory.
+    for _ in 0..128 {
+        let seq = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("{prefix}-{seq}"));
+        match fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("cannot create test fixture directory: {error}"),
+        }
+    }
+    panic!("cannot allocate a unique test fixture directory");
+}
+
+#[test]
+fn fixture_directories_are_unique_with_identical_clock_prefix() {
+    let prefix = format!(
+        "diskforge-dfu009-fixture-{}-concurrency",
+        std::process::id()
+    );
+    let handles: Vec<_> = (0..16)
+        .map(|_| {
+            let prefix = prefix.clone();
+            std::thread::spawn(move || create_fixture_dir(&prefix))
+        })
+        .collect();
+    let paths: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(
+        paths
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        paths.len()
+    );
+    for path in paths {
+        fs::remove_dir(path).unwrap();
+    }
+}
 
 struct Fixture(PathBuf);
 impl Fixture {
     fn new(populate: bool) -> Self {
-        let path = std::env::temp_dir().join(format!(
+        let prefix = format!(
             "diskforge-dfu009-fixture-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
+        );
+        let path = create_fixture_dir(&prefix);
         let s = Connection::open(path.join(SCAN)).unwrap();
         s.execute_batch(SCAN_SQL).unwrap();
         s.pragma_update(None, "user_version", 1).unwrap();

@@ -1,0 +1,7 @@
+# P14-012 (#148) — Watcher et rescan de réconciliation simulés
+
+Dépend de #147 et porte #145. Reducer purement synthétique : évènements modification/ajout/absence/renommage, débordement/ordre inconnu, lacune de séquence et tick périodique manuel marquent le scope sale. Aucune opération déduite d'un évènement, aucune suppression de fichier ni révision créée par le reducer. Un scope étranger est refusé ; événements anciens/invalides rendent l'observation incertaine, les lacunes imposent rescan.
+
+Le ticket de réconciliation lie la même observation de scope, l'époque locale et une révision minimale de scan distincte de la génération du scope. Toute nouvelle observation/tick après la demande invalide le ticket ; une réponse obsolète ou d'une autre portée ne rend jamais l'état propre. Seul un instantané complet et validé par le contrat #146 peut satisfaire le ticket ; DFU-018 associera atomiquement remplacement du modèle d'index et clôture de la demande. Aucun timer, thread, watcher OS, réseau, accès fichier, activation automatique ou autorité. Le vrai watcher nécessitera une sélection native, événements bornés, annulation et refus de propagation automatique, puis validation sur cible.
+
+Preuve cloud locale : 9/9 tests domaine ciblés SyncForge (3 frontières S15, 3 versions #147, 3 watcher). Modifications/renommage/absence et tick uniquement dirty ; débordement/lacune et nouvel évènement rendent la demande obsolète ; scope étranger et ordre invalide refusés. Aucun watcher OS exécuté, aucun test réel de renommage, gate toujours en attente.

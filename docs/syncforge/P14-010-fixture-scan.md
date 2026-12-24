@@ -1,0 +1,9 @@
+# P14-010 (#146) — Observation et SHA-256 streaming, préparation
+
+Dépend de #144/#145, dont la décision humaine reste en attente. Réutilise les références P07-011/012/018/021. Les types partagent les contrats S15 (FixtureShareScope, FixtureObservation, RelativeName, Digest, Manifest) ; aucune autorité native n'est conférée par l'ID. La génération du scope et la révision du scan sont indépendantes.
+
+L'adaptateur **compilé uniquement en test** est enfant du module transfer existant et passe un Cursor de bytes synthétiques à hash_exact P07, sans exposer ou dupliquer la fonction cryptographique. Les courtes lectures simulent le flux ; limites 1024 entrées, 1 Mio par fichier et 4 Mio au total. Refus scope étranger/stale, attributs inconnus, lien/reparse, hors-racine/volume, liens multiples, identité mesurée changée, taille/hash absent ou incorrect, doublon/hierarchie ; aucun résultat complet si erreur/annulation. L'absence de résultat n'implique pas suppression.
+
+Le modèle de métadonnées n'est pas un accès disque. Le futur adaptateur devra utiliser les handles no-follow et la frontière S8 validée, vérifier identité/attributs/taille avant/après, annulation et refus sans changement de données, puis produire un instantané complet. Aucune lecture disque réelle ni watcher/network/appairage, IPC, capability ou activation du module dans cette préparation. Le ticket n'est pas clôturable sans validation de la cible et de la porte #145.
+
+Preuve cloud locale : sur la copie du dépôt avec les contrats S15 #141/#145 temporaires, cargo test --locked --offline --manifest-path crates/diskforge-native/Cargo.toml --lib transfer::sync_fixture_scan a réussi (3/3 tests : SHA-256 connu vide/abc avec flux borné ; raccourci/agrandi/changé/annulé et scope étranger ; lien/alias/limite). Le helper P07 réel a été compilé et appelé, exclusivement sur Cursor mémoire. 85 tests non ciblés dans ce lancement. Ni CI de PR, ni preuve de scan réel ou validation DEV.

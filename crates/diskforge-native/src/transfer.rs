@@ -346,3 +346,6 @@ fn hash_exact(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod sync_fixture_scan;
