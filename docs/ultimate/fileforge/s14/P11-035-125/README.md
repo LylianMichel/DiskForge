@@ -1,0 +1,2 @@
+# #125 supports/limites
+Dépend #124/#119, #98 exact f424cd0b... : 4096 observations / 4096 octets affichage, pages ≤200. 3 tests synthétiques; 50k refus actuel; conception streaming bornée #124, pas cap augmenté. Futur VM seule avec fichiers fictifs NTFS, chemin Unicode/long, ACL, lien, absence/coupure injectée et 50k, mesure et revalidation. SMB unsupported, aucun partage/montage; supports amovibles réels uniquement après autorisation. Ne pas débrancher D. Réutiliser P07 #35/#36/#38/#40–44. Pas de preuve native.
