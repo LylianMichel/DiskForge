@@ -23,7 +23,7 @@ export function NativeDirectoryComparison({api,disabled,onBusyChange}:{api:Direc
       else if(result)setReport(result);
       else setMessage("Sélection ou confirmation annulée. Aucun résultat de vérification.");
     }catch(e){if(alive.current)setError(errorText(e));}
-    finally{lock.current=false;if(alive.current){setBusy(false);setCancelling(false);onBusyChange(false);}}
+    finally{lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setCancelling(false);}}
   };
   const cancel=async()=>{
     if(!api||!lock.current||cancelling)return;
