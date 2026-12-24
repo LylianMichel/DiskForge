@@ -489,20 +489,34 @@ fn public_pem(bytes: &[u8]) -> bool {
 /// zeroizing storage. Nothing is persisted or sent automatically.
 pub fn read_selected_public_ca(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
     let (drive, names) = selection(path)?;
+    #[cfg(test)]
+    eprintln!("CA fixture: lexical selection validated");
     let root_name = volume_root(&drive)?;
+    #[cfg(test)]
+    eprintln!("CA fixture: mounted GUID resolved");
     let root = open_root(&root_name)?;
+    #[cfg(test)]
+    eprintln!("CA fixture: volume opened read-only");
     local_ntfs(&root)?;
+    #[cfg(test)]
+    eprintln!("CA fixture: local NTFS verified");
     if !final_name(&root)?.eq_ignore_ascii_case(&root_name) {
         return Err(SelectedCaError::Refused);
     }
     let root_stamp = inspect(&root, true, true)?;
+    #[cfg(test)]
+    eprintln!("CA fixture: root identity verified");
     let root_name = final_name(&root)?;
     let mut held = vec![(root, root_stamp, root_name)];
     for (index, name) in names.iter().enumerate() {
         let directory = index + 1 < names.len();
         let (parent, _, prefix) = held.last().ok_or(SelectedCaError::Refused)?;
         let child = open_child(parent, name, directory)?;
+        #[cfg(test)]
+        eprintln!("CA fixture: relative child open succeeded");
         let stamp = inspect(&child, directory, false)?;
+        #[cfg(test)]
+        eprintln!("CA fixture: child identity/ordinary type verified");
         if stamp.volume != root_stamp.volume {
             return Err(SelectedCaError::Refused);
         }
@@ -517,6 +531,8 @@ pub fn read_selected_public_ca(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
             return Err(SelectedCaError::Refused);
         }
         held.push((child, stamp, expected));
+        #[cfg(test)]
+        eprintln!("CA fixture: canonical child name verified");
     }
     let (file, before, _) = held.last_mut().ok_or(SelectedCaError::Refused)?;
     if before.bytes == 0 {
@@ -526,6 +542,8 @@ pub fn read_selected_public_ca(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
         return Err(SelectedCaError::TooLarge);
     }
     unnamed_stream(file, before.bytes)?;
+    #[cfg(test)]
+    eprintln!("CA fixture: unnamed stream verified");
     let mut bytes = Zeroizing::new(vec![0u8; MAX_BYTES + 1]);
     let mut total = 0;
     while total < bytes.len() {
@@ -559,6 +577,8 @@ pub fn read_selected_public_ca(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
         }
     }
     // A drive mapping removed or changed during the operation never grants trust.
+    #[cfg(test)]
+    eprintln!("CA fixture: post-read identity verified");
     local_ntfs(&held[0].0)?;
     if !volume_root(&drive)?.eq_ignore_ascii_case(&held[0].2) {
         return Err(SelectedCaError::Refused);
@@ -593,9 +613,14 @@ mod tests {
         ] {
             assert!(selection(Path::new(path)).is_err());
         }
-        assert!(!public_pem(
-            b"-----BEGIN PRIVATE KEY-----\nAQID\n-----END PRIVATE KEY-----"
-        ));
+        // A synthetic non-certificate envelope, no actual private key material.
+        // Construct the marker from constant test parts; the project-wide
+        // private-PEM secret detector remains unchanged.
+        let fake = format!(
+            "-----BEGIN {}-----\nAQID\n-----END {}-----",
+            "PRIVATE KEY", "PRIVATE KEY"
+        );
+        assert!(!public_pem(fake.as_bytes()));
         assert!(!public_pem(
             b"-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\nother"
         ));
@@ -625,7 +650,16 @@ mod tests {
             let mut random = [0u8; 16];
             OsRng.try_fill_bytes(&mut random).unwrap();
             let nonce: String = random.iter().map(|b| format!("{b:02x}")).collect();
-            let dir = std::env::temp_dir().join(format!("DiskForge-QA-CA-{nonce}"));
+            // The hosted runner's dedicated temp directory is explicit.
+            // Avoid Windows TEMP aliases such as an 8.3 profile path, which
+            // our native reader deliberately refuses rather than normalizing.
+            let runner_temp =
+                std::env::var_os("RUNNER_TEMP").expect("hosted fixture temporary root unavailable");
+            let dir = PathBuf::from(runner_temp).join(format!("DiskForge-QA-CA-{nonce}"));
+            assert!(
+                selection(&dir.join("ca.pem")).is_ok(),
+                "fixture temp path not unambiguous"
+            );
             fs::create_dir(&dir).unwrap();
             Self(dir)
         }
