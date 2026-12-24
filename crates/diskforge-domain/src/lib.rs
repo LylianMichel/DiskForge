@@ -139,3 +139,6 @@ impl Inventory for FixtureInventory {
 }
 
 pub mod syncforge;
+
+// Préparation facultative DFU-026, sans acquisition système.
+pub mod application_inventory;
