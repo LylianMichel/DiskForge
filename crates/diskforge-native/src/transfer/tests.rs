@@ -678,6 +678,121 @@ fn common_worker_rejects_late_collision_at_the_exact_distinct_target() {
     assert_eq!(f.source_bytes(), b"abc");
 }
 
+#[test]
+fn budgeted_preflight_refusal_and_multiblock_copy_use_shared_journal() {
+    use super::journal::{execute_with_publisher, fail_preflight, Journal};
+    let data: Vec<u8> = (0..BLOCK_BYTES * 4 + 17).map(|i| (i % 251) as u8).collect();
+    let mut f = Fixture::new(&data);
+    let size = data.len() as u64;
+    let quota = BackupQuota::from_mib(64).unwrap();
+    let journal = Journal::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    assert!(quota.check_capacity(size, size + SPACE_MARGIN - 1).is_err());
+    let plan = journal
+        .plan_with_origin(
+            "source.bin",
+            "dest/refused.bin",
+            size,
+            TransferOrigin::SyncForgeDistinct,
+        )
+        .unwrap();
+    let refused = fail_preflight(&journal, plan, "capacité insuffisante", false).unwrap();
+    assert_eq!(refused.status, "failed");
+    assert_eq!(refused.copied_bytes, 0);
+    assert!(refused.partial_name.is_none());
+    assert!(f.dest_names().is_empty());
+    assert!(fail_preflight(&journal, refused, "double", false).is_err());
+    let plan = journal
+        .plan_with_origin(
+            "source.bin",
+            "dest/cancel-before.bin",
+            size,
+            TransferOrigin::SyncForgeDistinct,
+        )
+        .unwrap();
+    let result = fail_preflight(&journal, plan, "annulé avant écriture", true).unwrap();
+    assert_eq!(result.status, "interrupted");
+    assert_eq!(result.copied_bytes, 0);
+    assert!(result.partial_name.is_none());
+    assert!(f.dest_names().is_empty());
+    quota.check_capacity(size, SPACE).unwrap();
+    let plan = journal
+        .plan_with_origin(
+            "source.bin",
+            "dest/full.bin",
+            size,
+            TransferOrigin::SyncForgeDistinct,
+        )
+        .unwrap();
+    let result = execute_with_publisher(
+        &journal,
+        plan,
+        &mut f.source,
+        &f.dest,
+        "full.bin",
+        SPACE,
+        &CancellationToken::default(),
+        |p| assert!(p.copied_bytes <= size && p.copied_bytes <= quota.bytes()),
+        |part, dir, name| {
+            let mut out = dir.open_with(name, OpenOptions::new().write(true).create_new(true))?;
+            out.write_all(&dir.read(&part.name)?)
+        },
+    )
+    .unwrap();
+    assert_eq!(result.status, "published");
+    assert_eq!(result.copied_bytes, size);
+    assert!(result.sha256.is_some());
+    assert_eq!(f.dest.read("full.bin").unwrap(), data);
+    let cancel = CancellationToken::default();
+    let plan = journal
+        .plan_with_origin(
+            "source.bin",
+            "dest/interrupted.bin",
+            size,
+            TransferOrigin::SyncForgeDistinct,
+        )
+        .unwrap();
+    let result = execute_with_publisher(
+        &journal,
+        plan,
+        &mut f.source,
+        &f.dest,
+        "interrupted.bin",
+        SPACE,
+        &cancel,
+        |p| {
+            if p.copied_bytes >= BLOCK_BYTES as u64 {
+                cancel.cancel();
+            }
+        },
+        |_, _, _| panic!("interrupted budgeted copy must not publish"),
+    )
+    .unwrap();
+    assert_eq!(result.status, "interrupted");
+    assert!(result.copied_bytes <= size);
+    assert!(result.partial_name.is_some());
+    assert!(f.dest.read("interrupted.bin").is_err());
+    assert_eq!(f.dest.read("full.bin").unwrap(), data);
+    assert_eq!(f.source_bytes(), data);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_backup_quota_refuses_before_creating_any_destination() {
+    let f = Fixture::new(b"small");
+    let source = f.root.join("oversized.bin");
+    let oversized = fs::File::create(&source).unwrap();
+    oversized.set_len(64 * 1024 * 1024 + 1).unwrap();
+    drop(oversized);
+    let result = prepare_sync_backup_with_quota(
+        source.clone(),
+        f.root.join("dest"),
+        BackupQuota::from_mib(64).unwrap(),
+    );
+    assert_eq!(result.err().unwrap(), "Quota de sauvegarde dépassé.");
+    assert!(f.dest_names().is_empty());
+    assert_eq!(fs::metadata(source).unwrap().len(), 64 * 1024 * 1024 + 1);
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_distinct_copies_publish_two_versions_and_refuse_changed_target() {
