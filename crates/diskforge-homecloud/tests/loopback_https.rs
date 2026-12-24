@@ -22,6 +22,13 @@ use tokio::{
 use tokio_rustls::{client::TlsStream, TlsConnector};
 use zeroize::Zeroizing;
 
+// These independent fixtures spawn OpenSSL and/or a service subprocess.
+// A concurrent fork can briefly inherit an open-file-description flock,
+// even with CLOEXEC, until exec closes that descriptor. Serialize only
+// the independent fixture lifetimes, not the concurrent TLS operations
+// within each test. Production locking and Busy regressions are unchanged.
+static PROCESS_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 const PASSWORD_A: &str = "fixture-loopback-secret-A";
 const PASSWORD_B: &str = "fixture-loopback-secret-B";
 
@@ -241,6 +248,7 @@ fn hex(bytes: &[u8]) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actual_https_loopback_acl_upload_download_and_verified_certificate() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
     let fixture = Fixture::new();
     let root = fixture.dir("store");
     let certificates = certs(&fixture);
@@ -515,6 +523,7 @@ async fn actual_https_loopback_acl_upload_download_and_verified_certificate() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actual_service_binary_tls_and_explicit_private_key() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
     use std::{
         io::BufRead,
         process::{Child, Stdio},
@@ -609,6 +618,7 @@ async fn actual_service_binary_tls_and_explicit_private_key() {
 #[cfg(feature = "loopback-client")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn typed_client_real_tls_scope_quota_logout_offline_readonly() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
     use diskforge_domain::homecloud::contract::{FileId, FolderId};
     use diskforge_homecloud::remote_client::{ClientError, HomeCloudClient};
     let fixture = Fixture::new();
@@ -754,6 +764,7 @@ async fn typed_client_real_tls_scope_quota_logout_offline_readonly() {
 #[cfg(feature = "loopback-client")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn explorer_bridge_real_tls_read_only_snapshot_scope() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
     use diskforge_homecloud::{
         explorer_bridge::{ExplorerAccess, ExplorerError, ExplorerKind, HomeCloudExplorer},
         remote_client::HomeCloudClient,

@@ -109,3 +109,39 @@ lecture réelle des métadonnées, logout et arrêt serveur refoulant le
 nouveau listing. Aucun changement de lockfile, manifeste ou CI.
 Le build release standard, la CI Windows et la saisie native de confiance
 restent à valider ; ce test n'est pas une preuve de performance.
+
+### Contention transitoire des fixtures CI
+
+Run #472 `51640357868` : les nouveaux tests de l'explorateur, les quatre
+intégrations TLS du passage client, le test PostgreSQL et les unités ont
+réussi. Au passage combiné PG/TLS, l'ancien test
+`actual_service_binary_tls_and_explicit_private_key` a reçu `Busy`
+lors du reopen immédiat après drop du store (ligne 539), et a échoué.
+On ne transforme pas cette exécution en succès.
+
+Les fixtures TLS d'un même binaire exécutent OpenSSL et un sous-processus
+de service. Un test POSIX isolé a reproduit exactement le mécanisme de
+contention : ouvrir un fichier temporaire privé avec CLOEXEC, poser
+flock EX|NB, fork d'un enfant bloqué avant exec, fermer le FD parent et
+rouvrir → Busy ; déclencher exec/exit de l'enfant → reprise du verrou.
+CLOEXEC ne ferme pas le descripteur hérité au moment du fork. La source
+cap-primitives 4.0.3 initialise ses flags d'ouverture à CLOEXEC. Cela
+démontre le mécanisme plausible, pas l'identité du processus fautif dans
+la CI historique (aucune trace de descripteurs de ce runner n'est disponible).
+
+Correction limitée au harnais : un mutex Tokio statique séquence les
+**durées de vie des fixtures indépendantes** de `loopback_https.rs` afin
+qu'aucun autre test de ce binaire ne fasse fork durant un passage
+drop/reopen. Aucun retry Busy, aucun unlock explicite ni changement du
+verrou natif. Les opérations TLS concurrentes intra-test, les différents
+comptes, les assertions et tests PostgreSQL/quota/concurrent-open Busy
+restent intégralement exécutés. CI standard exigée de nouveau.
+
+Après correction : quatre intégrations TLS réellement exécutées et
+réussies avec `CFLAGS=-O0 cargo test --release --locked --offline
+--manifest-path crates/diskforge-homecloud/Cargo.toml --features
+loopback-client,loopback-server --test loopback_https`. Le test durable
+`actual_private_restart_credentials_acl_and_bytes` (ouverture concurrente
+refusée Busy) a également été relancé et réussi, mêmes options. Toujours
+pas de preuve de la compilation C release standard pour cette reprise
+locale ; la CI complète reste le contrôle requis.
