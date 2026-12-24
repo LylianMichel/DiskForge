@@ -6,3 +6,5 @@ mod request;
 mod index;
 #[path = "support/p11_s12_fixture/src/exclusions.rs"]
 mod exclusions;
+#[path = "support/p11_s12_fixture/src/query.rs"]
+mod query;
