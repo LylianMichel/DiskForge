@@ -7,6 +7,7 @@ use argon2::{
 use diskforge_domain::homecloud::contract::AccountId;
 use rand_core::{OsRng, RngCore};
 use std::collections::BTreeMap;
+use zeroize::Zeroizing;
 
 const MAX_ACCOUNTS: usize = 64;
 const MIN_PASSWORD_BYTES: usize = 12;
@@ -63,11 +64,11 @@ pub struct AccountStore {
 impl AccountStore {
     pub fn new() -> Result<Self, AuthError> {
         // Dummy verifier for unknown accounts. OS-random bytes are never logged.
-        let mut dummy_secret = [0u8; 32];
+        let mut dummy_secret = Zeroizing::new([0u8; 32]);
         OsRng
-            .try_fill_bytes(&mut dummy_secret)
+            .try_fill_bytes(&mut *dummy_secret)
             .map_err(|_| AuthError::Unavailable)?;
-        let dummy = hash_password(&dummy_secret)?;
+        let dummy = hash_password(&*dummy_secret)?;
         Ok(Self {
             accounts: BTreeMap::new(),
             dummy,
