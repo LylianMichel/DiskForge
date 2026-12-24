@@ -203,3 +203,47 @@ fn unknown_new_observation_replaces_healthy_instead_of_falling_back() {
         Some(UnknownReason::AccessDenied)
     );
 }
+
+#[test]
+fn driver_projection_warning_without_temperature_bounded_and_never_healthy() {
+    let driver_warning = normalize_driver_read(
+        DISK,
+        true,
+        Some(WHEN),
+        DriverEvidence {
+            failure_prediction: Ok(true),
+            temperature: Err(UnknownReason::Unsupported),
+        },
+    );
+    let mut history =
+        VolumeHistory::from_observation(VOL, &[LINK], &[driver_warning], WHEN).unwrap();
+    let shown = history.card_snapshot(WHEN);
+    assert_eq!(
+        shown.current.unwrap().source,
+        ReadingSource::WindowsStorageIoctl
+    );
+    assert_eq!(shown.current.unwrap().state, HealthState::Warning);
+    assert_eq!(shown.alerts, vec![InformationalAlert::WarningReported]);
+    let stale = history.card_snapshot(WHEN + MAX_READING_AGE + 1);
+    assert_eq!(stale.current, None);
+    assert!(stale.alerts.is_empty());
+    assert_eq!(stale.history.len(), 1);
+    let mut contradicted = driver_warning;
+    contradicted.observed_at = Some(WHEN + 1);
+    contradicted.state = HealthState::ReportedHealthy;
+    contradicted.counters.wear_percent = Some(100);
+    history
+        .observe(VOL, &[LINK], &[contradicted], WHEN + 1)
+        .unwrap();
+    let checked = history.card_snapshot(WHEN + 1);
+    assert_eq!(checked.current.unwrap().state, HealthState::Unknown);
+    assert_eq!(checked.current.unwrap().counters.wear_percent, None);
+    assert!(checked.alerts.is_empty());
+    // A CIM/fixture sample cannot continue the driver's identity history.
+    assert_eq!(
+        history.observe(VOL, &[LINK], &[reading(WHEN + 2, 0)], WHEN + 2),
+        Err(VolumeHealthError::ChangedIdentity)
+    );
+    let invalid = history.card_snapshot(WHEN + 2);
+    assert!(invalid.current.is_none() && invalid.history.is_empty() && invalid.alerts.is_empty());
+}

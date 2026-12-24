@@ -23,3 +23,9 @@ La carte maquette `src/stitch/storageHealth/VolumeHealthCard.tsx` suit les compo
 
 - `cargo test --locked --manifest-path crates/diskforge-domain/Cargo.toml --test dfu_025_volume_health`
 - `node --test tests/frontend/volume-health-fixture.test.mjs` après installation npm verrouillée ; données synthétiques seulement.
+
+## Projection préparée du contrat pilote
+
+La nouvelle projection `card_snapshot` ne contient ni token de volume/disque, ni chemin, ni série, ni droit. Elle conserve l'historique borné de 16 observations et distingue courant/ancien/invalide. Elle ne réattribue aucune mesure à un autre volume ou à une autre source. Le pilote Windows IOCTL ne peut produire ici que « inconnu » ou « prédiction de panne déclarée » ; pas d'usure extrapolée. Le seuil nominal est seulement informatif. Une prédiction explicite peut être présentée même sans capteur de température.
+
+`PreparedNativeVolumeHealthCard` reste une **maquette non montée** avec badge « aperçu fictif, option inactive », tests synthétiques uniquement. Aucune commande, capacité, actualisation automatique ou persistance. Le composant historique `VolumeHealthCard` reste limité aux fixtures. Ne pas monter la carte ni annoncer de SMART fonctionnel avant la preuve d'association physique + deadline/annulation + recette standard Windows du #187.

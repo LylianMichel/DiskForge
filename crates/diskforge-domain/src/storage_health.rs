@@ -25,6 +25,7 @@ pub enum UnknownReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadingSource {
     WindowsStorageProvider,
+    WindowsStorageIoctl,
     Fixture,
 }
 
@@ -99,6 +100,10 @@ pub fn normalize_read(
     observed_at: Option<i64>,
     read: StorageRead,
 ) -> HealthReading {
+    // IOCTL evidence is a different contract and must use normalize_driver_read.
+    if source == ReadingSource::WindowsStorageIoctl {
+        return HealthReading::unknown(disk, source, None, UnknownReason::UnknownHealthStatus);
+    }
     if !disk.valid() {
         return HealthReading::unknown(disk, source, None, UnknownReason::AssociationUnverified);
     }
@@ -168,6 +173,79 @@ pub fn normalize_read(
     }
 }
 
+/// Driver evidence is NOT the CIM HealthStatus contract. A successful zero
+/// prediction says only “no predicted fault now”, never a health certificate.
+/// Cumulative state remains unknown without positive prediction evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DriverEvidence {
+    pub failure_prediction: Result<bool, UnknownReason>,
+    pub temperature: Result<ReliabilityCounters, UnknownReason>,
+}
+
+/// Intended for an explicitly authorized, revalidated physical-device handle.
+/// The association proof is mandatory and must be independent of these counters.
+pub fn normalize_driver_read(
+    disk: DiskRef,
+    association_verified: bool,
+    observed_at: Option<i64>,
+    evidence: DriverEvidence,
+) -> HealthReading {
+    let source = ReadingSource::WindowsStorageIoctl;
+    if !disk.valid() || !association_verified {
+        return HealthReading::unknown(disk, source, None, UnknownReason::AssociationUnverified);
+    }
+    let Some(timestamp) = observed_at.filter(|at| *at > 0) else {
+        return HealthReading::unknown(disk, source, None, UnknownReason::InvalidTimestamp);
+    };
+    // Permission loss or disappearance invalidates the association and every
+    // counter from this attempt; never preserve an earlier reading as current.
+    for reason in [
+        evidence.failure_prediction.err(),
+        evidence.temperature.err(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if matches!(
+            reason,
+            UnknownReason::AccessDenied | UnknownReason::DeviceAbsent
+        ) {
+            return HealthReading::unknown(disk, source, Some(timestamp), reason);
+        }
+    }
+    let plausible = |v: u8| (1..=125).contains(&v);
+    let counters = evidence
+        .temperature
+        .map_or(ReliabilityCounters::default(), |raw| {
+            let current = raw.temperature_celsius.filter(|v| plausible(*v));
+            ReliabilityCounters {
+                temperature_celsius: current,
+                max_operating_temperature_celsius: current.and(
+                    raw.max_operating_temperature_celsius
+                        .filter(|v| plausible(*v)),
+                ),
+                // These IOCTLs do not supply a portable wear counter.
+                wear_percent: None,
+            }
+        });
+    let (state, reason) = match evidence.failure_prediction {
+        Ok(true) => (HealthState::Warning, None),
+        // A temperature alone is descriptive, not a global health assertion.
+        Ok(false) => (
+            HealthState::Unknown,
+            Some(UnknownReason::UnknownHealthStatus),
+        ),
+        Err(reason) => (HealthState::Unknown, Some(reason)),
+    };
+    HealthReading {
+        disk,
+        source,
+        observed_at: Some(timestamp),
+        state,
+        unknown_reason: reason,
+        counters,
+    }
+}
 /// Seconde étape : liaison attestée au volume sur une seule session.
 /// Le token ne contient pas la lettre du lecteur et n'autorise aucun accès.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -361,5 +439,58 @@ impl VolumeHistory {
         self.samples
             .back()
             .filter(|reading| reading_is_current(reading, now))
+    }
+}
+
+/// Variable display-only projection: no volume or disk token, path, serial or
+/// authorization. Intended for future IPC serialization after the driver gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HealthCardSample {
+    pub source: ReadingSource,
+    pub observed_at: i64,
+    pub state: HealthState,
+    pub counters: ReliabilityCounters,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HealthCardSnapshot {
+    pub current: Option<HealthCardSample>,
+    pub history: Vec<HealthCardSample>,
+    pub alerts: Vec<InformationalAlert>,
+}
+
+fn sanitized_driver_sample(reading: HealthReading) -> HealthReading {
+    if reading.source != ReadingSource::WindowsStorageIoctl {
+        return reading;
+    }
+    let mut reading = reading;
+    if !matches!(reading.state, HealthState::Warning | HealthState::Unknown) {
+        reading.state = HealthState::Unknown;
+        reading.unknown_reason = Some(UnknownReason::UnknownHealthStatus);
+    }
+    reading.counters.wear_percent = None;
+    reading
+}
+
+fn card_sample(reading: HealthReading) -> Option<HealthCardSample> {
+    let reading = sanitized_driver_sample(reading);
+    Some(HealthCardSample {
+        source: reading.source,
+        observed_at: reading.observed_at.filter(|at| *at > 0)?,
+        state: reading.state,
+        counters: reading.counters,
+    })
+}
+
+impl VolumeHistory {
+    /// A stale or invalidated observation never becomes a current reading. The
+    /// bounded history remains explicitly historical; no reusing old healthy.
+    pub fn card_snapshot(&self, now: i64) -> HealthCardSnapshot {
+        let current = self.current(now).copied().map(sanitized_driver_sample);
+        HealthCardSnapshot {
+            current: current.and_then(card_sample),
+            history: self.samples().copied().filter_map(card_sample).collect(),
+            alerts: current.map_or_else(Vec::new, |reading| informational_alerts(&reading, now)),
+        }
     }
 }

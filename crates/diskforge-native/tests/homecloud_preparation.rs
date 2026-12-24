@@ -1,0 +1,4 @@
+//! S25 HomeCloud, test-only policy. No real network, credentials or runtime access.
+#![allow(dead_code)]
+#[path = "support/homecloud/contract.rs"]
+mod contract;

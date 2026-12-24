@@ -58,3 +58,39 @@ test("carte santé isolée : unités, UTC, alertes informatives, inconnue et obs
     await server.close(); dom.window.close();
   }
 });
+
+test("contrat pilote dormant : avertissement sans température, jamais sain ni usure inventée", async () => {
+  const dom=new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>",{url:"http://localhost/"});
+  for(const name of ["window","document","location","HTMLElement","Event"])
+    Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  let root;
+  try {
+    const {PreparedNativeVolumeHealthCard}=await server.ssrLoadModule("/src/stitch/storageHealth/VolumeHealthCard.tsx");
+    root=createRoot(document.getElementById("root"));
+    const now=1700000000;
+    const warning={source:"windows_storage_ioctl",state:"warning",observedAt:now,temperatureCelsius:null,maxOperatingTemperatureCelsius:null,wearPercent:null};
+    const render=async(samples,at=now)=>await act(async()=>root.render(React.createElement(PreparedNativeVolumeHealthCard,{label:"Volume fictif",samples,now:at})));
+    const text=()=>document.body.textContent;
+    const state=()=>document.querySelector("[role=status]").textContent;
+    await render([warning]);
+    assert.match(text(),/aperçu fictif, option inactive/);
+    assert.equal(state(),"Prédiction de panne déclarée");
+    assert.match(text(),/Aucune|Indisponible/);
+    assert.match(text(),/Prédiction de panne déclarée par le pilote/);
+    assert.equal(document.querySelectorAll("button,a").length,0);
+    await render([{...warning,state:"reported_healthy",temperatureCelsius:43,wearPercent:100}]);
+    assert.equal(state(),"État inconnu");
+    assert.doesNotMatch(text(),/100 %|Limite d’usure/);
+    await render([warning],now+901);
+    assert.equal(state(),"État inconnu");
+    assert.equal(document.querySelector("aside"),null);
+    await render([{...warning,source:"fixture"}]);
+    assert.equal(state(),"État inconnu");
+    assert.equal(document.querySelectorAll("time").length,0);
+  } finally {
+    if(root) await act(async()=>root.unmount());
+    await server.close(); dom.window.close();
+  }
+});

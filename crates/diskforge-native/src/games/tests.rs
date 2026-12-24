@@ -42,6 +42,7 @@ fn steam_manifest_report_observes_contained_folder() {
     let r = fixture.read(GameClient::Steam);
     assert!(r.complete);
     assert_eq!(r.clients, vec![GameClient::Steam]);
+    assert!(r.observed_unix_seconds.is_some_and(|time| time > 0));
     assert_eq!(r.games.len(), 1);
     let game = &r.games[0];
     assert_eq!(game.id, "steam:42");
@@ -305,5 +306,30 @@ fn classification_output_cannot_approve_moves_and_unknown_clients_are_not_candid
             migration_plan_from_detection(client, true).decision,
             "source_unverified"
         );
+    }
+}
+
+#[test]
+fn epic_unusable_size_remains_unknown_without_losing_recognized_manifest() {
+    let fixture = Fixture::new("Manifests");
+    for (id, value) in [
+        ("missing", ""),
+        ("string", r#","InstallSize":"123""#),
+        ("negative", r#","InstallSize":-1"#),
+        ("large", r#","InstallSize":9007199254740992"#),
+        ("zero", r#","InstallSize":0"#),
+    ] {
+        let json = format!(r#"{{"AppName":"{id}","DisplayName":"Test","InstallLocation":"Z:\\Fake\\Game"{value}}}"#);
+        fixture.write(&format!("{id}.item"), &json);
+    }
+    let report = fixture.read(GameClient::EpicGames);
+    assert!(report.complete);
+    assert_eq!(report.games.len(), 5);
+    for game in report.games {
+        assert_eq!(
+            game.size_bytes,
+            if game.id == "epic:zero" { Some(0) } else { None }
+        );
+        assert!(!game.installed);
     }
 }

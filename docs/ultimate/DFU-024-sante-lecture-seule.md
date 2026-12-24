@@ -37,3 +37,12 @@ Ne pas installer de pilote, démarrer une tâche, demander l'élévation, appele
 5. Le vrai adaptateur Windows, ses délais, annulation et sécurisation restent à implémenter après preuve ; aucune activation dans cette branche.
 
 Tests purement synthétiques : `cargo test --locked --manifest-path crates/diskforge-domain/Cargo.toml --test dfu_024_health_normalization`.
+
+## Tranche native expérimentale non activée
+
+Les contrats CIM ci-dessus sont conservés sans branchement. Le prototype `storage_health_probe` est compilé exclusivement avec `cfg(test)` (Windows compris) et utilise les [requêtes de propriétés de stockage](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-ioctl_storage_query_property), [descripteur de température](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-storage_temperature_data_descriptor), [informations de capteur](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-storage_temperature_info) et [prédiction de panne](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_predict_failure) documentés par Microsoft. Source distincte `WindowsStorageIoctl`, pas un résultat CIM.
+
+- Le type de handle physique attesté reste scellé (aucun constructeur, aucune invocation). Pas d'ouverture de périphérique, de sondage, de scan, de commande brute fournisseur, d'écriture, de changement de seuil, d'élévation, de service ou IPC. Aucune lecture physique dans CI.
+- Le descripteur est lu comme des octets bornés (au plus 16 capteurs, taille/version/longueur exactes), un seul index 0 accepté. Les valeurs 0/invalides sont écartées. La température est celle du capteur déclaré ; pas de moyenne, pas de diagnostic global.
+- `PredictFailure` non nul est un avertissement explicite ; zéro ne signifie **jamais** sain. Erreur, absence, permission refusée, taille invalide, absence de preuve ou horodatage invalide ne deviennent jamais sains. Les octets privés du pilote ne sont ni décodés ni exportés. Aucun compteur d'usure n'est déduit de ces IOCTL.
+- La liaison physique et une durée maximale d'I/O annulable ne sont pas prouvées. Le code de requête synchrone est **intentionnellement inatteignable** et ne doit pas être activé avant résolution de ces deux gates ; aucune mesure réelle n'est annoncée. Comparaison PC standard, SSD/HDD/USB et comportement pilote requis par DEV.
