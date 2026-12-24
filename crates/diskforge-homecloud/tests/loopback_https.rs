@@ -680,8 +680,9 @@ async fn typed_client_real_tls_scope_quota_logout_offline_readonly() {
     let root_b = client_b.roots().await.unwrap()[0].id.clone();
     assert_ne!(root_a, root_b);
     assert_eq!(client_b.files(&root_a).await, Err(ClientError::Refused));
-    // Upload is deliberately NOT part of the read-only client API.
-    // The existing fixture transport provisions test content and tests server quota.
+    // Keep this historical read-only regression independent: the raw fixture
+    // transport provisions content and tests the server quota separately.
+    // The explicit typed upload has its own integration test below.
     let trusted = connector(Some(&certificates.join("ca.pem")));
     let auth = login(&trusted, address, a.as_str(), PASSWORD_A).await;
     let data = b"abc";
@@ -1287,4 +1288,141 @@ async fn remote_backup_rehearsal_verified_restore_retention_and_refusal() {
     let mut expected = vec![v1.to_vec(), v2.to_vec()];
     expected.sort();
     assert_eq!(blobs, expected);
+}
+
+#[cfg(feature = "loopback-client")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typed_client_real_tls_explicit_upload_roundtrip_scope_and_uncertainty() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
+    use diskforge_homecloud::remote_client::{
+        ClientError, HomeCloudClient, PreparedUpload, UploadError,
+    };
+    let fixture = Fixture::new();
+    let root = fixture.dir("store");
+    let certificates = certs(&fixture);
+    let mut store = DurableService::initialize(&root).unwrap();
+    let a = AccountId::new("fixture-upload-a").unwrap();
+    let b = AccountId::new("fixture-upload-b").unwrap();
+    for (account, pw) in [(&a, PASSWORD_A), (&b, PASSWORD_B)] {
+        store
+            .provision_account(
+                account,
+                pw.as_bytes(),
+                &DisplayName::new(account.as_str()).unwrap(),
+                3,
+            )
+            .unwrap();
+    }
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let ca = fs::read(certificates.join("ca.pem")).unwrap();
+    let mut client = HomeCloudClient::new(address, &ca, true).unwrap();
+    let mut other = HomeCloudClient::new(address, &ca, true).unwrap();
+    client.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    other.login(&b, PASSWORD_B.as_bytes()).await.unwrap();
+    let root_a = client.roots().await.unwrap()[0].id.clone();
+    let root_b = other.roots().await.unwrap()[0].id.clone();
+    assert_ne!(root_a, root_b);
+    let payload = |data: &[u8]| {
+        let digest =
+            diskforge_domain::syncforge::sync_contract::Digest::new(&hex(&Sha256::digest(data)))
+                .unwrap();
+        PreparedUpload::from_verified_bytes(Zeroizing::new(data.to_vec()), digest).unwrap()
+    };
+    let label = DisplayName::new("document.txt").unwrap();
+    let refused = UploadError::Rejected(ClientError::Refused);
+    // Root ID alone is insufficient. Neither current list nor transfer
+    // approval can be synthesized from a foreign account's opaque ID.
+    assert_eq!(
+        client.upload_new(&root_a, &label, payload(b"abc")).await,
+        Err(refused)
+    );
+    assert!(client.files(&root_a).await.unwrap().is_empty());
+    assert!(other.files(&root_b).await.unwrap().is_empty());
+    assert_eq!(
+        other.upload_new(&root_a, &label, payload(b"abc")).await,
+        Err(refused)
+    );
+    assert!(DisplayName::new("../private.txt").is_err());
+    let original = b"abc";
+    let independent = hex(&Sha256::digest(original));
+    // The test uses only the typed client to upload the payload, not the
+    // earlier raw HTTP provisioning helper.
+    let receipt = client
+        .upload_new(&root_a, &label, payload(original))
+        .await
+        .unwrap();
+    assert_eq!(receipt.size_bytes, 3);
+    assert_eq!(receipt.source_digest.as_str(), independent);
+    assert!(matches!(
+        client.download(&receipt.id).await,
+        Err(ClientError::Refused)
+    ));
+    assert_eq!(
+        client.upload_new(&root_a, &label, payload(original)).await,
+        Err(refused),
+        "old folder observation was consumed"
+    );
+    let files = client.files(&root_a).await.unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].id, receipt.id);
+    assert_eq!(files[0].label, label);
+    assert_eq!(files[0].size_bytes, Some(3));
+    assert!(matches!(
+        other.download(&receipt.id).await,
+        Err(ClientError::Refused)
+    ));
+    let download = client.download(&receipt.id).await.unwrap();
+    assert_eq!(&download.bytes[..], original);
+    assert_eq!(download.digest.as_str(), independent);
+    assert_eq!(
+        hex(&Sha256::digest(&*download.bytes)),
+        independent,
+        "roundtrip hash matches the independent original"
+    );
+    let collision = DisplayName::new("DOCUMENT.txt").unwrap();
+    assert_eq!(
+        client.upload_new(&root_a, &collision, payload(b"x")).await,
+        Err(refused)
+    );
+    let extra = DisplayName::new("too-many.txt").unwrap();
+    assert_eq!(
+        client.upload_new(&root_a, &extra, payload(b"x")).await,
+        Err(UploadError::Rejected(ClientError::Limit))
+    );
+    assert!(!client.has_session());
+    client.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    client.roots().await.unwrap();
+    assert_eq!(client.files(&root_a).await.unwrap().len(), 1);
+    assert!(other.files(&root_b).await.unwrap().is_empty());
+    // Lost transport is not proof of rollback. No automatic replay; a
+    // later explicit login/list must establish fresh authority.
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        other.upload_new(&root_b, &label, payload(b"abc")).await,
+        Err(UploadError::OutcomeUnconfirmed)
+    );
+    assert!(!other.has_session());
+    assert_eq!(
+        other.upload_new(&root_b, &label, payload(b"abc")).await,
+        Err(refused)
+    );
+    let mut reopened = DurableService::reopen(&root).unwrap();
+    let token = reopened.service().login(&a, PASSWORD_A.as_bytes()).unwrap();
+    let mut restored = Vec::new();
+    reopened
+        .service()
+        .download(token.bearer(), &receipt.id, &mut restored)
+        .unwrap();
+    assert_eq!(restored, original);
+    assert_eq!(hex(&Sha256::digest(&restored)), independent);
 }
