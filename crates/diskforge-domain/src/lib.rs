@@ -2,6 +2,7 @@
 mod aggregates;
 mod duplicates;
 pub mod fileforge;
+pub mod storage_health;
 pub use aggregates::{
     aggregate_entries, FolderAggregate, ScanAggregates, SizeTotals, TypeAggregate,
 };
@@ -141,3 +142,5 @@ impl Inventory for FixtureInventory {
 pub mod syncforge;
 
 pub mod homecloud;
+
+pub mod application_inventory;

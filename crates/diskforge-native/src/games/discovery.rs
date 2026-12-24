@@ -634,6 +634,7 @@ mod tests {
             clients: vec![],
             source: "D:\\Test\\steamapps".into(),
             complete: true,
+            observed_unix_seconds: Some(123),
         };
         assert_eq!(
             status(&[report.clone()], &[], GameClient::Steam),
