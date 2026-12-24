@@ -117,6 +117,12 @@ impl NativeScanState {
             .as_ref()
             .filter(|s| s.scan_id == scan_id && s.status == "completed" && !s.cached)
             .ok_or("Effectuez d'abord un nouveau scan natif du dossier.")?;
+        if !PathBuf::from(&snapshot.root)
+            .components()
+            .any(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err("Choisissez explicitement un sous-dossier à vérifier ; le volume ne permet pas de lire les contenus.".into());
+        }
         let report = ScanReport {
             root: PathBuf::from(&snapshot.root),
             status: ScanStatus::Completed,
