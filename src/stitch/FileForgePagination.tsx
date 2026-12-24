@@ -1,7 +1,8 @@
 import { FileForgeEditControls, type EditControls } from "./FileForgeEditControls";
 import {useEffect,useMemo,useState} from "react";
 import {ChevronLeft, ChevronRight, Folder, File, Link2} from "lucide-react";
-import {fixtureCatalog,FIXTURE_ROOT,isFileItem,type EntryRef,type FileCatalog,type FileDetailsCatalog,type ListPage} from "./fileForgeCatalog";
+import {fixtureCatalog,FIXTURE_ROOT,isFileItem,type EntryRef,type FileCatalog,type FileDetailsCatalog,type FileItem,type ListPage} from "./fileForgeCatalog";
+import {displayedEntries,entryName,type LibraryFilter,type PageSort} from "./fileForgeIntelligence";
 import {FileForgeMetadata} from "./FileForgeMetadata";
 import {FileForgePresentation,type FileForgeViewMode} from "./fileforge/FileForgePresentation";
 
@@ -17,6 +18,12 @@ export function FileForgePagination({catalog,rootId,mode,detailsCatalog,initialP
   const activeDetails=detailsCatalog===catalog?detailsCatalog:undefined;
   const [parent,setParent]=useState<EntryRef|null>(initialParent?.root_id===rootId?initialParent:null);
   const [offset,setOffset]=useState(0);
+  const [query,setQuery]=useState("");
+  const [library,setLibrary]=useState<LibraryFilter>("all");
+  const [sort,setSort]=useState<PageSort>("original");
+  const [favorites,setFavorites]=useState<FileItem[]>([]);
+  const scopedFavorites=favorites.filter(item=>item.entry_ref.root_id===rootId);
+  const toggleFavorite=(item:FileItem)=>setFavorites(v=>v.some(old=>old.entry_ref.root_id===item.entry_ref.root_id&&old.entry_ref.id===item.entry_ref.id)?v.filter(old=>old.entry_ref.root_id!==item.entry_ref.root_id||old.entry_ref.id!==item.entry_ref.id):[...v,{...item}]);
   const [presentationMode,setPresentationMode]=useState<FileForgeViewMode>("list");
   const [selected,setSelected]=useState<EntryRef|null>(null);
   const [detailRevision,setDetailRevision]=useState(0);
@@ -35,8 +42,9 @@ export function FileForgePagination({catalog,rootId,mode,detailsCatalog,initialP
     });
     return()=>{active=false;};
   },[catalog,rootId,parent,offset,retry,requestKey]);
-  const enter=(ref:EntryRef|null)=>{setParent(ref);setSelected(null);setDetailRevision(v=>v+1);setOffset(0);setRetry(v=>v+1);};
+  const enter=(ref:EntryRef|null)=>{setQuery("");setLibrary("all");setParent(ref);setSelected(null);setDetailRevision(v=>v+1);setOffset(0);setRetry(v=>v+1);};
   const page=result?.page;
+  const visible=page?displayedEntries(page.items,query,library,sort):[];
   // Only an explicitly fictional composition can enable the new grid.
   // Never reuse this fixture visual on a native route or start another list request.
   const grid=mode==="fixture"&&presentationMode==="grid";
@@ -52,19 +60,29 @@ export function FileForgePagination({catalog,rootId,mode,detailsCatalog,initialP
       <button type="button" className={button} disabled={!parent} onClick={()=>enter(null)}>Revenir à la racine</button>
       </div>
     </header>
-    {mode==="native"&&edits&&page&&<FileForgeEditControls controls={edits} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={page.items.find(item=>item.entry_ref.id===selected?.id&&item.entry_ref.root_id===selected?.root_id)??null}/>}
+    <div className="flex flex-col gap-gutter-xs">
+      <div className="flex flex-wrap gap-gutter-sm">
+        <label className="flex flex-col gap-gutter-xs">Filtrer cette page<input className={button+" bg-transparent"} value={query} onChange={event=>setQuery(event.target.value)} type="search" placeholder="Nom ou chemin observé"/></label>
+        <label className="flex flex-col gap-gutter-xs">Trier cette page<select className={button+" bg-transparent"} value={sort} onChange={event=>setSort(event.target.value as PageSort)}><option value="original">Ordre du catalogue</option><option value="name">Nom</option><option value="size">Taille décroissante</option></select></label>
+        <label className="flex flex-col gap-gutter-xs">Bibliothèques repérées<select className={button+" bg-transparent"} value={library} onChange={event=>setLibrary(event.target.value as LibraryFilter)}><option value="all">Toutes</option><option value="games">Jeux (indices)</option><option value="projects">Projets (indices)</option><option value="documents">Documents</option><option value="large">Fichiers ≥ 1 Gio</option></select></label>
+      </div>
+      <p className={muted+" text-body-sm"}>Filtrage instantané des seules entrées déjà affichées sur cette page, pas de recherche récursive. Les bibliothèques sont des indices fondés sur leurs noms, extensions et tailles observées.</p>
+      {page&&<p role="status">{visible.length} résultat(s) sur {page.items.length} entrées de la page.</p>}
+      {scopedFavorites.length>0&&<div role="group" aria-label="Favoris de la session" className="flex flex-wrap gap-gutter-xs">{scopedFavorites.map(item=><span key={item.entry_ref.id} className="inline-flex gap-gutter-xs"><button className={button} type="button" onClick={()=>enter(item.entry_ref)}>{entryName(item)}</button><button className={button} type="button" aria-label={"Retirer le favori "+entryName(item)} onClick={()=>toggleFavorite(item)}>×</button></span>)}</div>}
+    </div>
+    {mode==="native"&&edits&&page&&<FileForgeEditControls controls={edits} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={visible.find(item=>item.entry_ref.id===selected?.id&&item.entry_ref.root_id===selected?.root_id)??null}/>}
     <FileForgeMetadata catalog={activeDetails} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={selected?.root_id===rootId?selected:null} onNavigate={enter} revision={detailRevision}/>
     {!result&&<p role="status" aria-busy="true">Chargement…</p>}
     {result?.error&&<div role="alert" className="p-gutter-md rounded border border-light-error dark:border-dark-error"><p>{result.error}</p><button className={button} type="button" onClick={()=>setRetry(v=>v+1)}>Réessayer</button></div>}
     {page&&<>
-      {!grid&&page.items.length===0&&<p role="status">Aucune entrée disponible sur cette page.</p>}
-      {grid?<FileForgePresentation state={{kind:"ready",items:page.items}} mode="grid" onModeChange={setPresentationMode} showModePicker={false} selectedRef={selected} onSelect={inspect} onEnter={enter} onInspect={activeDetails?inspect:undefined}/>:<div className="overflow-auto"><table className="w-full text-left text-body-sm">
+      {!grid&&visible.length===0&&<p role="status">Aucune entrée disponible sur cette page.</p>}
+      {grid?<FileForgePresentation state={{kind:"ready",items:visible}} mode="grid" onModeChange={setPresentationMode} showModePicker={false} selectedRef={selected} onSelect={inspect} onEnter={enter} onInspect={activeDetails?inspect:undefined}/>:<div className="overflow-auto"><table className="w-full text-left text-body-sm">
         <thead className={muted+" text-label-sm"}><tr><th scope="col" className="p-gutter-sm">Nom affiché</th><th scope="col" className="p-gutter-sm">Type</th><th scope="col" className="p-gutter-sm">Taille logique</th><th scope="col" className="p-gutter-sm">Métadonnées</th></tr></thead>
-        <tbody>{page.items.map(item=><tr data-fileforge-row="" key={item.entry_ref.id} className="border-t border-light-outline-variant dark:border-dark-outline-variant">
+        <tbody>{visible.map(item=><tr data-fileforge-row="" key={item.entry_ref.id} className="border-t border-light-outline-variant dark:border-dark-outline-variant">
           <td className="p-gutter-sm break-all">{item.kind==="directory"?<button type="button" className="text-accent flex items-center gap-gutter-sm text-left focus-visible:ring-2 focus-visible:ring-accent" onClick={()=>enter(item.entry_ref)}><Folder aria-hidden="true" className="w-4 h-4 shrink-0"/>{item.display_path}</button>:<span className="flex items-center gap-gutter-sm">{item.kind==="symlink"?<Link2 aria-hidden="true" className="w-4 h-4"/>:<File aria-hidden="true" className="w-4 h-4"/>}{item.display_path}</span>}</td>
           <td className="p-gutter-sm">{item.kind==="directory"?"Dossier":item.kind==="file"?"Fichier":item.kind==="symlink"?"Lien non suivi":"Autre"}</td>
           <td className="p-gutter-sm font-mono">{item.size_bytes===null?"Indisponible":item.size_bytes.toLocaleString("fr-FR")+" octets"}</td>
-          <td className="p-gutter-sm"><button type="button" data-fileforge-details={item.entry_ref.id} className={button} disabled={!activeDetails} aria-label={"Métadonnées de l’entrée "+item.entry_ref.id} onClick={()=>inspect(item.entry_ref)}>Détails</button></td>
+          <td className="p-gutter-sm"><button type="button" data-fileforge-details={item.entry_ref.id} className={button} disabled={!activeDetails} aria-label={"Métadonnées de l’entrée "+item.entry_ref.id} onClick={()=>inspect(item.entry_ref)}>Détails</button>{item.kind==="directory"&&<button type="button" className={button} aria-label={"Favori "+entryName(item)} aria-pressed={scopedFavorites.some(f=>f.entry_ref.id===item.entry_ref.id)} onClick={()=>toggleFavorite(item)}>★</button>}</td>
         </tr>)}</tbody>
       </table></div>}
       <footer className="flex justify-between items-center flex-wrap gap-gutter-sm">
