@@ -1,10 +1,9 @@
 /**
- * Windows WebView2 must receive HTML DnD instead of Tauri's native file-drop
- * handler for the internal FileForge gesture. Never allow the browser's
+ * Windows WebView2 uses a disabled native file-drop handler. FileForge's
+ * internal pointer gesture does not depend on HTML drag/drop. Never allow the browser's
  * default drop action (navigation/opening external documents) anywhere.
  *
- * Capture cancellation preserves bubbling: FileForge can still inspect its
- * private MIME marker and its in-memory gesture state. No DataTransfer
+ * Capture cancellation preserves bubbling without inspecting the event. No DataTransfer
  * payload, file list, path, IPC or navigation is consulted here.
  */
 export function installDropNavigationGuard(document:Document):()=>void {

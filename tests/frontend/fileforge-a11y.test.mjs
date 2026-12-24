@@ -78,7 +78,7 @@ test("FileForge : filtres accessibles et focus après fermeture d'onglet actif o
   await act(async()=>double.click());
   const left=document.querySelector('[aria-label="Panneau gauche FileForge"]');
   const right=document.querySelector('[aria-label="Panneau droit FileForge"]');
-  const source=left.querySelector('div:not([hidden]) > section[aria-label="FileForge navigation"] button[draggable=true]');
+  const source=left.querySelector('div:not([hidden]) > section[aria-label="FileForge navigation"] button[data-copy-intent-source]');
   assert.ok(source);
   await act(async()=>source.click());
   const destination=[...right.querySelectorAll("button")].find(b=>b.textContent.includes("Marquer ce panneau comme destination"));

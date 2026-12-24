@@ -5,7 +5,7 @@ import {JSDOM} from "jsdom";
 import {createServer} from "vite";
 
 const config=(name)=>JSON.parse(readFileSync(new URL("../../src-tauri/"+name,import.meta.url),"utf8"));
-test("Windows WebView uses HTML DnD without widening any Tauri configuration",()=>{
+test("Windows WebView disables native file-drop without widening any Tauri configuration",()=>{
  const base=config("tauri.conf.json"),windows=config("tauri.windows.conf.json"),installer=config("tauri-installer.conf.json");
  // RFC 7396 arrays replace, not merge: keep every configured window attribute.
  assert.deepEqual(windows,{app:{windows:base.app.windows.map(window=>({...window,dragDropEnabled:false}))}});
