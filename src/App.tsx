@@ -1,3 +1,4 @@
+import {OnboardingHelp} from "./stitch/OnboardingHelp";
 import {TransferResolutionContext} from "./stitch/transferResolutionContext";
 import {NativeSyncForgePreview} from "./stitch/NativeSyncForgePreview";
 import {localSyncPreviewApiFor} from "./stitch/localSyncPreviewApi";
@@ -71,6 +72,8 @@ export default function App({adapter}: {adapter?: NativeApi | null} = {}) {
   const syncPreview=isSyncPreviewRoute&&syncPreviewApi?<NativeSyncForgePreview api={syncPreviewApi} disabled={transfer.busy||transfer.active||transfer.cancelling||transfer.directoryBusy||transfer.syncBusy} onBusyChange={transfer.previewBusy}/>:null;
   return <TransferResolutionContext.Provider value={nativeState.transfer}><div className="min-h-screen flex w-full">
     <Sidebar native={api!==null} page={page} expanded={expanded} toggleSidebar={()=>setExpanded(v=>!v)} appearance={{theme,accent,setTheme,setAccent}} layout="grouped" syncPreviewAvailable={syncPreviewApi!==null} futureRoute={route.kind==="unavailable"?route.entry.route:null}/>
+    <div className="flex-1 min-w-0 flex flex-col">
+    <OnboardingHelp route={route} cap={{native:api!==null,fileForge:(typeof api?.fileForgeApi?.choose==="function"&&typeof api.fileForgeApi.list==="function")||(typeof api?.volumeBrowseApi?.options==="function"&&typeof api.volumeBrowseApi.select==="function"),syncPreview:syncPreviewApi!==null}}/>
     {route.kind==="unavailable" ? storageModuleRoute(route.entry.route)?<StorageModuleScreen route={route.entry.route} preview={syncPreview}/>:<main className="flex-1 min-w-0 p-gutter-xl">
       <section className="rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-lg">
         <h1 className="font-headline text-headline-md">{route.entry.label}</h1>
@@ -78,5 +81,6 @@ export default function App({adapter}: {adapter?: NativeApi | null} = {}) {
         <a href="#/dashboard" className="text-accent underline">Retour au tableau de bord</a>
       </section>
     </main> : api===null ? <View key={route.page} page={route.page} theme={theme} toggleTheme={toggleTheme}/> : <NativeScreen key={route.page} page={route.page} theme={theme} toggleTheme={toggleTheme} state={nativeState}/>}
+    </div>
   </div></TransferResolutionContext.Provider>;
 }
