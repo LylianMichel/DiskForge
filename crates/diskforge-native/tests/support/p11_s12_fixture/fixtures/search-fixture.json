@@ -1,0 +1,56 @@
+{
+  "schema": "fileforge-search-fixture-draft-v1",
+  "notice": "Abstract metadata rows only. IDs, volumes, names and scopes are fictional; no filesystem paths or authority.",
+  "revision": 1,
+  "roots": [
+    {"id":"R1","volume":"V_FAKE_A","opt_in":true,"excluded_parent_ids":["D_PRIVATE"]},
+    {"id":"R2","volume":"V_FAKE_B","opt_in":false,"excluded_parent_ids":[]}
+  ],
+  "directories": [
+    {"id":"D_DOC","root":"R1","parent":null,"name":"Docs"},
+    {"id":"D_PRIVATE","root":"R1","parent":null,"name":"Private"},
+    {"id":"D_PRIVATE_CHILD","root":"R1","parent":"D_PRIVATE","name":"Nested"},
+    {"id":"D_PRIVATE_OLD","root":"R1","parent":null,"name":"Private-old"},
+    {"id":"D_NEST","root":"R1","parent":"D_DOC","name":"Archive"},
+    {"id":"D_OTHER","root":"R2","parent":null,"name":"Docs"}
+  ],
+  "rows": [
+    {"id":"F1","root":"R1","parent":"D_DOC","name":"alpha.txt","extension":"txt","bytes":3,"mtime":100},
+    {"id":"F2","root":"R1","parent":"D_DOC","name":"Report.TXT","extension":"TXT","bytes":10,"mtime":200},
+    {"id":"F3","root":"R1","parent":"D_DOC","name":"README","extension":null,"bytes":0,"mtime":null},
+    {"id":"F4","root":"R1","parent":"D_DOC","name":"unknown.dat","extension":"dat","bytes":null,"mtime":150},
+    {"id":"F5","root":"R1","parent":"D_PRIVATE_CHILD","name":"secret.txt","extension":"txt","bytes":9,"mtime":120},
+    {"id":"F6","root":"R1","parent":"D_PRIVATE_OLD","name":"kept.txt","extension":"txt","bytes":8,"mtime":150},
+    {"id":"F7","root":"R2","parent":"D_OTHER","name":"alpha.txt","extension":"txt","bytes":3,"mtime":100},
+    {"id":"F8","root":"R1","parent":"D_NEST","name":"alpha.txt","extension":"txt","bytes":3,"mtime":100},
+    {"id":"F9","root":"R1","parent":"D_DOC","name":"100%.txt","extension":"txt","bytes":5,"mtime":199}
+  ],
+  "queries": [
+    {"id":"Q0","scope":"R1","filters":{},"expected_ids_sorted_by_id":["F1","F2","F3","F4","F6","F8","F9"]},
+    {"id":"Q1","scope":"R1","filters":{"extension":".TXT"},"expected_ids_sorted_by_id":["F1","F2","F6","F8","F9"]},
+    {"id":"Q2","scope":"R1","filters":{"no_extension":true},"expected_ids_sorted_by_id":["F3"]},
+    {"id":"Q3","scope":"R1","filters":{"literal_name_contains":"ALPHA"},"expected_ids_sorted_by_id":["F1","F8"]},
+    {"id":"Q4","scope":"R1","filters":{"literal_name_contains":"%"},"expected_ids_sorted_by_id":["F9"]},
+    {"id":"Q5","scope":"R1","filters":{"modified_from":100,"modified_before":200},"expected_ids_sorted_by_id":["F1","F4","F6","F8","F9"]},
+    {"id":"Q6","scope":"R1","filters":{"min_bytes":3,"max_bytes":5},"expected_ids_sorted_by_id":["F1","F8","F9"]},
+    {"id":"Q7","scope":"R1","filters":{"max_bytes":0},"expected_ids_sorted_by_id":["F3"]},
+    {"id":"Q8","scope":"R1","filters":{"extension":"txt","min_bytes":3,"modified_before":150},"expected_ids_sorted_by_id":["F1","F8"]},
+    {"id":"Q9","scope":"R1","filters":{"literal_name_contains":"absent"},"expected_ids_sorted_by_id":[]}
+  ],
+  "invalid_queries": [
+    {"id":"BAD1","scope":"R1","filters":{"extension":"txt","no_extension":true},"expected":"reject_invalid_filter"},
+    {"id":"BAD2","scope":"R1","filters":{"modified_from":200,"modified_before":200},"expected":"reject_invalid_range"},
+    {"id":"BAD3","scope":"R1","filters":{"min_bytes":10,"max_bytes":3},"expected":"reject_invalid_range"},
+    {"id":"BAD4","scope":"R1","filters":{"extension":"a/b"},"expected":"reject_invalid_extension"},
+    {"id":"BAD5","scope":"R2","filters":{},"expected":"index_unavailable_opt_in_off"},
+    {"id":"BAD6","scope":"UNKNOWN","filters":{},"expected":"reject_unknown_scope"},
+    {"id":"BAD7","scope":"R1","filters":{"max_bytes":9007199254740992},"expected":"reject_unsafe_integer"}
+  ],
+  "future_state_cases": [
+    {"id":"STATE1","action":"confirmed rename F1 alpha.txt to beta.txt; same observed identity","expected":"revision2; F1 old name query absent, beta query F1; cursor revision1 stale"},
+    {"id":"STATE2","action":"intent only to rename F1 without observed success","expected":"revision1 unchanged"},
+    {"id":"STATE3","action":"exclude D_DOC before traversal","expected":"never open or enumerate D_DOC descendants; only F6 visible; revision changes"},
+    {"id":"STATE4","action":"remove index R1 consent/metadata","expected":"no visible R1 index entries after reload; old revision stale; no scan implicit; files unchanged"},
+    {"id":"STATE5","action":"late result from cancelled previous generation","expected":"ignore; no resurrection of excluded or purged rows"}
+  ]
+}
