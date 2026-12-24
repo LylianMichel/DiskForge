@@ -188,6 +188,29 @@ jobs:
           if (-not ($listed -match 'windows_login::tests::exact_trust_requires_matching_fingerprint_and_loopback') -or -not ($listed -match 'windows_login::tests::template_has_only_blank_account_and_password_edits') -or -not ($listed -match 'windows_login::tests::native_modal_reservation_reentrance_unwind_and_expiry_fail_closed')) { throw 'Tests natifs HomeCloud absents' }
           cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features native-windows-login --lib windows_login::tests
           if ($LASTEXITCODE -ne 0) { throw 'Tests non interactifs HomeCloud natif échoués' }
+      - name: Tester la lecture CA HomeCloud Windows ARM64 (fixtures NTFS dédiées)
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/diskforge-homecloud/target
+          DFU_CA_FIXTURE: hosted-ntfs-v1
+        run: |
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Fixture CA autorisée uniquement sur runner Windows hébergé' }
+          $testNames = @(
+            'windows_ca::tests::lexical_contract_and_pem_envelope_refuse_ambiguous_inputs',
+            'windows_ca::tests::actual_selected_file_is_bounded_and_refuses_hardlinks_and_ads',
+            'windows_ca::tests::actual_selected_file_refuses_final_and_ancestor_reparse_points'
+          )
+          $listed = cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features native-windows-login --lib windows_ca::tests -- --list
+          if ($LASTEXITCODE -ne 0) { throw 'Liste tests CA native échouée' }
+          foreach ($name in $testNames) {
+            if (-not ($listed -match ([regex]::Escape($name)))) { throw 'Test CA native obligatoire absent' }
+            $arguments = @('--exact', '--nocapture')
+            if ($name.StartsWith('windows_ca::tests::actual_')) { $arguments += '--ignored' }
+            $executed = cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features native-windows-login --lib $name -- @arguments
+            $exit = $LASTEXITCODE
+            $executed | Write-Output
+            if ($exit -ne 0 -or -not ($executed -match '1 passed; 0 failed')) { throw 'Test CA native obligatoire non réussi (aucun skip autorisé)' }
+          }
       - name: Tester l'hôte HomeCloud candidat, sans IPC ni dialogue interactif
         shell: pwsh
         env:

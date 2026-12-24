@@ -31,7 +31,7 @@ axum = { version = "=0.8.9", default-features = false, features = ["http1","toki
 postgres = { version = "=0.19.15", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation","Win32_System_LibraryLoader","Win32_System_Threading","Win32_UI_Controls","Win32_UI_WindowsAndMessaging"], optional = true }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation","Win32_System_LibraryLoader","Win32_System_Threading","Win32_UI_Controls","Win32_UI_WindowsAndMessaging","Win32_Storage_FileSystem","Win32_System_IO","Win32_Security","Wdk_Foundation","Wdk_Storage_FileSystem"], optional = true }
 
 [features]
 default = []
