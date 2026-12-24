@@ -6,7 +6,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 
 const paths=["dashboard","disques","treemap","explorateur","fichiers-volumineux","doublons","transfert","historique","jeux","rapports"];
-const reserved=["fileforge","recherche","syncforge","synchronisation","sauvegardes","parametres","syncforge/appareils","recherche?mot=foo"];
+const reserved=["fileforge","recherche","syncforge","synchronisation","sauvegardes","homecloud","homecloud/pairing","parametres","syncforge/appareils","recherche?mot=foo"];
 test("coque modulaire : seules les routes historiques sont actives",async()=>{
   const dom=new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>",{url:"http://localhost/#/syncforge"});
   for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"]) {
@@ -25,6 +25,7 @@ test("coque modulaire : seules les routes historiques sont actives",async()=>{
     assert.equal(MODULES.diskforge.available,true);
     assert.equal(MODULES.fileforge.available,false);
     assert.equal(MODULES.syncforge.available,false);
+    assert.equal(MODULES.homecloud.available,false);
     assert.ok(Object.entries(FEATURE_FLAGS).every(([key,v])=>key==="storage"?v===true:v===false));
     assert.ok(Object.isFrozen(FEATURE_FLAGS));
     assert.deepEqual(navigationSections("legacy")[0].entries.map(x=>x.page),paths);
@@ -42,7 +43,7 @@ test("coque modulaire : seules les routes historiques sont actives",async()=>{
       await navigate(route);
       assert.match(document.querySelector("main [role=status]").textContent,/Indisponible/);
       assert.ok(!document.body.textContent.includes("Données fictives"));
-      assert.deepEqual(navPaths(),paths);
+      assert.deepEqual(navPaths().sort(),[...paths].sort());
       assert.equal(document.querySelector('nav [aria-current=page]'),null);
       assert.deepEqual(calls,[]);
     }
@@ -64,7 +65,7 @@ test("coque modulaire : seules les routes historiques sont actives",async()=>{
     assert.match(document.querySelector("h1").textContent,/Explorateur/);
     assert.match(document.querySelector("header").textContent,/Données fictives/);
     assert.equal(document.querySelector('[aria-label="FileForge navigation"]'),null,"FileForge OFF: la fixture ne se monte pas dans l’explorateur historique");
-    assert.deepEqual(navPaths(),paths);
+    assert.deepEqual(navPaths().sort(),[...paths].sort());
   } finally{
     if(root)await act(async()=>root.unmount());
     await server.close();dom.window.close();

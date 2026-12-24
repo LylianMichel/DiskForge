@@ -2,9 +2,23 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Forge Command Center V2 • defaults before the React preferences render. */
+:root {
+  --forge-accent: 163 55 12;
+  --forge-accent-hover: 135 45 12;
+  --forge-light-primary: 163 55 12;
+  --forge-light-on-primary: 252 249 243;
+  --forge-light-primary-container: 244 221 204;
+  --forge-light-on-primary-container: 108 39 14;
+  --forge-dark-primary: 249 115 22;
+  --forge-dark-on-primary: 12 14 18;
+  --forge-dark-primary-container: 52 17 0;
+  --forge-dark-on-primary-container: 255 182 144;
+}
+:root.dark { --forge-accent: 249 115 22; --forge-accent-hover: 251 146 60; }
 @layer base {
   body { @apply bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased; }
-  button, a, input, select { @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent; }
+  button, a, input, select, summary { @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent; }
 }
 [hidden] { display: none !important; }
 @media (prefers-reduced-motion: reduce) {
@@ -13,6 +27,12 @@
 @media (max-width: 1000px) {
   #root > div > div > header { height:auto; min-height:56px; padding-block:8px; flex-wrap:wrap; }
 }
-nav a[aria-current="page"] svg { color: #F97316; }
+nav a[aria-current="page"] svg { color: rgb(var(--forge-accent)); }
 #app-sidebar.w-16 > div > div:first-child { padding-inline: 8px; }
 #app-sidebar.w-16 nav a { justify-content:center; padding-inline:8px; }
+
+.appearance-panel summary::-webkit-details-marker { display:none; }
+.appearance-panel summary { list-style:none; }
+.appearance-panel[open] summary { border-bottom:1px solid; border-color:inherit; }
+#app-sidebar { position:sticky; top:0; max-height:100vh; min-height:100vh; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; }
+#app-sidebar nav a[aria-current="page"] { box-shadow:inset 2px 0 rgb(var(--forge-accent)); }

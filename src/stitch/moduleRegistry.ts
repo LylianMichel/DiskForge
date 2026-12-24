@@ -1,6 +1,6 @@
 import type { Page } from "./viewState";
 
-export type ModuleId = "diskforge" | "fileforge" | "syncforge";
+export type ModuleId = "diskforge" | "fileforge" | "syncforge" | "homecloud";
 export type NavigationGroup = "Analyse" | "Fichiers" | "Opérations" | "Synchronisation" | "Intégrations" | "Préférences";
 export type NavigationLayout = "legacy" | "grouped";
 type LegacyEntry = { page: Page; label: string; group: NavigationGroup; module: "diskforge" };
@@ -10,6 +10,7 @@ export const MODULES = Object.freeze({
   diskforge: Object.freeze({ label: "DiskForge", available: true }),
   fileforge: Object.freeze({ label: "FileForge", available: false }),
   syncforge: Object.freeze({ label: "SyncForge", available: false }),
+  homecloud: Object.freeze({ label: "HomeCloud", available: false }),
 });
 
 // This is release configuration, not permissions or user preferences.
@@ -20,6 +21,7 @@ export const FEATURE_FLAGS = Object.freeze({
   file_index: false,
   native_trash: false,
   syncforge: false,
+  homecloud: false,
   sync_pairing: false,
   sync_remote_delete: false,
   backup_versions: false,
@@ -47,6 +49,7 @@ const FUTURE_NAVIGATION: readonly FutureEntry[] = [
   {route:"syncforge",label:"SyncForge",group:"Synchronisation",module:"syncforge",reason:"Le module de synchronisation n’est pas encore disponible."},
   {route:"synchronisation",label:"Synchronisation",group:"Synchronisation",module:"syncforge",reason:"La synchronisation n’est pas encore disponible."},
   {route:"sauvegardes",label:"Sauvegardes",group:"Synchronisation",module:"syncforge",reason:"La gestion des versions de sauvegarde n’est pas encore disponible."},
+  {route:"homecloud",label:"HomeCloud",group:"Intégrations",module:"homecloud",reason:"Le stockage réseau HomeCloud n’est pas encore disponible."},
   {route:"parametres",label:"Paramètres",group:"Préférences",module:"diskforge",reason:"Cette nouvelle vue n’est pas encore disponible."},
 ];
 const GROUPS: readonly NavigationGroup[] = ["Analyse","Fichiers","Opérations","Synchronisation","Intégrations","Préférences"];

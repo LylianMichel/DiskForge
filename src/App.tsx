@@ -1,3 +1,4 @@
+import {applyAppearance,readAppearance,saveAppearance,type Accent} from "./stitch/appearance";
 import { useEffect, useRef, useState } from "react";
 import { detectNative, nativeApi, type NativeApi } from "./stitch/nativeApi";
 import { useNative } from "./stitch/useNative";
@@ -22,9 +23,7 @@ import { defaultSelection, ViewContext, type Page, type Theme, type ViewStatus }
 const pages = { dashboard: Dashboard, disques: Disques, treemap: Treemap, explorateur: Explorateur,
   "fichiers-volumineux": Fichiers, doublons: Doublons, transfert: Transfert, historique: Historique, jeux: GamesDemo, rapports: ReportsDemo };
 function currentRoute():ShellRoute { return resolveShellRoute(location.hash); }
-function getTheme():Theme {
-  try { return localStorage.getItem("diskforge-theme") === "light" ? "light" : "dark"; } catch { return "dark"; }
-}
+
 
 function View({page,theme,toggleTheme}:{page:Page;theme:Theme;toggleTheme:()=>void}) {
   const [state,setState] = useState<ViewStatus>("normal");
@@ -52,14 +51,15 @@ export default function App({adapter}: {adapter?: NativeApi | null} = {}) {
   // the existing shell is visited, keep its state/polling alive across navigation.
   const [nativeStarted,setNativeStarted] = useState(()=>route.kind==="legacy");
   const nativeState = useNative(nativeStarted ? api : null);
-  const [theme,setTheme] = useState(getTheme);
+  const [theme,setTheme] = useState(()=>readAppearance().theme);
+  const [accent,setAccent]=useState<Accent>(()=>readAppearance().accent);
   const [expanded,setExpanded] = useState(true);
   useEffect(()=>{const update=()=>{const next=currentRoute();if(next.kind==="legacy")setNativeStarted(true);setRoute(next);};window.addEventListener("hashchange",update);return ()=>window.removeEventListener("hashchange",update);},[]);
-  useEffect(()=>{document.documentElement.classList.toggle("dark",theme==="dark");try{localStorage.setItem("diskforge-theme",theme);}catch{/* storage indisponible */}},[theme]);
+  useEffect(()=>{applyAppearance(theme,accent);saveAppearance(theme,accent);},[theme,accent]);
   const toggleTheme=()=>setTheme(v=>v==="dark"?"light":"dark");
   const page=route.kind==="legacy"?route.page:null;
   return <div className="min-h-screen flex w-full">
-    <Sidebar native={api!==null} page={page} expanded={expanded} toggleSidebar={()=>setExpanded(v=>!v)}/>
+    <Sidebar native={api!==null} page={page} expanded={expanded} toggleSidebar={()=>setExpanded(v=>!v)} appearance={{theme,accent,setTheme,setAccent}} layout="grouped"/>
     {route.kind==="unavailable" ? <main className="flex-1 min-w-0 p-gutter-xl">
       <section className="rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-lg">
         <h1 className="font-headline text-headline-md">{route.entry.label}</h1>
