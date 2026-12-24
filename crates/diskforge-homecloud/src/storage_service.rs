@@ -1,0 +1,2664 @@
+//! Local Linux-only direct service using existing session and metadata authority.
+//! No IPC, route, server or automatic filesystem discovery.
+use crate::{
+    accounts::AccountStore,
+    blob_store::{BlobError, BlobStore, PendingBlob},
+    local_service::{FolderView, LocalError, LocalService},
+    metadata::{FileObservation, FolderObservation, FolderRow, MetadataError, OrganizationError},
+    sessions::SessionToken,
+    share_audit::{ShareAction, ShareAudit, ShareAuditEvent},
+    shares::{CreatedShare, GrantId, ShareError, SharePermission, ShareStore},
+};
+use cap_std::fs::Dir;
+use diskforge_domain::{
+    homecloud::contract::{AccountId, BlobId, DisplayName, FileId, FolderId, VersionId},
+    syncforge::sync_contract::Digest,
+};
+use std::{
+    collections::BTreeMap,
+    io::{Read, Write},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StorageError {
+    Refused,
+    Limit,
+    Interrupted,
+    Integrity,
+    Unavailable,
+}
+impl From<LocalError> for StorageError {
+    fn from(error: LocalError) -> Self {
+        match error {
+            LocalError::Refused => Self::Refused,
+            LocalError::Unavailable => Self::Unavailable,
+        }
+    }
+}
+impl From<MetadataError> for StorageError {
+    fn from(error: MetadataError) -> Self {
+        match error {
+            MetadataError::Refused => Self::Refused,
+            MetadataError::Quota => Self::Limit,
+            MetadataError::Unavailable => Self::Unavailable,
+        }
+    }
+}
+impl From<BlobError> for StorageError {
+    fn from(error: BlobError) -> Self {
+        match error {
+            BlobError::Refused | BlobError::Collision => Self::Refused,
+            BlobError::Limit => Self::Limit,
+            BlobError::Interrupted => Self::Interrupted,
+            BlobError::Integrity => Self::Integrity,
+            BlobError::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UploadResult {
+    pub file: FileId,
+    pub size_bytes: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DownloadResult {
+    pub label: DisplayName,
+    pub size_bytes: u64,
+}
+
+// Upload reference is opaque and must be resolved only through the session
+// and exact reservation scope; possession alone carries no permission.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UploadRef(BlobId);
+impl UploadRef {
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+    pub fn new(opaque: &str) -> Result<Self, StorageError> {
+        if opaque.len() != 32
+            || !opaque
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            return Err(StorageError::Refused);
+        }
+        Ok(Self(
+            BlobId::new(opaque).map_err(|_| StorageError::Refused)?,
+        ))
+    }
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UploadProgress {
+    pub reference: UploadRef,
+    pub received: u64,
+    pub expected: u64,
+    pub prefix_sha256: String,
+}
+struct PendingTransfer {
+    owner: AccountId,
+    folder: FolderId,
+    label: DisplayName,
+    expected_hash: Digest,
+    version_target: Option<(FileId, u64)>,
+    stage: PendingBlob,
+}
+
+pub struct StorageService {
+    local: LocalService,
+    blobs: BlobStore,
+    pending: BTreeMap<BlobId, PendingTransfer>,
+    shares: ShareStore,
+    share_audit: ShareAudit,
+}
+
+impl StorageService {
+    pub fn isolated(accounts: AccountStore, directory: Dir) -> Result<Self, StorageError> {
+        Ok(Self {
+            local: LocalService::isolated(accounts)?,
+            blobs: BlobStore::from_dir(directory)?,
+            pending: BTreeMap::new(),
+            shares: ShareStore::default(),
+            share_audit: ShareAudit::default(),
+        })
+    }
+    // Trusted local maintenance path only, intentionally not exposed through IPC.
+    pub(crate) fn capture_backup(
+        &mut self,
+        destination: Dir,
+        confirmed: bool,
+    ) -> Result<crate::backup::BackupReceipt, crate::backup::BackupError> {
+        if !self.pending.is_empty() {
+            return Err(crate::backup::BackupError::Refused);
+        }
+        let dest =
+            BlobStore::from_dir(destination).map_err(|_| crate::backup::BackupError::Refused)?;
+        crate::backup::capture(&mut self.local.metadata, &self.blobs, &dest, confirmed)
+    }
+    /// Trusted local recovery only: re-provisioned identities explicitly
+    /// provided by trusted maintenance caller; no secrets restored.
+    pub(crate) fn restore_backup(
+        accounts: AccountStore,
+        archive: Dir,
+        destination: Dir,
+        receipt: &crate::backup::BackupReceipt,
+        confirmed: bool,
+    ) -> Result<Self, crate::backup::BackupError> {
+        use crate::backup::BackupError;
+        let source = BlobStore::from_dir(archive).map_err(|_| BackupError::Refused)?;
+        let dest = BlobStore::from_dir(destination).map_err(|_| BackupError::Refused)?;
+        let metadata = crate::backup::restore(&source, &dest, receipt, &accounts, confirmed)?;
+        // New isolated session, share and audit state; never resurrect tokens.
+        Ok(Self {
+            local: LocalService {
+                sessions: crate::sessions::SessionService::new(accounts),
+                metadata,
+            },
+            blobs: dest,
+            pending: BTreeMap::new(),
+            shares: ShareStore::default(),
+            share_audit: ShareAudit::default(),
+        })
+    }
+    pub fn login(
+        &mut self,
+        account: &AccountId,
+        password: &[u8],
+    ) -> Result<SessionToken, StorageError> {
+        Ok(self.local.login(account, password)?)
+    }
+    pub fn roots(&mut self, bearer: &[u8]) -> Result<Vec<FolderRow>, StorageError> {
+        Ok(self.local.roots(bearer)?)
+    }
+    pub fn files(&mut self, bearer: &[u8], folder: &FolderId) -> Result<FolderView, StorageError> {
+        Ok(self.local.files(bearer, folder)?)
+    }
+    pub fn observe_folder(
+        &mut self,
+        bearer: &[u8],
+        id: &FolderId,
+    ) -> Result<FolderObservation, OrganizationError> {
+        self.local.observe_folder(bearer, id)
+    }
+    pub fn observe_file(
+        &mut self,
+        bearer: &[u8],
+        id: &FileId,
+    ) -> Result<FileObservation, OrganizationError> {
+        self.local.observe_file(bearer, id)
+    }
+    pub fn create_folder(
+        &mut self,
+        bearer: &[u8],
+        parent: Option<&FolderId>,
+        label: &str,
+    ) -> Result<FolderObservation, OrganizationError> {
+        self.local.create_folder(bearer, parent, label)
+    }
+    pub fn organize_folder(
+        &mut self,
+        bearer: &[u8],
+        id: &FolderId,
+        revision: u64,
+        parent: Option<&FolderId>,
+        label: &str,
+    ) -> Result<FolderObservation, OrganizationError> {
+        self.local
+            .organize_folder(bearer, id, revision, parent, label)
+    }
+    pub fn organize_file(
+        &mut self,
+        bearer: &[u8],
+        id: &FileId,
+        revision: u64,
+        parent: &FolderId,
+        label: &str,
+    ) -> Result<FileObservation, OrganizationError> {
+        self.local
+            .organize_file(bearer, id, revision, parent, label)
+    }
+
+    pub fn browse_catalog(
+        &mut self,
+        bearer: &[u8],
+        request: &crate::metadata::CatalogRequest,
+    ) -> Result<crate::metadata::CatalogPage, OrganizationError> {
+        self.local.browse_catalog(bearer, request)
+    }
+
+    pub fn list_versions(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+    ) -> Result<Vec<crate::metadata::VersionObservation>, OrganizationError> {
+        self.local.list_versions(bearer, file)
+    }
+    pub fn list_trash(
+        &mut self,
+        bearer: &[u8],
+    ) -> Result<Vec<crate::metadata::TrashObservation>, OrganizationError> {
+        self.local.list_trash(bearer)
+    }
+    pub fn trash_file(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+        revision: u64,
+        confirmed: bool,
+    ) -> Result<crate::metadata::TrashObservation, OrganizationError> {
+        self.local.trash_file(bearer, file, revision, confirmed)
+    }
+
+    pub fn begin_version_upload(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+        revision: u64,
+        size: u64,
+        expected_hash: &str,
+    ) -> Result<UploadProgress, StorageError> {
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(LocalError::from)?;
+        let observed = self
+            .local
+            .metadata
+            .observe_file(&owner, file)
+            .map_err(|_| StorageError::Refused)?;
+        if observed.revision != revision {
+            return Err(StorageError::Refused);
+        }
+        self.local
+            .metadata
+            .list_versions(&owner, file)
+            .map_err(|_| StorageError::Refused)?;
+        let hash = Digest::new(expected_hash).map_err(|_| StorageError::Refused)?;
+        let id = BlobStore::fresh_id()?;
+        self.local
+            .metadata
+            .reserve_upload(&owner, &observed.folder, &id, size)?;
+        let mut stage = self.blobs.stage(id.clone(), size)?;
+        let prefix_sha256 = self.blobs.prefix_proof(&mut stage)?;
+        let progress = UploadProgress {
+            reference: UploadRef(id.clone()),
+            received: 0,
+            expected: size,
+            prefix_sha256,
+        };
+        self.pending.insert(
+            id,
+            PendingTransfer {
+                owner,
+                folder: observed.folder,
+                label: observed.label,
+                expected_hash: hash,
+                version_target: Some((file.clone(), revision)),
+                stage,
+            },
+        );
+        Ok(progress)
+    }
+
+    /// Restore a selected immutable version to an explicitly chosen free label.
+    /// No replacement, filesystem path, quota refund or physical deletion.
+    pub fn restore_trash(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+        revision: u64,
+        version: &VersionId,
+        target: &FolderId,
+        label: &str,
+        confirmed: bool,
+    ) -> Result<FileObservation, OrganizationError> {
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(|_| OrganizationError::Refused)?;
+        let label = DisplayName::new(label).map_err(|_| OrganizationError::Refused)?;
+        let plan = self
+            .local
+            .metadata
+            .prepare_restore(&owner, file, revision, version, target, &label, confirmed)?;
+        // Read immutable committed bytes and verify SHA-256 before changing metadata.
+        self.blobs
+            .read_verified(&plan.blob, plan.bytes, &plan.hash)
+            .map_err(|_| OrganizationError::Refused)?;
+        if self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(|_| OrganizationError::Refused)?
+            != owner
+        {
+            return Err(OrganizationError::Refused);
+        }
+        self.local.metadata.commit_restore(&owner, &plan)
+    }
+
+    /// Optional, exact-file and exact-revision share, no path or URL.
+    pub fn create_share(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+        revision: u64,
+        ttl: std::time::Duration,
+        confirmed: bool,
+    ) -> Result<CreatedShare, ShareError> {
+        let result = self.create_share_inner(bearer, file, revision, ttl, confirmed);
+        if result.is_err() {
+            self.share_audit.refused();
+        }
+        result
+    }
+    fn create_share_inner(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+        revision: u64,
+        ttl: std::time::Duration,
+        confirmed: bool,
+    ) -> Result<CreatedShare, ShareError> {
+        if !confirmed {
+            return Err(ShareError::Refused);
+        }
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(|_| ShareError::Refused)?;
+        let current = self
+            .local
+            .metadata
+            .observe_file(&owner, file)
+            .map_err(|_| ShareError::Refused)?;
+        if current.revision != revision {
+            return Err(ShareError::Refused);
+        }
+        self.local
+            .metadata
+            .download_info(&owner, file)
+            .map_err(|_| ShareError::Refused)?;
+        let created = self.shares.create(
+            owner.clone(),
+            file.clone(),
+            revision,
+            ttl,
+            std::time::Instant::now(),
+        )?;
+        self.share_audit
+            .record(owner, ShareAction::Created, created.id);
+        Ok(created)
+    }
+
+    /// One exact file only; shared writes are deliberately outside V0.4.
+    /// No grant can authorize enumeration, upload, rename, delete or a path.
+    pub fn shared_download(
+        &mut self,
+        token: &[u8],
+        file: &FileId,
+        permission: SharePermission,
+        output: &mut impl Write,
+    ) -> Result<DownloadResult, ShareError> {
+        let result = self.shared_download_inner(token, file, permission, output);
+        if result.is_err() {
+            self.share_audit.refused();
+        }
+        result
+    }
+    fn shared_download_inner(
+        &mut self,
+        token: &[u8],
+        file: &FileId,
+        permission: SharePermission,
+        output: &mut impl Write,
+    ) -> Result<DownloadResult, ShareError> {
+        if permission != SharePermission::Read {
+            return Err(ShareError::Refused);
+        }
+        let grant = self.shares.resolve(token, std::time::Instant::now())?;
+        if &grant.file != file {
+            return Err(ShareError::Refused);
+        }
+        let observed = self
+            .local
+            .metadata
+            .observe_file(&grant.owner, file)
+            .map_err(|_| ShareError::Refused)?;
+        if observed.revision != grant.revision {
+            return Err(ShareError::Refused);
+        }
+        let (label, id, bytes, hash) = self
+            .local
+            .metadata
+            .download_info(&grant.owner, file)
+            .map_err(|_| ShareError::Refused)?;
+        let data = self
+            .blobs
+            .read_verified(&id, bytes, &hash)
+            .map_err(|_| ShareError::Refused)?;
+        if self.shares.resolve(token, std::time::Instant::now())? != grant {
+            return Err(ShareError::Refused);
+        }
+        let current = self
+            .local
+            .metadata
+            .observe_file(&grant.owner, file)
+            .map_err(|_| ShareError::Refused)?;
+        if current != observed
+            || self
+                .local
+                .metadata
+                .download_info(&grant.owner, file)
+                .map_err(|_| ShareError::Refused)?
+                != (label.clone(), id, bytes, hash)
+        {
+            return Err(ShareError::Refused);
+        }
+        for chunk in data.chunks(64 * 1024) {
+            output
+                .write_all(chunk)
+                .map_err(|_| ShareError::Unavailable)?;
+        }
+        self.share_audit
+            .record(grant.owner, ShareAction::Downloaded, grant.id);
+        Ok(DownloadResult {
+            label,
+            size_bytes: bytes,
+        })
+    }
+
+    /// Revoke one grant using a distinct non-secret ID. Never accept share
+    /// bearer as owner authority; explicit confirmation required.
+    pub fn revoke_share(
+        &mut self,
+        bearer: &[u8],
+        id: GrantId,
+        confirmed: bool,
+    ) -> Result<(), ShareError> {
+        let result = self.revoke_share_inner(bearer, id, confirmed);
+        if result.is_err() {
+            self.share_audit.refused();
+        }
+        result
+    }
+    fn revoke_share_inner(
+        &mut self,
+        bearer: &[u8],
+        id: GrantId,
+        confirmed: bool,
+    ) -> Result<(), ShareError> {
+        if !confirmed {
+            return Err(ShareError::Refused);
+        }
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(|_| ShareError::Refused)?;
+        self.shares.revoke(&owner, id, std::time::Instant::now())?;
+        self.share_audit.record(owner, ShareAction::Revoked, id);
+        Ok(())
+    }
+
+    pub fn share_audit(&mut self, bearer: &[u8]) -> Result<Vec<ShareAuditEvent>, ShareError> {
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(|_| ShareError::Refused)?;
+        Ok(self.share_audit.for_owner(&owner))
+    }
+    pub fn logout(&mut self, bearer: &[u8]) -> Result<(), StorageError> {
+        Ok(self.local.logout(bearer)?)
+    }
+
+    /// Local download to an explicitly supplied writer (not a path). A bounded
+    /// verified buffer is delivered only after all checks; no streaming of
+    /// unauthenticated or corrupt blob data and no output on refusal.
+    pub fn download(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+        output: &mut impl Write,
+    ) -> Result<DownloadResult, StorageError> {
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(LocalError::from)?;
+        let (label, id, bytes, hash) = self.local.metadata.download_info(&owner, file)?;
+        let data = self.blobs.read_verified(&id, bytes, &hash)?;
+        if self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(LocalError::from)?
+            != owner
+        {
+            return Err(StorageError::Refused);
+        }
+        // Reconfirm the exact committed metadata before releasing any bytes.
+        if self.local.metadata.download_info(&owner, file)? != (label.clone(), id, bytes, hash) {
+            return Err(StorageError::Refused);
+        }
+        for chunk in data.chunks(64 * 1024) {
+            output
+                .write_all(chunk)
+                .map_err(|_| StorageError::Interrupted)?;
+        }
+        Ok(DownloadResult {
+            label,
+            size_bytes: bytes,
+        })
+    }
+
+    /// Begin an isolated upload. Reserve quota before stage creation.
+    pub fn begin_upload(
+        &mut self,
+        bearer: &[u8],
+        folder: &FolderId,
+        raw_label: &str,
+        size: u64,
+        expected_hash: &str,
+    ) -> Result<UploadProgress, StorageError> {
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(LocalError::from)?;
+        let label = DisplayName::new(raw_label).map_err(|_| StorageError::Refused)?;
+        let hash = Digest::new(expected_hash).map_err(|_| StorageError::Refused)?;
+        let id = BlobStore::fresh_id()?;
+        self.local
+            .metadata
+            .reserve_upload(&owner, folder, &id, size)?;
+        let mut stage = self.blobs.stage(id.clone(), size)?;
+        let prefix_sha256 = self.blobs.prefix_proof(&mut stage)?;
+        let progress = UploadProgress {
+            reference: UploadRef(id.clone()),
+            received: 0,
+            expected: size,
+            prefix_sha256,
+        };
+        self.pending.insert(
+            id,
+            PendingTransfer {
+                owner,
+                folder: folder.clone(),
+                label,
+                expected_hash: hash,
+                version_target: None,
+                stage,
+            },
+        );
+        Ok(progress)
+    }
+
+    /// Resume/append only an exact owner reservation and matching offset/hash.
+    /// A valid short EOF is paused; an I/O failure poisons the stage.
+    pub fn append_upload(
+        &mut self,
+        bearer: &[u8],
+        reference: &UploadRef,
+        offset: u64,
+        prefix_sha256: &str,
+        input: &mut impl Read,
+    ) -> Result<UploadProgress, StorageError> {
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(LocalError::from)?;
+        let (folder, size) = self.local.metadata.reserved_upload(&owner, &reference.0)?;
+        let pending = self
+            .pending
+            .get_mut(&reference.0)
+            .ok_or(StorageError::Refused)?;
+        if pending.owner != owner
+            || pending.folder != folder
+            || pending.stage.expected != size
+            || pending.stage.written != offset
+        {
+            return Err(StorageError::Refused);
+        }
+        let proof = Digest::new(prefix_sha256).map_err(|_| StorageError::Refused)?;
+        if self.blobs.prefix_proof(&mut pending.stage)? != proof.as_str() {
+            return Err(StorageError::Integrity);
+        }
+        self.blobs.append_stream(&mut pending.stage, input)?;
+        let next = self.blobs.prefix_proof(&mut pending.stage)?;
+        Ok(UploadProgress {
+            reference: reference.clone(),
+            received: pending.stage.written,
+            expected: size,
+            prefix_sha256: next,
+        })
+    }
+
+    /// Incomplete stages never publish. A successful commit consumes the
+    /// process-local staging state; SQL collision leaves a charged orphan,
+    /// not accessible metadata. Reconciliation after restart is future work.
+    pub fn finish_upload(
+        &mut self,
+        bearer: &[u8],
+        reference: &UploadRef,
+    ) -> Result<UploadResult, StorageError> {
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(LocalError::from)?;
+        let (folder, size) = self.local.metadata.reserved_upload(&owner, &reference.0)?;
+        let pending = self
+            .pending
+            .get(&reference.0)
+            .ok_or(StorageError::Refused)?;
+        if pending.owner != owner || pending.folder != folder || pending.stage.expected != size {
+            return Err(StorageError::Refused);
+        }
+        if pending.stage.poisoned || pending.stage.written != size {
+            return Err(StorageError::Interrupted);
+        }
+        let pending = self
+            .pending
+            .remove(&reference.0)
+            .ok_or(StorageError::Refused)?;
+        let verified = self
+            .blobs
+            .verify_publish(pending.stage, &pending.expected_hash)?;
+        // The verification may take time. If the session expired during
+        // hash/rename, keep the charged blob orphaned and never expose metadata.
+        if self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(LocalError::from)?
+            != owner
+        {
+            return Err(StorageError::Refused);
+        }
+
+        let version = VersionId::new(BlobStore::fresh_id()?.as_str())
+            .map_err(|_| StorageError::Unavailable)?;
+        let file = if let Some((file, revision)) = pending.version_target {
+            self.local
+                .metadata
+                .commit_new_version(&owner, &file, revision, &version, verified)
+                .map_err(|error| match error {
+                    OrganizationError::Limit => StorageError::Limit,
+                    OrganizationError::Unavailable => StorageError::Unavailable,
+                    _ => StorageError::Refused,
+                })?;
+            file
+        } else {
+            let file = FileId::new(BlobStore::fresh_id()?.as_str())
+                .map_err(|_| StorageError::Unavailable)?;
+            self.local.metadata.commit_verified_upload(
+                &owner,
+                &folder,
+                &pending.label,
+                &file,
+                &version,
+                verified,
+            )?;
+            file
+        };
+        Ok(UploadResult {
+            file,
+            size_bytes: size,
+        })
+    }
+
+    /// Abandon in-process state explicitly; do not delete the file or
+    /// refund capacity without a separate verified reconciliation.
+    pub fn abandon_upload(
+        &mut self,
+        bearer: &[u8],
+        reference: &UploadRef,
+    ) -> Result<(), StorageError> {
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(LocalError::from)?;
+        let (folder, size) = self.local.metadata.reserved_upload(&owner, &reference.0)?;
+        let pending = self
+            .pending
+            .get(&reference.0)
+            .ok_or(StorageError::Refused)?;
+        if pending.owner != owner || pending.folder != folder || pending.stage.expected != size {
+            return Err(StorageError::Refused);
+        }
+        self.pending.remove(&reference.0);
+        Ok(())
+    }
+
+    /// One-shot adapter delegates the exact same state machine.
+    pub fn upload(
+        &mut self,
+        bearer: &[u8],
+        folder: &FolderId,
+        raw_label: &str,
+        size: u64,
+        expected_hash: &str,
+        input: &mut impl Read,
+    ) -> Result<UploadResult, StorageError> {
+        let started = self.begin_upload(bearer, folder, raw_label, size, expected_hash)?;
+        let next =
+            self.append_upload(bearer, &started.reference, 0, &started.prefix_sha256, input)?;
+        self.finish_upload(bearer, &next.reference)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::blob_store::tests::{proof, RootFixture};
+    pub(crate) const PASSWORD_A: &[u8] = b"fixture-storage-password-a";
+    pub(crate) const PASSWORD_B: &[u8] = b"fixture-storage-password-b";
+    pub(crate) fn setup(
+        root: &RootFixture,
+    ) -> (StorageService, AccountId, AccountId, FolderId, FolderId) {
+        let a = AccountId::new("fixture-a").unwrap();
+        let b = AccountId::new("fixture-b").unwrap();
+        let fa = FolderId::new("fixture-folder-a").unwrap();
+        let fb = FolderId::new("fixture-folder-b").unwrap();
+        let mut accounts = AccountStore::new().unwrap();
+        accounts.provision(a.clone(), PASSWORD_A).unwrap();
+        accounts.provision(b.clone(), PASSWORD_B).unwrap();
+        let mut service = StorageService::isolated(accounts, root.dir()).unwrap();
+        for (owner, folder) in [(&a, &fa), (&b, &fb)] {
+            service.local.metadata.seed_account(owner).unwrap();
+            service
+                .local
+                .metadata
+                .seed_folder(
+                    owner,
+                    folder,
+                    None,
+                    &DisplayName::new("fixture-root").unwrap(),
+                )
+                .unwrap();
+            service.local.metadata.seed_quota(owner, 64).unwrap();
+        }
+        (service, a, b, fa, fb)
+    }
+
+    #[test]
+    fn valid_upload_commits_metadata_bad_hash_and_traversal_do_not() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let data = b"fixture";
+        let expected = proof(data);
+        assert_eq!(
+            service.upload(
+                ta.bearer(),
+                &fa,
+                "../escape.txt",
+                data.len() as u64,
+                expected.as_str(),
+                &mut &data[..]
+            ),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            service.upload(
+                ta.bearer(),
+                &fb,
+                "foreign.txt",
+                data.len() as u64,
+                expected.as_str(),
+                &mut &data[..]
+            ),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 0);
+        assert_eq!(
+            service.upload(
+                ta.bearer(),
+                &fa,
+                "bad.txt",
+                data.len() as u64,
+                proof(b"wrong").as_str(),
+                &mut &data[..]
+            ),
+            Err(StorageError::Integrity)
+        );
+        assert_eq!(service.files(ta.bearer(), &fa), Ok(FolderView::Empty));
+        let result = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "safe.txt",
+                data.len() as u64,
+                expected.as_str(),
+                &mut &data[..],
+            )
+            .unwrap();
+        assert!(
+            matches!(service.files(ta.bearer(),&fa),Ok(FolderView::Ready(rows)) if rows.len()==1 && rows[0].id==result.file)
+        );
+        assert_eq!(service.files(tb.bearer(), &fb), Ok(FolderView::Empty));
+        assert_eq!(service.files(tb.bearer(), &fa), Err(StorageError::Refused));
+        let blobs: Vec<_> = std::fs::read_dir(&root.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "blob"))
+            .collect();
+        assert_eq!(blobs.len(), 1);
+        assert_eq!(std::fs::read(blobs[0].path()).unwrap(), data);
+        assert_eq!(
+            service.upload(
+                ta.bearer(),
+                &fa,
+                "SAFE.txt",
+                data.len() as u64,
+                expected.as_str(),
+                &mut &data[..]
+            ),
+            Err(StorageError::Refused)
+        );
+        assert!(
+            matches!(service.files(ta.bearer(),&fa),Ok(FolderView::Ready(rows)) if rows.len()==1 && rows[0].id==result.file)
+        );
+    }
+    #[test]
+    fn download_owner_safe_label_and_foreign_or_revoked_tokens_never_write() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let data = b"fixture-download";
+        let result = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "safe.txt",
+                data.len() as u64,
+                proof(data).as_str(),
+                &mut &data[..],
+            )
+            .unwrap();
+        let mut out = Vec::new();
+        let downloaded = service
+            .download(ta.bearer(), &result.file, &mut out)
+            .unwrap();
+        assert_eq!(downloaded.label.as_str(), "safe.txt");
+        assert_eq!(downloaded.size_bytes, data.len() as u64);
+        assert_eq!(out, data);
+        let mut rejected = Vec::new();
+        assert_eq!(
+            service.download(tb.bearer(), &result.file, &mut rejected),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            service.download(ta.bearer(), &FileId::new("absent").unwrap(), &mut rejected),
+            Err(StorageError::Refused)
+        );
+        service.logout(ta.bearer()).unwrap();
+        assert_eq!(
+            service.download(ta.bearer(), &result.file, &mut rejected),
+            Err(StorageError::Refused)
+        );
+        assert!(rejected.is_empty());
+    }
+    #[test]
+    fn tampered_blob_or_hardlink_refused_before_any_output() {
+        let root = RootFixture::new();
+        let (mut service, a, _, fa, _) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let result = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "safe.txt",
+                3,
+                proof(b"abc").as_str(),
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        let path = std::fs::read_dir(&root.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|e| e.path().extension().is_some_and(|x| x == "blob"))
+            .unwrap()
+            .path();
+        std::fs::hard_link(&path, root.0.join("alias")).unwrap();
+        let mut out = Vec::new();
+        assert_eq!(
+            service.download(ta.bearer(), &result.file, &mut out),
+            Err(StorageError::Refused)
+        );
+        std::fs::remove_file(root.0.join("alias")).unwrap();
+        std::fs::write(&path, b"abd").unwrap();
+        assert_eq!(
+            service.download(ta.bearer(), &result.file, &mut out),
+            Err(StorageError::Integrity)
+        );
+        assert!(out.is_empty());
+    }
+    #[test]
+    fn paused_upload_resumes_only_with_same_owner_offset_and_prefix_proof() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let start = service
+            .begin_upload(
+                ta.bearer(),
+                &fa,
+                "resumed.txt",
+                6,
+                proof(b"abcdef").as_str(),
+            )
+            .unwrap();
+        let partial = service
+            .append_upload(
+                ta.bearer(),
+                &start.reference,
+                0,
+                &start.prefix_sha256,
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        assert_eq!(partial.received, 3);
+        assert_eq!(partial.prefix_sha256, proof(b"abc").as_str());
+        assert_eq!(
+            service.finish_upload(ta.bearer(), &start.reference),
+            Err(StorageError::Interrupted)
+        );
+        assert_eq!(service.files(ta.bearer(), &fa), Ok(FolderView::Empty));
+        assert!(std::fs::read_dir(&root.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .all(|e| e.path().extension().is_some_and(|x| x == "part")));
+        assert_eq!(
+            service.append_upload(
+                tb.bearer(),
+                &start.reference,
+                3,
+                &partial.prefix_sha256,
+                &mut &b"def"[..]
+            ),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            service.append_upload(
+                ta.bearer(),
+                &start.reference,
+                2,
+                &partial.prefix_sha256,
+                &mut &b"def"[..]
+            ),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            service.append_upload(
+                ta.bearer(),
+                &start.reference,
+                3,
+                proof(b"wrong").as_str(),
+                &mut &b"def"[..]
+            ),
+            Err(StorageError::Integrity)
+        );
+        service.logout(ta.bearer()).unwrap();
+        assert_eq!(
+            service.append_upload(
+                ta.bearer(),
+                &start.reference,
+                3,
+                &partial.prefix_sha256,
+                &mut &b"def"[..]
+            ),
+            Err(StorageError::Refused)
+        );
+        let new_token = service.login(&a, PASSWORD_A).unwrap();
+        let complete = service
+            .append_upload(
+                new_token.bearer(),
+                &start.reference,
+                3,
+                &partial.prefix_sha256,
+                &mut &b"def"[..],
+            )
+            .unwrap();
+        assert_eq!(complete.received, 6);
+        let uploaded = service
+            .finish_upload(new_token.bearer(), &start.reference)
+            .unwrap();
+        let mut out = Vec::new();
+        service
+            .download(new_token.bearer(), &uploaded.file, &mut out)
+            .unwrap();
+        assert_eq!(out, b"abcdef");
+        assert_eq!(service.files(tb.bearer(), &fb), Ok(FolderView::Empty));
+    }
+
+    #[test]
+    fn tampered_prefix_and_abandon_or_io_failure_stay_unpublished() {
+        let root = RootFixture::new();
+        let (mut service, a, _, fa, _) = setup(&root);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        let start = service
+            .begin_upload(
+                token.bearer(),
+                &fa,
+                "partial.txt",
+                6,
+                proof(b"abcdef").as_str(),
+            )
+            .unwrap();
+        let partial = service
+            .append_upload(
+                token.bearer(),
+                &start.reference,
+                0,
+                &start.prefix_sha256,
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        let path = root
+            .0
+            .join(format!("blob-{}.part", start.reference.as_str()));
+        std::fs::write(&path, b"abd").unwrap();
+        assert_eq!(
+            service.append_upload(
+                token.bearer(),
+                &start.reference,
+                3,
+                &partial.prefix_sha256,
+                &mut &b"def"[..]
+            ),
+            Err(StorageError::Integrity)
+        );
+        assert_eq!(
+            service.finish_upload(token.bearer(), &start.reference),
+            Err(StorageError::Interrupted)
+        );
+        service
+            .abandon_upload(token.bearer(), &start.reference)
+            .unwrap();
+        assert_eq!(
+            service.finish_upload(token.bearer(), &start.reference),
+            Err(StorageError::Refused)
+        );
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("fixture interrupted"))
+            }
+        }
+        let start = service
+            .begin_upload(token.bearer(), &fa, "broken.txt", 3, proof(b"abc").as_str())
+            .unwrap();
+        assert_eq!(
+            service.append_upload(
+                token.bearer(),
+                &start.reference,
+                0,
+                &start.prefix_sha256,
+                &mut Broken
+            ),
+            Err(StorageError::Interrupted)
+        );
+        assert_eq!(
+            service.finish_upload(token.bearer(), &start.reference),
+            Err(StorageError::Interrupted)
+        );
+        assert_eq!(service.files(token.bearer(), &fa), Ok(FolderView::Empty));
+        assert!(std::fs::read_dir(&root.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .all(|e| e.path().extension().is_some_and(|x| x == "part")));
+    }
+    #[test]
+    fn v02_gate_traversal_and_symlink_outside_synthetic_root_never_accessed() {
+        let root = RootFixture::new();
+        let outside = RootFixture::new();
+        let marker = outside.0.join("sentinel.txt");
+        std::fs::write(&marker, b"synthetic-outside").unwrap();
+        let (mut service, a, _, fa, _) = setup(&root);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        let hash = proof(b"fixture");
+        let relative = format!(
+            "../{}/sentinel.txt",
+            outside.0.file_name().unwrap().to_string_lossy()
+        );
+        let absolute = marker.to_string_lossy().to_string();
+        for bad in [
+            relative.as_str(),
+            absolute.as_str(),
+            "../",
+            "a/b",
+            r"a\b",
+            "C:private",
+            "%2e%2e",
+            "NUL",
+            "\u{202e}evil",
+        ] {
+            assert_eq!(
+                service.begin_upload(token.bearer(), &fa, bad, 7, hash.as_str()),
+                Err(StorageError::Refused)
+            );
+        }
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 0);
+        assert_eq!(std::fs::read(&marker).unwrap(), b"synthetic-outside");
+        assert_eq!(service.files(token.bearer(), &fa), Ok(FolderView::Empty));
+        // All 64 quota bytes remain available after rejected names. No
+        // user-supplied path entered staging.
+        let data = vec![b'x'; 64];
+        let uploaded = service
+            .upload(
+                token.bearer(),
+                &fa,
+                "safe.txt",
+                64,
+                proof(&data).as_str(),
+                &mut &data[..],
+            )
+            .unwrap();
+        let blob = std::fs::read_dir(&root.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|e| e.path().extension().is_some_and(|x| x == "blob"))
+            .unwrap()
+            .path();
+        std::fs::rename(&blob, root.0.join("saved-fixture")).unwrap();
+        std::os::unix::fs::symlink(&marker, &blob).unwrap();
+        let mut out = Vec::new();
+        assert_eq!(
+            service.download(token.bearer(), &uploaded.file, &mut out),
+            Err(StorageError::Refused)
+        );
+        assert!(out.is_empty());
+        assert_eq!(std::fs::read(&marker).unwrap(), b"synthetic-outside");
+        assert_eq!(std::fs::read(root.0.join("saved-fixture")).unwrap(), data);
+    }
+    #[test]
+    fn organization_rename_move_preserve_blob_and_owner() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let child = service
+            .create_folder(ta.bearer(), Some(&fa), "child")
+            .unwrap();
+        let nested = service
+            .create_folder(ta.bearer(), Some(&child.id), "nested")
+            .unwrap();
+        assert_eq!(
+            service.create_folder(ta.bearer(), Some(&fa), "CHILD"),
+            Err(OrganizationError::Collision)
+        );
+        assert_eq!(
+            service.create_folder(ta.bearer(), Some(&fb), "foreign"),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.create_folder(ta.bearer(), Some(&fa), "../escape"),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.organize_folder(
+                ta.bearer(),
+                &child.id,
+                child.revision,
+                Some(&nested.id),
+                "cycle"
+            ),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.organize_folder(tb.bearer(), &child.id, child.revision, Some(&fb), "stolen"),
+            Err(OrganizationError::Refused)
+        );
+        let changed = service
+            .organize_folder(ta.bearer(), &nested.id, nested.revision, Some(&fa), "moved")
+            .unwrap();
+        assert_eq!(changed.revision, nested.revision + 1);
+        assert_eq!(
+            service.organize_folder(ta.bearer(), &nested.id, nested.revision, Some(&fa), "stale"),
+            Err(OrganizationError::Stale)
+        );
+        let bytes = b"fixture";
+        let file = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "file.txt",
+                bytes.len() as u64,
+                proof(bytes).as_str(),
+                &mut &bytes[..],
+            )
+            .unwrap();
+        let observed = service.observe_file(ta.bearer(), &file.file).unwrap();
+        assert_eq!(
+            service.organize_file(
+                ta.bearer(),
+                &file.file,
+                observed.revision,
+                &fb,
+                "foreign.txt"
+            ),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.organize_file(ta.bearer(), &file.file, observed.revision, &fa, "child"),
+            Err(OrganizationError::Collision)
+        );
+        assert_eq!(
+            service.create_folder(ta.bearer(), Some(&fa), "FILE.txt"),
+            Err(OrganizationError::Collision)
+        );
+        let moved = service
+            .organize_file(
+                ta.bearer(),
+                &file.file,
+                observed.revision,
+                &child.id,
+                "renamed.txt",
+            )
+            .unwrap();
+        assert_eq!(moved.folder, child.id);
+        assert_eq!(service.files(ta.bearer(), &fa), Ok(FolderView::Empty));
+        let mut out = Vec::new();
+        assert_eq!(
+            service
+                .download(ta.bearer(), &file.file, &mut out)
+                .unwrap()
+                .label
+                .as_str(),
+            "renamed.txt"
+        );
+        assert_eq!(out, bytes);
+        assert_eq!(
+            service.observe_file(tb.bearer(), &file.file),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 1);
+    }
+    #[test]
+    fn catalog_pages_literal_search_and_revision_stay_owner_scoped() {
+        use crate::metadata::{CatalogRef, CatalogRequest};
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        service
+            .create_folder(ta.bearer(), Some(&fa), "Alpha")
+            .unwrap();
+        service
+            .create_folder(ta.bearer(), Some(&fa), "Beta")
+            .unwrap();
+        service
+            .create_folder(tb.bearer(), Some(&fb), "Alpha-foreign")
+            .unwrap();
+        let file = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "alpha-file.txt",
+                1,
+                proof(b"x").as_str(),
+                &mut &b"x"[..],
+            )
+            .unwrap();
+        let mut req = CatalogRequest {
+            parent: Some(fa.clone()),
+            query: String::new(),
+            offset: 0,
+            limit: 2,
+            expected_revision: None,
+        };
+        let first = service.browse_catalog(ta.bearer(), &req).unwrap();
+        assert_eq!(first.total, 3);
+        assert_eq!(first.items[0].label.as_str(), "Alpha");
+        assert_eq!(first.items[1].reference, CatalogRef::File(file.file));
+        req.offset = 2;
+        req.expected_revision = Some(first.revision);
+        let second = service.browse_catalog(ta.bearer(), &req).unwrap();
+        assert_eq!(second.items[0].label.as_str(), "Beta");
+        service
+            .create_folder(ta.bearer(), Some(&fa), "Gamma")
+            .unwrap();
+        assert_eq!(
+            service.browse_catalog(ta.bearer(), &req),
+            Err(OrganizationError::Stale)
+        );
+        req.offset = 0;
+        req.expected_revision = None;
+        req.query = "ALPHA".into();
+        assert_eq!(service.browse_catalog(ta.bearer(), &req).unwrap().total, 2);
+        assert_eq!(
+            service.browse_catalog(tb.bearer(), &req),
+            Err(OrganizationError::Refused)
+        );
+        req.query = "%".into();
+        assert_eq!(
+            service.browse_catalog(ta.bearer(), &req),
+            Err(OrganizationError::Refused)
+        );
+        req.query = "missing".into();
+        assert!(service
+            .browse_catalog(ta.bearer(), &req)
+            .unwrap()
+            .items
+            .is_empty());
+    }
+    #[test]
+    fn version_upload_and_confirmed_trash_preserve_all_blobs_and_quota() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let initial = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "history.txt",
+                3,
+                proof(b"old").as_str(),
+                &mut &b"old"[..],
+            )
+            .unwrap();
+        let observed = service.observe_file(ta.bearer(), &initial.file).unwrap();
+        assert_eq!(
+            service.begin_version_upload(
+                tb.bearer(),
+                &initial.file,
+                observed.revision,
+                3,
+                proof(b"new").as_str()
+            ),
+            Err(StorageError::Refused)
+        );
+        let next = service
+            .begin_version_upload(
+                ta.bearer(),
+                &initial.file,
+                observed.revision,
+                3,
+                proof(b"new").as_str(),
+            )
+            .unwrap();
+        service
+            .append_upload(
+                ta.bearer(),
+                &next.reference,
+                0,
+                &next.prefix_sha256,
+                &mut &b"new"[..],
+            )
+            .unwrap();
+        assert_eq!(
+            service
+                .finish_upload(ta.bearer(), &next.reference)
+                .unwrap()
+                .file,
+            initial.file
+        );
+        let versions = service.list_versions(ta.bearer(), &initial.file).unwrap();
+        assert_eq!(versions.len(), 2);
+        assert!(!versions[0].current);
+        assert!(versions[1].current);
+        let mut out = Vec::new();
+        service
+            .download(ta.bearer(), &initial.file, &mut out)
+            .unwrap();
+        assert_eq!(out, b"new");
+        let obs = service.observe_file(ta.bearer(), &initial.file).unwrap();
+        assert_eq!(
+            service.trash_file(tb.bearer(), &initial.file, obs.revision, true),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.trash_file(ta.bearer(), &initial.file, obs.revision, false),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.trash_file(ta.bearer(), &initial.file, observed.revision, true),
+            Err(OrganizationError::Stale)
+        );
+        let trash = service
+            .trash_file(ta.bearer(), &initial.file, obs.revision, true)
+            .unwrap();
+        assert_eq!(trash.file.id, initial.file);
+        assert_eq!(service.files(ta.bearer(), &fa), Ok(FolderView::Empty));
+        assert_eq!(service.list_trash(ta.bearer()).unwrap().len(), 1);
+        assert!(service.list_trash(tb.bearer()).unwrap().is_empty());
+        assert_eq!(
+            service.list_versions(ta.bearer(), &initial.file).unwrap(),
+            versions
+        );
+        assert_eq!(
+            service.list_versions(tb.bearer(), &initial.file),
+            Err(OrganizationError::Refused)
+        );
+        let mut rejected = Vec::new();
+        assert_eq!(
+            service.download(ta.bearer(), &initial.file, &mut rejected),
+            Err(StorageError::Refused)
+        );
+        assert!(rejected.is_empty());
+        let mut blobs: Vec<_> = std::fs::read_dir(&root.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| std::fs::read(e.path()).unwrap())
+            .collect();
+        blobs.sort();
+        assert_eq!(blobs, vec![b"new".to_vec(), b"old".to_vec()]);
+        assert_eq!(
+            service.begin_upload(ta.bearer(), &fa, "quota.txt", 59, proof(b"x").as_str()),
+            Err(StorageError::Limit)
+        );
+        let occupied = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "history.txt",
+                1,
+                proof(b"x").as_str(),
+                &mut &b"x"[..],
+            )
+            .unwrap();
+        let version = &versions[0].id;
+        let rev = trash.file.revision;
+        assert_eq!(
+            service.restore_trash(
+                ta.bearer(),
+                &initial.file,
+                rev,
+                version,
+                &fa,
+                "history.txt",
+                true
+            ),
+            Err(OrganizationError::Collision)
+        );
+        assert_eq!(
+            service.restore_trash(
+                tb.bearer(),
+                &initial.file,
+                rev,
+                version,
+                &fa,
+                "restore.txt",
+                true
+            ),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.restore_trash(
+                ta.bearer(),
+                &initial.file,
+                rev,
+                version,
+                &fa,
+                "restore.txt",
+                false
+            ),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.restore_trash(
+                ta.bearer(),
+                &initial.file,
+                rev - 1,
+                version,
+                &fa,
+                "restore.txt",
+                true
+            ),
+            Err(OrganizationError::Stale)
+        );
+        let other_version = service.list_versions(ta.bearer(), &occupied.file).unwrap()[0]
+            .id
+            .clone();
+        assert_eq!(
+            service.restore_trash(
+                ta.bearer(),
+                &initial.file,
+                rev,
+                &other_version,
+                &fa,
+                "restore.txt",
+                true
+            ),
+            Err(OrganizationError::Refused)
+        );
+        let child = service
+            .create_folder(ta.bearer(), Some(&fa), "Recovered")
+            .unwrap();
+        let restored = service
+            .restore_trash(
+                ta.bearer(),
+                &initial.file,
+                rev,
+                version,
+                &child.id,
+                "restore.txt",
+                true,
+            )
+            .unwrap();
+        assert_eq!(restored.folder, child.id);
+        let mut output = Vec::new();
+        service
+            .download(ta.bearer(), &initial.file, &mut output)
+            .unwrap();
+        assert_eq!(output, b"old");
+        let mut incumbent = Vec::new();
+        service
+            .download(ta.bearer(), &occupied.file, &mut incumbent)
+            .unwrap();
+        assert_eq!(incumbent, b"x");
+        let after = service.list_versions(ta.bearer(), &initial.file).unwrap();
+        assert!(after[0].current);
+        assert!(!after[1].current);
+        assert!(service.list_trash(ta.bearer()).unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 3);
+        assert_eq!(
+            service.begin_upload(ta.bearer(), &fa, "quota2.txt", 58, proof(b"x").as_str()),
+            Err(StorageError::Limit)
+        );
+    }
+    #[test]
+    fn v03_gate_corrupted_trash_version_fails_closed_and_recovery_keeps_bytes() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, fb) = setup(&root);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        let foreign = service.login(&b, PASSWORD_B).unwrap();
+        let uploaded = service
+            .upload(
+                token.bearer(),
+                &fa,
+                "recover.txt",
+                6,
+                proof(b"sample").as_str(),
+                &mut &b"sample"[..],
+            )
+            .unwrap();
+        let before = service
+            .observe_file(token.bearer(), &uploaded.file)
+            .unwrap();
+        let version = service
+            .list_versions(token.bearer(), &uploaded.file)
+            .unwrap()[0]
+            .id
+            .clone();
+        let trashed = service
+            .trash_file(token.bearer(), &uploaded.file, before.revision, true)
+            .unwrap();
+        let rev = trashed.file.revision;
+        let path = std::fs::read_dir(&root.0)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(std::fs::read(&path).unwrap(), b"sample");
+        assert_eq!(
+            service.restore_trash(
+                token.bearer(),
+                &uploaded.file,
+                rev,
+                &version,
+                &fb,
+                "recover.txt",
+                true
+            ),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.restore_trash(
+                foreign.bearer(),
+                &uploaded.file,
+                rev,
+                &version,
+                &fa,
+                "recover.txt",
+                true
+            ),
+            Err(OrganizationError::Refused)
+        );
+        std::fs::write(&path, b"broken").unwrap();
+        assert_eq!(
+            service.restore_trash(
+                token.bearer(),
+                &uploaded.file,
+                rev,
+                &version,
+                &fa,
+                "recover.txt",
+                true
+            ),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.list_trash(token.bearer()).unwrap(),
+            vec![trashed.clone()]
+        );
+        let mut denied = Vec::new();
+        assert_eq!(
+            service.download(token.bearer(), &uploaded.file, &mut denied),
+            Err(StorageError::Refused)
+        );
+        assert!(denied.is_empty());
+        // Restore only the synthetic fixture's original bytes, not a user file.
+        std::fs::write(&path, b"sample").unwrap();
+        service
+            .restore_trash(
+                token.bearer(),
+                &uploaded.file,
+                rev,
+                &version,
+                &fa,
+                "recover.txt",
+                true,
+            )
+            .unwrap();
+        let mut payload = Vec::new();
+        service
+            .download(token.bearer(), &uploaded.file, &mut payload)
+            .unwrap();
+        assert_eq!(payload, b"sample");
+        assert_eq!(std::fs::read(&path).unwrap(), payload);
+        assert!(service.list_trash(token.bearer()).unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 1);
+    }
+    #[test]
+    fn share_creation_owner_confirmed_current_revision_only() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let file = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "share.txt",
+                1,
+                proof(b"s").as_str(),
+                &mut &b"s"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = service.observe_file(ta.bearer(), &file).unwrap().revision;
+        let ttl = std::time::Duration::from_secs(60);
+        assert!(matches!(
+            service.create_share(tb.bearer(), &file, rev, ttl, true),
+            Err(ShareError::Refused)
+        ));
+        assert!(matches!(
+            service.create_share(ta.bearer(), &file, rev + 1, ttl, true),
+            Err(ShareError::Refused)
+        ));
+        assert!(matches!(
+            service.create_share(ta.bearer(), &file, rev, ttl, false),
+            Err(ShareError::Refused)
+        ));
+        let grant = service
+            .create_share(ta.bearer(), &file, rev, ttl, true)
+            .unwrap();
+        let observed = service
+            .shares
+            .resolve(grant.token.bearer(), std::time::Instant::now())
+            .unwrap();
+        assert_eq!(observed.file, file);
+        assert_eq!(observed.revision, rev);
+        assert_eq!(observed.owner, a);
+    }
+    #[test]
+    fn shared_download_only_exact_current_file_read_permission() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let f = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "share.txt",
+                3,
+                proof(b"yes").as_str(),
+                &mut &b"yes"[..],
+            )
+            .unwrap()
+            .file;
+        let g = service
+            .upload(
+                tb.bearer(),
+                &fb,
+                "other.txt",
+                2,
+                proof(b"no").as_str(),
+                &mut &b"no"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = service.observe_file(ta.bearer(), &f).unwrap().revision;
+        let grant = service
+            .create_share(
+                ta.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let mut out = Vec::new();
+        let token = grant.token.bearer();
+        assert_eq!(
+            service.shared_download(token, &f, SharePermission::Write, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert_eq!(
+            service.shared_download(token, &g, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert_eq!(
+            service.shared_download(&[0; 32], &f, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert!(out.is_empty());
+        assert_eq!(
+            service
+                .shared_download(token, &f, SharePermission::Read, &mut out)
+                .unwrap()
+                .size_bytes,
+            3
+        );
+        assert_eq!(out, b"yes");
+        service.trash_file(ta.bearer(), &f, rev, true).unwrap();
+        out.clear();
+        assert_eq!(
+            service.shared_download(token, &f, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert!(out.is_empty());
+    }
+    #[test]
+    fn share_revocation_owner_only_and_immediate() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let f = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "share.txt",
+                1,
+                proof(b"s").as_str(),
+                &mut &b"s"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = service.observe_file(ta.bearer(), &f).unwrap().revision;
+        let grant = service
+            .create_share(
+                ta.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let fresh = service
+            .create_share(
+                ta.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        assert_eq!(
+            service.revoke_share(tb.bearer(), grant.id, true),
+            Err(ShareError::Refused)
+        );
+        assert_eq!(
+            service.revoke_share(ta.bearer(), grant.id, false),
+            Err(ShareError::Refused)
+        );
+        assert_eq!(
+            service.revoke_share(grant.token.bearer(), grant.id, true),
+            Err(ShareError::Refused)
+        );
+        service.revoke_share(ta.bearer(), grant.id, true).unwrap();
+        assert_eq!(
+            service.revoke_share(ta.bearer(), grant.id, true),
+            Err(ShareError::Refused)
+        );
+        let mut out = Vec::new();
+        assert_eq!(
+            service.shared_download(grant.token.bearer(), &f, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert!(out.is_empty());
+        service
+            .shared_download(fresh.token.bearer(), &f, SharePermission::Read, &mut out)
+            .unwrap();
+        assert_eq!(out, b"s");
+    }
+    #[test]
+    fn share_audit_owner_only_minimized_events() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let f = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "share.txt",
+                1,
+                proof(b"s").as_str(),
+                &mut &b"s"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = service.observe_file(ta.bearer(), &f).unwrap().revision;
+        let grant = service
+            .create_share(
+                ta.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let mut out = Vec::new();
+        service
+            .shared_download(grant.token.bearer(), &f, SharePermission::Read, &mut out)
+            .unwrap();
+        service.revoke_share(ta.bearer(), grant.id, true).unwrap();
+        assert_eq!(
+            service.shared_download(grant.token.bearer(), &f, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert_eq!(
+            service.share_audit(ta.bearer()).unwrap(),
+            vec![
+                ShareAuditEvent {
+                    action: ShareAction::Created,
+                    grant: grant.id
+                },
+                ShareAuditEvent {
+                    action: ShareAction::Downloaded,
+                    grant: grant.id
+                },
+                ShareAuditEvent {
+                    action: ShareAction::Revoked,
+                    grant: grant.id
+                },
+            ]
+        );
+        assert!(service.share_audit(tb.bearer()).unwrap().is_empty());
+        assert_eq!(
+            service.share_audit(grant.token.bearer()),
+            Err(ShareError::Refused)
+        );
+    }
+    #[test]
+    fn share_idor_matrix_never_leaks_global_or_same_owner_siblings() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let f = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "share.txt",
+                1,
+                proof(b"s").as_str(),
+                &mut &b"s"[..],
+            )
+            .unwrap()
+            .file;
+        let sibling = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "sibling.txt",
+                1,
+                proof(b"x").as_str(),
+                &mut &b"x"[..],
+            )
+            .unwrap()
+            .file;
+        let foreign = service
+            .upload(
+                tb.bearer(),
+                &fb,
+                "foreign.txt",
+                1,
+                proof(b"y").as_str(),
+                &mut &b"y"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = service.observe_file(ta.bearer(), &f).unwrap().revision;
+        let grant = service
+            .create_share(
+                ta.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let token = grant.token.bearer();
+        let missing = FileId::new("nonexistent-fixture").unwrap();
+        let mut out = Vec::new();
+        for other in [&sibling, &foreign, &missing] {
+            assert_eq!(
+                service.shared_download(token, other, SharePermission::Read, &mut out),
+                Err(ShareError::Refused)
+            );
+        }
+        for raw in [
+            "../secret",
+            "/etc/passwd",
+            "C:\\path",
+            "..%2fsecret",
+            "a/b",
+            "a\\b",
+        ] {
+            assert!(FileId::new(raw).is_err());
+        }
+        assert_eq!(service.roots(token), Err(StorageError::Refused));
+        assert_eq!(service.files(token, &fa), Err(StorageError::Refused));
+        assert_eq!(service.files(token, &fb), Err(StorageError::Refused));
+        assert_eq!(
+            service.observe_file(token, &f),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.list_versions(token, &f),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(service.list_trash(token), Err(OrganizationError::Refused));
+        assert_eq!(
+            service.download(token, &f, &mut out),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            service.trash_file(token, &f, rev, true),
+            Err(OrganizationError::Refused)
+        );
+        assert!(out.is_empty());
+        service
+            .shared_download(token, &f, SharePermission::Read, &mut out)
+            .unwrap();
+        assert_eq!(out, b"s");
+        let updated = service
+            .organize_file(ta.bearer(), &f, rev, &fa, "renamed.txt")
+            .unwrap();
+        assert!(updated.revision > rev);
+        out.clear();
+        assert_eq!(
+            service.shared_download(token, &f, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert!(out.is_empty());
+        assert_eq!(service.share_audit(tb.bearer()).unwrap(), Vec::new());
+    }
+    #[test]
+    fn v04_gate_expired_and_revoked_grants_fail_closed_no_global_listing() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let f = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "share.txt",
+                1,
+                proof(b"s").as_str(),
+                &mut &b"s"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = service.observe_file(ta.bearer(), &f).unwrap().revision;
+        let expired = service
+            .create_share(
+                ta.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_millis(1),
+                true,
+            )
+            .unwrap();
+        let revoked = service
+            .create_share(
+                ta.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        service.revoke_share(ta.bearer(), revoked.id, true).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        for token in [expired.token.bearer(), revoked.token.bearer()] {
+            let mut out = Vec::new();
+            assert_eq!(
+                service.shared_download(token, &f, SharePermission::Read, &mut out),
+                Err(ShareError::Refused)
+            );
+            assert_eq!(service.roots(token), Err(StorageError::Refused));
+            assert_eq!(service.files(token, &fa), Err(StorageError::Refused));
+            assert_eq!(service.files(token, &fb), Err(StorageError::Refused));
+            assert_eq!(service.share_audit(token), Err(ShareError::Refused));
+            assert!(out.is_empty());
+        }
+        assert!(service.share_audit(tb.bearer()).unwrap().is_empty());
+        let mut own = Vec::new();
+        service.download(ta.bearer(), &f, &mut own).unwrap();
+        assert_eq!(own, b"s");
+    }
+    #[test]
+    fn backup_fixture_coherent_database_and_blobs_refuses_unconfirmed_or_pending() {
+        use crate::backup::BackupError;
+        let root = RootFixture::new();
+        let dest = RootFixture::new();
+        let (mut service, a, _b, fa, _fb) = setup(&root);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        service
+            .upload(
+                token.bearer(),
+                &fa,
+                "snap.txt",
+                3,
+                proof(b"abc").as_str(),
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        assert_eq!(
+            service.capture_backup(dest.dir(), false),
+            Err(BackupError::Refused)
+        );
+        assert_eq!(
+            service.capture_backup(root.dir(), true),
+            Err(BackupError::Refused)
+        );
+        let receipt = service.capture_backup(dest.dir(), true).unwrap();
+        let archive = dest
+            .store()
+            .read_verified(&receipt.id, receipt.size, &receipt.hash)
+            .unwrap();
+        assert!(archive.starts_with(b"DFHCBK01"));
+        assert!(archive.ends_with(b"abc"));
+        assert_eq!(
+            service.capture_backup(dest.dir(), true),
+            Err(BackupError::Refused)
+        );
+        let unfinished = RootFixture::new();
+        service
+            .begin_upload(token.bearer(), &fa, "pending.txt", 1, proof(b"x").as_str())
+            .unwrap();
+        assert_eq!(
+            service.capture_backup(unfinished.dir(), true),
+            Err(BackupError::Refused)
+        );
+        assert_eq!(std::fs::read_dir(&unfinished.0).unwrap().count(), 0);
+    }
+    #[test]
+    fn backup_manifest_verified_reimport_and_tamper_refusal() {
+        use crate::backup::{BackupError, BackupReceipt};
+        let root = RootFixture::new();
+        let backup = RootFixture::new();
+        let (mut service, a, _b, fa, _fb) = setup(&root);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        service
+            .upload(
+                token.bearer(),
+                &fa,
+                "snap.txt",
+                3,
+                proof(b"abc").as_str(),
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        let receipt = service.capture_backup(backup.dir(), true).unwrap();
+        let reopened = backup.store();
+        assert!(matches!(
+            crate::backup::verify(&reopened, &receipt, false),
+            Err(BackupError::Refused)
+        ));
+        let checked = crate::backup::verify(&reopened, &receipt, true).unwrap();
+        assert_eq!(checked.blobs.len(), 1);
+        assert_eq!(checked.blobs[0].1, b"abc");
+        assert_eq!(checked.metadata.files_owned(&a, &fa).unwrap().len(), 1);
+        let path = std::fs::read_dir(&backup.0)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut data = std::fs::read(&path).unwrap();
+        *data.last_mut().unwrap() = b'Z';
+        std::fs::write(&path, &data).unwrap();
+        assert!(matches!(
+            crate::backup::verify(&reopened, &receipt, true),
+            Err(BackupError::Integrity)
+        ));
+        let forged = BackupReceipt {
+            id: receipt.id.clone(),
+            size: receipt.size,
+            hash: crate::backup::digest(&data).unwrap(),
+        };
+        // Even a new outer hash cannot make the mismatched inner blob valid.
+        assert!(matches!(
+            crate::backup::verify(&reopened, &forged, true),
+            Err(BackupError::Integrity)
+        ));
+        let dest = RootFixture::new();
+        std::fs::write(root.0.join("unexpected.fixture"), b"x").unwrap();
+        assert_eq!(
+            service.capture_backup(dest.dir(), true),
+            Err(BackupError::Refused)
+        );
+        assert_eq!(std::fs::read_dir(&dest.0).unwrap().count(), 0);
+    }
+    #[test]
+    fn backup_restore_new_instance_preserves_acl_and_immutable_data() {
+        use crate::backup::BackupError;
+        let root = RootFixture::new();
+        let backup = RootFixture::new();
+        let dest = RootFixture::new();
+        let (mut original, a, b, fa, fb) = setup(&root);
+        let token = original.login(&a, PASSWORD_A).unwrap();
+        let foreign = original.login(&b, PASSWORD_B).unwrap();
+        let f = original
+            .upload(
+                token.bearer(),
+                &fa,
+                "snap.txt",
+                3,
+                proof(b"abc").as_str(),
+                &mut &b"abc"[..],
+            )
+            .unwrap()
+            .file;
+        let g = original
+            .upload(
+                foreign.bearer(),
+                &fb,
+                "other.txt",
+                3,
+                proof(b"xyz").as_str(),
+                &mut &b"xyz"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = original.observe_file(token.bearer(), &f).unwrap().revision;
+        let grant = original
+            .create_share(
+                token.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let receipt = original.capture_backup(backup.dir(), true).unwrap();
+        let accounts = || {
+            let mut store = AccountStore::new().unwrap();
+            store.provision(a.clone(), PASSWORD_A).unwrap();
+            store.provision(b.clone(), PASSWORD_B).unwrap();
+            store
+        };
+        let missing = AccountStore::new().unwrap();
+        assert!(matches!(
+            StorageService::restore_backup(missing, backup.dir(), dest.dir(), &receipt, true),
+            Err(BackupError::Refused)
+        ));
+        assert!(matches!(
+            StorageService::restore_backup(accounts(), backup.dir(), dest.dir(), &receipt, false),
+            Err(BackupError::Refused)
+        ));
+        assert!(matches!(
+            StorageService::restore_backup(accounts(), backup.dir(), backup.dir(), &receipt, true),
+            Err(BackupError::Refused)
+        ));
+        assert_eq!(std::fs::read_dir(&dest.0).unwrap().count(), 0);
+        let mut restored =
+            StorageService::restore_backup(accounts(), backup.dir(), dest.dir(), &receipt, true)
+                .unwrap();
+        assert!(matches!(
+            StorageService::restore_backup(accounts(), backup.dir(), dest.dir(), &receipt, true),
+            Err(BackupError::Refused)
+        ));
+        let mut denied = Vec::new();
+        assert_eq!(
+            restored.download(token.bearer(), &f, &mut denied),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            restored.shared_download(grant.token.bearer(), &f, SharePermission::Read, &mut denied),
+            Err(ShareError::Refused)
+        );
+        let new_a = restored.login(&a, PASSWORD_A).unwrap();
+        let new_b = restored.login(&b, PASSWORD_B).unwrap();
+        assert_eq!(
+            restored.download(new_b.bearer(), &f, &mut denied),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            restored.download(new_a.bearer(), &g, &mut denied),
+            Err(StorageError::Refused)
+        );
+        assert!(denied.is_empty());
+        restored.download(new_a.bearer(), &f, &mut denied).unwrap();
+        assert_eq!(denied, b"abc");
+        let mut other = Vec::new();
+        restored.download(new_b.bearer(), &g, &mut other).unwrap();
+        assert_eq!(other, b"xyz");
+        assert_eq!(
+            restored.list_versions(new_a.bearer(), &f).unwrap(),
+            original.list_versions(token.bearer(), &f).unwrap()
+        );
+        assert_eq!(
+            restored.begin_upload(new_a.bearer(), &fa, "too-big.txt", 62, proof(b"x").as_str()),
+            Err(StorageError::Limit)
+        );
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 2);
+        assert_eq!(std::fs::read_dir(&dest.0).unwrap().count(), 2);
+    }
+    #[test]
+    fn v05_gate_restored_trash_versions_and_acl_on_fresh_fixture() {
+        use crate::backup::BackupError;
+        let root = RootFixture::new();
+        let backup = RootFixture::new();
+        let dest = RootFixture::new();
+        let (mut original, a, b, fa, fb) = setup(&root);
+        let token = original.login(&a, PASSWORD_A).unwrap();
+        let foreign = original.login(&b, PASSWORD_B).unwrap();
+        let f = original
+            .upload(
+                token.bearer(),
+                &fa,
+                "snap.txt",
+                3,
+                proof(b"old").as_str(),
+                &mut &b"old"[..],
+            )
+            .unwrap()
+            .file;
+        let g = original
+            .upload(
+                foreign.bearer(),
+                &fb,
+                "other.txt",
+                3,
+                proof(b"xyz").as_str(),
+                &mut &b"xyz"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = original.observe_file(token.bearer(), &f).unwrap().revision;
+        let next = original
+            .begin_version_upload(token.bearer(), &f, rev, 3, proof(b"new").as_str())
+            .unwrap();
+        original
+            .append_upload(
+                token.bearer(),
+                &next.reference,
+                0,
+                &next.prefix_sha256,
+                &mut &b"new"[..],
+            )
+            .unwrap();
+        original
+            .finish_upload(token.bearer(), &next.reference)
+            .unwrap();
+        let before = original.observe_file(token.bearer(), &f).unwrap();
+        let trash = original
+            .trash_file(token.bearer(), &f, before.revision, true)
+            .unwrap();
+        let vers = original.list_versions(token.bearer(), &f).unwrap();
+        let receipt = original.capture_backup(backup.dir(), true).unwrap();
+        let accounts = || {
+            let mut store = AccountStore::new().unwrap();
+            store.provision(a.clone(), PASSWORD_A).unwrap();
+            store.provision(b.clone(), PASSWORD_B).unwrap();
+            store
+        };
+        // Bad trusted receipt must refuse before any destination stage.
+        let mut bad = receipt.clone();
+        bad.hash = proof(b"wrong");
+        assert!(matches!(
+            StorageService::restore_backup(accounts(), backup.dir(), dest.dir(), &bad, true),
+            Err(BackupError::Integrity)
+        ));
+        assert_eq!(std::fs::read_dir(&dest.0).unwrap().count(), 0);
+        let mut restored =
+            StorageService::restore_backup(accounts(), backup.dir(), dest.dir(), &receipt, true)
+                .unwrap();
+        let ta = restored.login(&a, PASSWORD_A).unwrap();
+        let tb = restored.login(&b, PASSWORD_B).unwrap();
+        assert_eq!(
+            restored.list_trash(ta.bearer()).unwrap(),
+            vec![trash.clone()]
+        );
+        assert!(restored.list_trash(tb.bearer()).unwrap().is_empty());
+        assert_eq!(restored.list_versions(ta.bearer(), &f).unwrap(), vers);
+        assert_eq!(
+            restored.list_versions(tb.bearer(), &f),
+            Err(OrganizationError::Refused)
+        );
+        let mut out = Vec::new();
+        assert_eq!(
+            restored.download(tb.bearer(), &f, &mut out),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            restored.download(ta.bearer(), &g, &mut out),
+            Err(StorageError::Refused)
+        );
+        assert!(out.is_empty());
+        assert_eq!(
+            restored.restore_trash(
+                tb.bearer(),
+                &f,
+                trash.file.revision,
+                &vers[0].id,
+                &fb,
+                "recover.txt",
+                true
+            ),
+            Err(OrganizationError::Refused)
+        );
+        restored
+            .restore_trash(
+                ta.bearer(),
+                &f,
+                trash.file.revision,
+                &vers[0].id,
+                &fa,
+                "recover.txt",
+                true,
+            )
+            .unwrap();
+        restored.download(ta.bearer(), &f, &mut out).unwrap();
+        assert_eq!(out, b"old");
+        let mut other = Vec::new();
+        restored.download(tb.bearer(), &g, &mut other).unwrap();
+        assert_eq!(other, b"xyz");
+        assert_eq!(restored.list_versions(ta.bearer(), &f).unwrap().len(), 2);
+        assert_eq!(
+            restored.begin_upload(ta.bearer(), &fa, "quota.txt", 59, proof(b"x").as_str()),
+            Err(StorageError::Limit)
+        );
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 3);
+        assert_eq!(std::fs::read_dir(&dest.0).unwrap().count(), 3);
+        assert_eq!(original.list_trash(token.bearer()).unwrap(), vec![trash]);
+    }
+    #[test]
+    fn backup_access_boundary_old_grant_session_and_wrong_password_refused() {
+        let root = RootFixture::new();
+        let backup = RootFixture::new();
+        let dest = RootFixture::new();
+        let (mut original, a, b, fa, fb) = setup(&root);
+        let token = original.login(&a, PASSWORD_A).unwrap();
+        let tb = original.login(&b, PASSWORD_B).unwrap();
+        let f = original
+            .upload(
+                token.bearer(),
+                &fa,
+                "private.txt",
+                1,
+                proof(b"a").as_str(),
+                &mut &b"a"[..],
+            )
+            .unwrap()
+            .file;
+        let g = original
+            .upload(
+                tb.bearer(),
+                &fb,
+                "other.txt",
+                1,
+                proof(b"b").as_str(),
+                &mut &b"b"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = original.observe_file(token.bearer(), &f).unwrap().revision;
+        let grant = original
+            .create_share(
+                token.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let receipt = original.capture_backup(backup.dir(), true).unwrap();
+        let mut accounts = AccountStore::new().unwrap();
+        accounts.provision(a.clone(), PASSWORD_A).unwrap();
+        accounts.provision(b.clone(), PASSWORD_B).unwrap();
+        let mut restored =
+            StorageService::restore_backup(accounts, backup.dir(), dest.dir(), &receipt, true)
+                .unwrap();
+        assert!(matches!(
+            restored.login(&a, PASSWORD_B),
+            Err(StorageError::Refused)
+        ));
+        assert!(matches!(
+            restored.login(&b, PASSWORD_A),
+            Err(StorageError::Refused)
+        ));
+        assert_eq!(restored.roots(token.bearer()), Err(StorageError::Refused));
+        assert_eq!(
+            restored.roots(grant.token.bearer()),
+            Err(StorageError::Refused)
+        );
+        let mut out = Vec::new();
+        assert_eq!(
+            restored.shared_download(grant.token.bearer(), &f, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        let new_a = restored.login(&a, PASSWORD_A).unwrap();
+        let new_b = restored.login(&b, PASSWORD_B).unwrap();
+        assert_eq!(
+            restored.files(new_a.bearer(), &fb),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            restored.files(new_b.bearer(), &fa),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            restored.download(new_a.bearer(), &g, &mut out),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            restored.download(new_b.bearer(), &f, &mut out),
+            Err(StorageError::Refused)
+        );
+        assert!(out.is_empty());
+        restored.download(new_a.bearer(), &f, &mut out).unwrap();
+        assert_eq!(out, b"a");
+        let mut other = Vec::new();
+        restored.download(new_b.bearer(), &g, &mut other).unwrap();
+        assert_eq!(other, b"b");
+        assert!(restored.share_audit(new_a.bearer()).unwrap().is_empty());
+    }
+    #[test]
+    fn v09_fixture_user_upload_version_share_revoke_restore() {
+        let root = RootFixture::new();
+        let backup = RootFixture::new();
+        let dest = RootFixture::new();
+        let (mut original, a, b, fa, fb) = setup(&root);
+        let ta = original.login(&a, PASSWORD_A).unwrap();
+        let f = original
+            .upload(
+                ta.bearer(),
+                &fa,
+                "journey.txt",
+                3,
+                proof(b"one").as_str(),
+                &mut &b"one"[..],
+            )
+            .unwrap()
+            .file;
+        let observed = original.observe_file(ta.bearer(), &f).unwrap();
+        let next = original
+            .begin_version_upload(
+                ta.bearer(),
+                &f,
+                observed.revision,
+                3,
+                proof(b"two").as_str(),
+            )
+            .unwrap();
+        original
+            .append_upload(
+                ta.bearer(),
+                &next.reference,
+                0,
+                &next.prefix_sha256,
+                &mut &b"two"[..],
+            )
+            .unwrap();
+        original
+            .finish_upload(ta.bearer(), &next.reference)
+            .unwrap();
+        let rev = original.observe_file(ta.bearer(), &f).unwrap().revision;
+        let grant = original
+            .create_share(
+                ta.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let mut out = Vec::new();
+        original
+            .shared_download(grant.token.bearer(), &f, SharePermission::Read, &mut out)
+            .unwrap();
+        assert_eq!(out, b"two");
+        original.revoke_share(ta.bearer(), grant.id, true).unwrap();
+        out.clear();
+        assert_eq!(
+            original.shared_download(grant.token.bearer(), &f, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert!(out.is_empty());
+        let trash = original.trash_file(ta.bearer(), &f, rev, true).unwrap();
+        let history = original.list_versions(ta.bearer(), &f).unwrap();
+        let receipt = original.capture_backup(backup.dir(), true).unwrap();
+        let mut accounts = AccountStore::new().unwrap();
+        accounts.provision(a.clone(), PASSWORD_A).unwrap();
+        accounts.provision(b.clone(), PASSWORD_B).unwrap();
+        let mut restored =
+            StorageService::restore_backup(accounts, backup.dir(), dest.dir(), &receipt, true)
+                .unwrap();
+        let new_a = restored.login(&a, PASSWORD_A).unwrap();
+        let new_b = restored.login(&b, PASSWORD_B).unwrap();
+        assert_eq!(
+            restored.restore_trash(
+                new_b.bearer(),
+                &f,
+                trash.file.revision,
+                &history[0].id,
+                &fb,
+                "restored.txt",
+                true
+            ),
+            Err(OrganizationError::Refused)
+        );
+        restored
+            .restore_trash(
+                new_a.bearer(),
+                &f,
+                trash.file.revision,
+                &history[0].id,
+                &fa,
+                "restored.txt",
+                true,
+            )
+            .unwrap();
+        restored.download(new_a.bearer(), &f, &mut out).unwrap();
+        assert_eq!(out, b"one");
+        assert_eq!(restored.list_versions(new_a.bearer(), &f).unwrap().len(), 2);
+        assert!(restored.list_trash(new_a.bearer()).unwrap().is_empty());
+        assert_eq!(original.list_trash(ta.bearer()).unwrap(), vec![trash]);
+    }
+    #[test]
+    fn backup_archive_excludes_fixture_passwords_session_share_tokens_and_hashes() {
+        let root = RootFixture::new();
+        let backup = RootFixture::new();
+        let (mut original, a, b, fa, _fb) = setup(&root);
+        let token = original.login(&a, PASSWORD_A).unwrap();
+        let other = original.login(&b, PASSWORD_B).unwrap();
+        let f = original
+            .upload(
+                token.bearer(),
+                &fa,
+                "private.txt",
+                1,
+                proof(b"s").as_str(),
+                &mut &b"s"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = original.observe_file(token.bearer(), &f).unwrap().revision;
+        let grant = original
+            .create_share(
+                token.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let receipt = original.capture_backup(backup.dir(), true).unwrap();
+        let data = backup
+            .store()
+            .read_verified(&receipt.id, receipt.size, &receipt.hash)
+            .unwrap();
+        let includes = |needle: &[u8]| {
+            !needle.is_empty() && data.windows(needle.len()).any(|part| part == needle)
+        };
+        // No assertion prints the secret values.
+        for secret in [
+            PASSWORD_A,
+            PASSWORD_B,
+            token.bearer(),
+            other.bearer(),
+            grant.token.bearer(),
+            b"$argon2id$",
+        ] {
+            assert!(!includes(secret));
+        }
+        use sha2::{Digest as _, Sha256};
+        for bearer in [token.bearer(), other.bearer(), grant.token.bearer()] {
+            let hash = Sha256::digest(bearer);
+            assert!(!includes(&hash));
+            let hex = crate::backup::digest(bearer).unwrap();
+            assert!(!includes(hex.as_str().as_bytes()));
+        }
+        // Secret non-inclusion is not archive encryption; private content remains.
+        assert!(includes(b"private.txt"));
+        let mut out = Vec::new();
+        assert_eq!(
+            original.shared_download(other.bearer(), &f, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert!(out.is_empty());
+    }
+}
