@@ -122,7 +122,8 @@ impl NativeScanState {
             status: ScanStatus::Completed,
             complete: snapshot.complete,
             entries: inner
-                .latest_files
+                .index
+                .files
                 .iter()
                 .map(|file| Entry {
                     path: file.path.clone(),
