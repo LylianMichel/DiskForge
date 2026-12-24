@@ -18,3 +18,14 @@ Tests automatisés négatifs sur fixtures temporaires Linux (pas d'effet), tests
 L'ouverture d'un répertoire avec partage restrictif peut provoquer un refus du noyau lors du déplacement. Ne pas assouplir les protections contre le remplacement d'identité ou la conversion en reparse pour "faire fonctionner" le déplacement ; si le test Windows échoue, garder la fonction fail-closed et analyser cette incompatibilité.
 
 Référence technique : [FILE_RENAME_INFORMATION](https://learn.microsoft.com/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information).
+
+
+## Résultat Windows observé — BLOQUÉ, NE PAS FUSIONNER
+
+- [Run 51616064405](https://github.com/LylianMichel/DiskForge/actions/runs/51616064405) : Linux vert ; compilation conditionnelle du test Windows échouée E0425, référence source manquante dans le scénario de destination remplacée. Corrigée dans `8fac5d23cd8f39e094b4ecaf9ccf96d59c231e2b`.
+- [Run 51616790484](https://github.com/LylianMichel/DiskForge/actions/runs/51616790484) : le code natif compile sur Windows, les refus et les autres opérations passent, mais le test positif du déplacement renvoie `uncertain` plutôt que `applied` (7/8 pour le fichier de tests).
+- [Run 51617138145](https://github.com/LylianMichel/DiskForge/actions/runs/51617138145/job/159543573639) : Linux vert, Windows confirme l'erreur système 32 (ERROR_SHARING_VIOLATION). Le programme n'effectue ni copie-suppression, ni nouvel essai. L'API documentée ouvre le dossier cible avec un accès d'écriture interne, incompatible ici avec le partage restrictif. L'assouplissement de ce verrou pourrait ouvrir une fenêtre de mutation des métadonnées/points de reparse et n'est pas accepté sans preuve indépendante.
+
+Le succès du déplacement reste non démontré : **fonction indisponible dans la production, PR draft non fusionnable**, ticket #108 non clôturable au titre de cette fonction. Le test d'effet réel positif est maintenu, pas ignoré ni transformé en test de refus. En cas de retour incertain, les nouvelles assertions vérifient en plus la préservation des fixtures. La création, le renommage et la copie déjà intégrés ne sont pas remis en cause par ce blocage.
+
+Prochain travail : étudier une primitive de déplacement qui garantit une cible scellée par handle, aucun reparse/replacement possible et un accès compatible au noyau ; tester cette preuve sur NTFS réel avant réactivation. Ne jamais contourner par chemin absolu, droits élevés, partage assoupli non démontré, ni mutation destructive.
