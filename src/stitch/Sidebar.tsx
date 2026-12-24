@@ -29,7 +29,7 @@ return (
 <nav className="p-gutter-sm flex flex-col gap-gutter-xs" aria-label="Navigation principale">
 {(layout==="grouped"?storageNavigation():navigationSections(layout).map(section=>({...section,availability:undefined,previews:[]}))).map(section=><div key={section.group??"legacy"} className="flex flex-col gap-gutter-xs">
 {section.group&&<span className="px-gutter-md pt-gutter-xs text-label-sm uppercase tracking-wide text-light-on-surface-variant dark:text-dark-on-surface-variant" data-sidebar-label="" hidden={!expanded}>{section.group}</span>}
-{section.availability&&<span className="px-gutter-md py-gutter-xs text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" data-sidebar-label="" hidden={!expanded}>{section.group==="SyncForge"&&syncPreviewAvailable?"Aperçu local · lecture seule":section.availability}</span>}
+{section.availability&&<span className="px-gutter-md py-gutter-xs text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" data-sidebar-label="" hidden={!expanded}>{section.group==="SyncForge"&&syncPreviewAvailable?"Outils locaux · actions explicites":section.availability}</span>}
 {section.entries.map(entry=>{
 const Icon=icons[entry.page];
 const active=page===entry.page;
@@ -41,7 +41,7 @@ return <a data-live-route="" key={entry.page} href={"#/"+entry.page} aria-label=
   const Icon=previewIcons[entry.route as keyof typeof previewIcons];
   const active=futureRoute!=null&&storageModuleRoute(futureRoute)===entry.route;
   const localPreview=syncPreviewAvailable&&(entry.route==="synchronisation"||entry.route==="conflits");
-  return <a key={entry.route} href={"#/"+entry.route} data-future-route={entry.route} aria-label={entry.label+(localPreview?" — aperçu local en lecture seule":" — aperçu de disponibilité")} title={entry.label+(localPreview?" — lecture seule, sans application":" — aperçu, opérations indisponibles")} aria-current={active?"page":undefined} className={"flex items-center gap-gutter-sm px-gutter-md py-[6px] rounded transition-colors duration-state-change "+(active?"bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container":"text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
+  return <a key={entry.route} href={"#/"+entry.route} data-future-route={entry.route} aria-label={entry.label+(localPreview?" — outils locaux à confirmer":" — aperçu de disponibilité")} title={entry.label+(localPreview?" — outils locaux, sans synchronisation automatique":" — aperçu, opérations indisponibles")} aria-current={active?"page":undefined} className={"flex items-center gap-gutter-sm px-gutter-md py-[6px] rounded transition-colors duration-state-change "+(active?"bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container":"text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high")}>
     <Icon className="w-4 h-4 shrink-0" aria-hidden="true"/><span data-sidebar-label="" hidden={!expanded} className="text-label-lg">{entry.label}</span>
   </a>;
 })}

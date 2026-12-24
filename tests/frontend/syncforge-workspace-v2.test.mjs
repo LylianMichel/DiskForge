@@ -26,7 +26,11 @@ test("SyncForge V2 : aperçu natif explicite partagé entre synchronisation et c
     root=createRoot(document.getElementById("root"));
     await act(async()=>root.render(React.createElement(App,{adapter:api})));
     assert.deepEqual(calls,[]);
-    assert.match(document.querySelector("main [role=status]").textContent,/Aperçu local disponible/);
+    assert.match(document.querySelector("main [role=status]").textContent,/Aperçu local disponible.*aucune synchronisation automatique ni connexion réseau/);
+    assert.match(document.querySelector("footer").textContent,/Outils locaux, actions à confirmer/);
+    assert.match(document.querySelector("#app-sidebar").textContent,/Outils locaux · actions explicites/);
+    assert.doesNotMatch(document.querySelector("main").textContent,/actions de résolution indisponibles|Aucune copie, suppression, écrasement, planification/);
+    assert.deepEqual(calls,[]);
     await click("Prévisualiser deux dossiers");
     assert.deepEqual(calls,["preview"]);
     await navigate("conflits");
@@ -42,6 +46,8 @@ test("SyncForge V2 : aperçu natif explicite partagé entre synchronisation et c
     await navigate("sauvegardes");
     assert.equal(document.querySelector('[aria-label="Différences observées"]'),null);
     assert.match(document.querySelector("main [role=status]").textContent,/Indisponible/);
+    assert.ok([...document.querySelectorAll("main a")].some(a=>a.getAttribute("href")==="#/synchronisation"&&a.textContent.includes("journal SyncForge")));
+    assert.deepEqual(calls,["preview"]);
     await navigate("syncforge/appareils");
     assert.equal(document.querySelector('[aria-label="Aperçu local SyncForge"]'),null,"deep link non exact reste informatif");
     await navigate("homecloud");
