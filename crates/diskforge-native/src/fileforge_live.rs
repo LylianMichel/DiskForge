@@ -244,6 +244,21 @@ impl NativeFileForgeState {
         Ok(())
     }
 }
+impl NativeFileForgeState {
+    /// Hold the selected catalog while a metadata-only service checks its
+    /// existing root binding. This path remains Rust-side and never grants
+    /// permission to read file contents or create a new scan.
+    pub(crate) fn with_validated_root<T>(
+        &self,
+        id: &str,
+        callback: impl FnOnce(&Path) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.with_catalog(id, |catalog| {
+            let path = catalog.checked_root_path()?;
+            Ok(callback(path))
+        })?
+    }
+}
 pub struct NativeSelectionPermit {
     state: NativeFileForgeState,
     committed: bool,

@@ -230,6 +230,11 @@ impl NativeCatalog {
     /// Re-open the selected name using the scanner's component-by-component
     /// no-follow reader. A moved, unplugged or substituted root is unavailable
     /// even if the old held handle happens to remain usable.
+    pub(crate) fn checked_root_path(&self) -> Result<&Path, FileError> {
+        self.validate_root_binding()?;
+        Ok(Path::new(&self.display))
+    }
+
     fn validate_root_binding(&self) -> Result<(), FileError> {
         let path = Path::new(&self.display);
         crate::volume::validate_local_folder(path).map_err(|_| FileError::Unavailable)?;
