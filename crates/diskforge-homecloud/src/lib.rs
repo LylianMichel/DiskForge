@@ -27,3 +27,6 @@ pub mod durable;
 
 #[cfg(all(target_os = "linux", feature = "loopback-server"))]
 pub mod loopback;
+
+#[cfg(feature = "loopback-client")]
+pub mod remote_client;
