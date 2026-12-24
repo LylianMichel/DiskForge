@@ -46,3 +46,9 @@ pub mod explorer_bridge;
 pub mod desktop_session;
 #[cfg(all(windows, feature = "native-windows-login"))]
 pub mod windows_login;
+
+#[cfg(feature = "desktop-host-candidate")]
+pub mod host_session;
+
+#[cfg(feature = "desktop-host-candidate")]
+pub mod desktop_host;
