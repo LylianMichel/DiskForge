@@ -46,3 +46,19 @@ Documentation et exercice exclusivement synthétique. Vérification réelle du d
 ## Preuve cloud de préparation
 
 Le contrôle `git check-ignore -v --no-index` exécuté sur une copie de référence contenant le blob .gitignore exact `271074e7793bc24e0e1e6ed231529bd117112eb6` a retourné `.gitignore:23:data/` pour tous les trois chemins proposés, y compris sidecar SQLite. `git ls-files -- README.md .gitignore LICENSE` a retourné les trois noms suivis. Aucun fichier fictif ou réel n'a été créé dans cette copie. Ce contrôle ne remplace ni l'audit de secrets, ni la vérification du futur SHA intégré SyncForge, ni la décision de visibilité/licence DEV.
+
+## Squelette CLI : vérification cloud P14-005 (#140)
+
+Depuis la racine du dépôt, avec Rust stable et les dépendances verrouillées :
+
+```sh
+cargo run --locked --manifest-path crates/diskforge-domain/Cargo.toml --example syncforge_fixture
+```
+
+Le 24 décembre 2026, la commande équivalente `cargo run --offline --locked --example syncforge_fixture` a été exécutée dans le crate reconstitué à partir des 16 blobs source/manifeste/exemple exacts du merge synthétique initial de la PR #285 (`b3d4912bdc2b6a8d4e0e01de7853f62b3c4a6244`), avec Rust stable Linux x64. Code de sortie 0, résultat :
+
+```text
+SyncForge — Maquette dry-run : données fictives, aucune synchronisation.
+```
+
+Il ne s'agit pas d'une interface Tauri, d'une connexion réseau ni d'un mécanisme de synchronisation réelle. Les gates humaines et l'activation restent PENDING.
