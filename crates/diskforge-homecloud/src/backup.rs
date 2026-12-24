@@ -30,6 +30,41 @@ pub(crate) struct BackupReceipt {
     pub size: u64,
     pub hash: Digest,
 }
+/// Observation only: filesystem availability is not a reservation or quota.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct BackupSpace {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub required_bytes: u64,
+    pub sufficient: bool,
+}
+fn required_space(payload: u64, objects: u64) -> Result<u64, BackupError> {
+    // Conservative staging overhead and margin, not a physical guarantee.
+    payload
+        .checked_add(objects.checked_mul(64 * 1024).ok_or(BackupError::Limit)?)
+        .and_then(|v| v.checked_add(1024 * 1024))
+        .ok_or(BackupError::Limit)
+}
+pub(crate) fn inspect_space(
+    dest: &BlobStore,
+    payload: u64,
+    objects: u64,
+) -> Result<BackupSpace, BackupError> {
+    let required_bytes = required_space(payload, objects)?;
+    let (total_bytes, available_bytes) = dest.capacity().map_err(|_| BackupError::Unavailable)?;
+    Ok(BackupSpace {
+        total_bytes,
+        available_bytes,
+        required_bytes,
+        sufficient: available_bytes >= required_bytes,
+    })
+}
+fn require_space(dest: &BlobStore, payload: u64, objects: u64) -> Result<(), BackupError> {
+    if !inspect_space(dest, payload, objects)?.sufficient {
+        return Err(BackupError::Limit);
+    }
+    Ok(())
+}
 fn push(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), BackupError> {
     if out
         .len()
@@ -97,6 +132,7 @@ pub(crate) fn capture(
     }
     let hash = digest(&archive)?;
     let size = archive.len() as u64;
+    require_space(dest, size, 1)?;
     let id = BlobStore::fresh_id().map_err(|_| BackupError::Unavailable)?;
     let mut stage = dest
         .stage(id.clone(), size)
@@ -223,7 +259,12 @@ pub(crate) fn restore(
     {
         return Err(BackupError::Refused);
     }
+    let payload = verified.blobs.iter().try_fold(0u64, |sum, (r, _)| {
+        sum.checked_add(r.size).ok_or(BackupError::Limit)
+    })?;
+    require_space(dest, payload, verified.blobs.len() as u64)?;
     for (record, bytes) in &verified.blobs {
+        require_space(dest, record.size, 1)?;
         let mut stage = dest
             .stage(record.id.clone(), record.size)
             .map_err(|_| BackupError::Unavailable)?;
@@ -246,4 +287,25 @@ pub(crate) fn restore(
         return Err(BackupError::Refused);
     }
     Ok(verified.metadata)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn backup_space_arithmetic_and_real_capacity() {
+        let root = crate::blob_store::tests::RootFixture::new();
+        let store = root.store();
+        assert_eq!(required_space(u64::MAX, 1), Err(BackupError::Limit));
+        assert_eq!(required_space(0, u64::MAX), Err(BackupError::Limit));
+        let report = inspect_space(&store, 3, 1).unwrap();
+        assert!(report.total_bytes >= report.available_bytes);
+        assert!(report.required_bytes > 3);
+        assert_eq!(
+            report.sufficient,
+            report.available_bytes >= report.required_bytes
+        );
+        assert_eq!(require_space(&store, u64::MAX, 1), Err(BackupError::Limit));
+        assert!(store.empty_root().unwrap());
+    }
 }
