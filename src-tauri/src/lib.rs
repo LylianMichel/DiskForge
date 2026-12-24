@@ -9,6 +9,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(diskforge_native::fileforge_search::NativeFileForgeSearchState::default())
         .manage(diskforge_native::NativeScanState::default())
+        .manage(diskforge_native::volume_browse::NativeVolumeBrowseState::default())
         .manage(diskforge_native::fileforge_live::NativeFileForgeState::default())
         .manage(diskforge_native::transfer::NativeTransferState::default())
         .manage(
@@ -40,8 +41,10 @@ pub fn run() {
             commands::cancel_transfer,
             commands::transfer_history,
             commands::directory_compare::choose_and_compare_directories,
+            commands::directory_compare::choose_and_preview_local_sync,
             commands::directory_compare::cancel_directory_comparison,
             commands::choose_game_library,
+            commands::games_discovery::discover_game_libraries,
             commands::reports::list_reports,
             commands::reports::export_report,
             commands::reports::restore_report,
@@ -50,6 +53,13 @@ pub fn run() {
             commands::fileforge::fileforge_inspect,
             commands::fileforge::fileforge_breadcrumb,
             commands::fileforge::fileforge_close,
+            commands::volume_browse::fileforge_volume_options,
+            commands::volume_browse::fileforge_select_volume,
+            commands::volume_browse::fileforge_volume_list,
+            commands::volume_browse::fileforge_volume_inspect,
+            commands::volume_browse::fileforge_volume_breadcrumb,
+            commands::volume_browse::fileforge_volume_close,
+            commands::fileforge_edits::fileforge_edit_native,
         ])
         .run(tauri::generate_context!())
         .expect("Impossible de lancer DiskForge");

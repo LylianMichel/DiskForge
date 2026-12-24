@@ -14,13 +14,14 @@ export function useTransfer(api:NativeApi|null) {
   const [busy,setBusy]=useState(false);
   const [cancelling,setCancelling]=useState(false);
   const [directoryBusy,setDirectoryBusy]=useState(false);
+  const [syncBusy,setSyncBusy]=useState(false);
   const [operationError,setOperationError]=useState("");
   const [statusError,setStatusError]=useState("");
   const [notice,setNotice]=useState("");
   const [unconfirmedAttempt,setUnconfirmedAttempt]=useState(false);
   const [retry,setRetry]=useState(0);
   const alive=useRef(false);
-  const lock=useRef(false), cancelLock=useRef(false), directoryLock=useRef(false);
+  const lock=useRef(false), cancelLock=useRef(false), directoryLock=useRef(false), syncLock=useRef(false);
   const generation=useRef(0);
   const active=job?.status==="copying";
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;generation.current++;};},[]);
@@ -46,7 +47,7 @@ export function useTransfer(api:NativeApi|null) {
   },[api,observing,busy,cancelling,retry]);
 
   async function choose() {
-    if(!api||!available||lock.current||cancelLock.current||active||directoryLock.current)return;
+    if(!api||!available||lock.current||cancelLock.current||active||directoryLock.current||syncLock.current)return;
     lock.current=true;generation.current++;setObserving(true);setBusy(true);
     setOperationError("");setStatusError("");setNotice("");setUnconfirmedAttempt(true);
     try{
@@ -73,10 +74,14 @@ export function useTransfer(api:NativeApi|null) {
     directoryLock.current=value;
     setDirectoryBusy(value);
   },[]);
+  const previewBusy=useCallback((value:boolean)=>{
+    syncLock.current=value;
+    setSyncBusy(value);
+  },[]);
   const refresh=()=>{
     if(lock.current||cancelLock.current)return;
     generation.current++;setOperationError("");setStatusError("");setNotice("");setObserving(true);setRetry(v=>v+1);
   };
-  return {available,canCancel,job,busy,active,cancelling,directoryBusy,error:operationError||statusError,notice,unconfirmedAttempt,observe,choose,cancel,refresh,comparisonBusy};
+  return {available,canCancel,job,busy,active,cancelling,directoryBusy,syncBusy,error:operationError||statusError,notice,unconfirmedAttempt,observe,choose,cancel,refresh,comparisonBusy,previewBusy};
 }
 export type NativeTransferState=ReturnType<typeof useTransfer>;
