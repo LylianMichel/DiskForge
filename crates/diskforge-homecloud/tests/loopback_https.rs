@@ -977,3 +977,314 @@ async fn desktop_session_real_tls_never_displays_stale_catalogue() {
     assert_eq!(first.roots().await.status, SessionStatus::Offline);
     assert!(first.view().page.is_none());
 }
+
+/// DFU-032 (#195): real authenticated TLS transfer and recovery of immutable
+/// fixture bytes. The two version/restore administrative actions are direct
+/// service calls while the listener is stopped, not fictitious HTTP routes.
+#[cfg(feature = "loopback-client")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_backup_rehearsal_verified_restore_retention_and_refusal() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
+    use diskforge_domain::homecloud::contract::FileId;
+    use diskforge_homecloud::{
+        metadata::OrganizationError,
+        remote_client::{ClientError, HomeCloudClient, VerifiedDownload},
+        storage_service::StorageError,
+    };
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+
+    // Test-only writer. The exact synthetic path lives inside a new private
+    // target directory outside the server store. No arbitrary path or fallback.
+    fn persist_fixture(path: &Path, download: &VerifiedDownload) -> std::io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(&download.bytes)?;
+        file.sync_all()
+    }
+
+    let fixture = Fixture::new();
+    let source_dir = fixture.dir("source");
+    let target_dir = fixture.dir("recovered");
+    let root = fixture.dir("store");
+    let certificates = certs(&fixture);
+    let source = source_dir.join("document.txt");
+    let target = target_dir.join("restored.txt");
+    let occupied = target_dir.join("occupied.txt");
+    let v1 = b"fixture revision one";
+    let v2 = b"fixture revision two (changed)";
+    let h1 = hex(&Sha256::digest(v1));
+    let h2 = hex(&Sha256::digest(v2));
+    fs::write(&source, v1).unwrap();
+    fs::write(&occupied, b"preserve this target").unwrap();
+
+    let a = AccountId::new("fixture-a").unwrap();
+    let b = AccountId::new("fixture-b").unwrap();
+    let mut store = DurableService::initialize(&root).unwrap();
+    let original_folder = store
+        .provision_account(
+            &a,
+            PASSWORD_A.as_bytes(),
+            &DisplayName::new("Original").unwrap(),
+            256,
+        )
+        .unwrap();
+    store
+        .provision_account(
+            &b,
+            PASSWORD_B.as_bytes(),
+            &DisplayName::new("Foreign").unwrap(),
+            256,
+        )
+        .unwrap();
+
+    let trusted = connector(Some(&certificates.join("ca.pem")));
+    let ca = fs::read(certificates.join("ca.pem")).unwrap();
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    assert_eq!(address.ip(), std::net::Ipv4Addr::LOCALHOST);
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let authorization = login(&trusted, address, a.as_str(), PASSWORD_A).await;
+    let original_bytes = fs::read(&source).unwrap();
+    let posted = request(
+        &trusted,
+        address,
+        "POST",
+        "/v1/upload",
+        &[
+            ("Authorization", authorization.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("X-HomeCloud-Folder", original_folder.as_str()),
+            ("X-HomeCloud-Label", "document.txt"),
+            ("X-HomeCloud-SHA256", &h1),
+        ],
+        &original_bytes,
+    )
+    .await;
+    assert_eq!(posted.status, 201);
+    let id = FileId::new(
+        serde_json::from_slice::<serde_json::Value>(&posted.body).unwrap()["id"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+
+    let mut first = HomeCloudClient::new(address, &ca, true).unwrap();
+    first.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    first.roots().await.unwrap();
+    first.files(&original_folder).await.unwrap();
+    let first_bytes = first.download(&id).await.unwrap();
+    assert_eq!(&first_bytes.bytes[..], v1);
+    assert_eq!(first_bytes.digest.as_str(), h1);
+    drop(first_bytes);
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert!(matches!(
+        first.download(&id).await,
+        Err(ClientError::Offline)
+    ));
+    assert!(!first.has_session());
+    assert!(!target.exists());
+
+    // No HTTP version route exists. Use the actual durable service, with a
+    // fresh authenticated session, then shut it down again before TLS reopen.
+    let mut store = DurableService::reopen(&root).unwrap();
+    let token = store.service().login(&a, PASSWORD_A.as_bytes()).unwrap();
+    let foreign = store.service().login(&b, PASSWORD_B.as_bytes()).unwrap();
+    let service = store.service();
+    let observed = service.observe_file(token.bearer(), &id).unwrap();
+    assert_eq!(
+        service.begin_version_upload(
+            foreign.bearer(),
+            &id,
+            observed.revision,
+            v2.len() as u64,
+            &h2
+        ),
+        Err(StorageError::Refused)
+    );
+    let staged = service
+        .begin_version_upload(token.bearer(), &id, observed.revision, v2.len() as u64, &h2)
+        .unwrap();
+    service
+        .append_upload(
+            token.bearer(),
+            &staged.reference,
+            0,
+            &staged.prefix_sha256,
+            &mut &v2[..],
+        )
+        .unwrap();
+    assert_eq!(
+        service
+            .finish_upload(token.bearer(), &staged.reference)
+            .unwrap()
+            .file,
+        id
+    );
+    let versions = service.list_versions(token.bearer(), &id).unwrap();
+    assert_eq!(versions.len(), 2);
+    assert!(!versions[0].current && versions[1].current);
+    let old = versions[0].id.clone();
+    let new = versions[1].id.clone();
+    drop(store);
+
+    // Independent TLS session observes and retrieves the new revision.
+    let store = DurableService::reopen(&root).unwrap();
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let mut second = HomeCloudClient::new(address, &ca, true).unwrap();
+    second.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    second.roots().await.unwrap();
+    second.files(&original_folder).await.unwrap();
+    let latest = second.download(&id).await.unwrap();
+    assert_eq!(&latest.bytes[..], v2);
+    assert_eq!(latest.digest.as_str(), h2);
+    second.disconnect().await.unwrap();
+    assert!(matches!(
+        second.download(&id).await,
+        Err(ClientError::Refused)
+    ));
+    drop(latest);
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+
+    // Explicit, confirmed logical trash + restoration of the old version.
+    // The existing service moves metadata to a distinct chosen root; it
+    // never deletes either immutable blob. No auto-delete or retention job.
+    let mut store = DurableService::reopen(&root).unwrap();
+    let token = store.service().login(&a, PASSWORD_A.as_bytes()).unwrap();
+    let foreign = store.service().login(&b, PASSWORD_B.as_bytes()).unwrap();
+    let service = store.service();
+    let before = service.observe_file(token.bearer(), &id).unwrap();
+    let recovery_folder = service
+        .create_folder(token.bearer(), None, "Recovery")
+        .unwrap()
+        .id;
+    assert_ne!(before.folder, recovery_folder);
+    assert_eq!(
+        service.trash_file(token.bearer(), &id, before.revision, false),
+        Err(OrganizationError::Refused)
+    );
+    let trash = service
+        .trash_file(token.bearer(), &id, before.revision, true)
+        .unwrap();
+    assert_eq!(
+        service.restore_trash(
+            token.bearer(),
+            &id,
+            trash.file.revision,
+            &old,
+            &recovery_folder,
+            "restored.txt",
+            false
+        ),
+        Err(OrganizationError::Refused)
+    );
+    assert_eq!(
+        service.restore_trash(
+            foreign.bearer(),
+            &id,
+            trash.file.revision,
+            &old,
+            &recovery_folder,
+            "restored.txt",
+            true
+        ),
+        Err(OrganizationError::Refused)
+    );
+    let restored = service
+        .restore_trash(
+            token.bearer(),
+            &id,
+            trash.file.revision,
+            &old,
+            &recovery_folder,
+            "restored.txt",
+            true,
+        )
+        .unwrap();
+    assert_eq!(restored.folder, recovery_folder);
+    let retained = service.list_versions(token.bearer(), &id).unwrap();
+    assert_eq!(retained.len(), 2);
+    assert_eq!(retained[0].id, old);
+    assert_eq!(retained[1].id, new);
+    assert!(retained[0].current && !retained[1].current);
+    drop(store);
+
+    // Real remote download using the exact typed observed ID. Old and new
+    // bytes are physically retained in the private fixture store.
+    let store = DurableService::reopen(&root).unwrap();
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let mut client = HomeCloudClient::new(address, &ca, true).unwrap();
+    client.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    client.roots().await.unwrap();
+    assert!(client.files(&original_folder).await.unwrap().is_empty());
+    assert_eq!(client.files(&recovery_folder).await.unwrap()[0].id, id);
+    let mut unauthorized = HomeCloudClient::new(address, &ca, true).unwrap();
+    unauthorized.login(&b, PASSWORD_B.as_bytes()).await.unwrap();
+    unauthorized.roots().await.unwrap();
+    assert!(matches!(
+        unauthorized.files(&recovery_folder).await,
+        Err(ClientError::Refused)
+    ));
+    assert!(matches!(
+        unauthorized.download(&id).await,
+        Err(ClientError::Refused)
+    ));
+    let download = client.download(&id).await.unwrap();
+    assert_eq!(download.digest.as_str(), h1);
+    assert_eq!(&download.bytes[..], v1);
+    assert_eq!(
+        persist_fixture(&occupied, &download).unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(&occupied).unwrap(), b"preserve this target");
+    persist_fixture(&target, &download).unwrap();
+    let restored_bytes = fs::read(&target).unwrap();
+    assert_eq!(hex(&Sha256::digest(&restored_bytes)), h1);
+    assert_eq!(restored_bytes, v1);
+    assert_eq!(fs::read(&source).unwrap(), v1);
+    client.disconnect().await.unwrap();
+    assert!(matches!(
+        client.download(&id).await,
+        Err(ClientError::Refused)
+    ));
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+
+    let mut blobs: Vec<_> = fs::read_dir(root.join("blobs"))
+        .unwrap()
+        .map(|e| fs::read(e.unwrap().path()).unwrap())
+        .collect();
+    blobs.sort();
+    let mut expected = vec![v1.to_vec(), v2.to_vec()];
+    expected.sort();
+    assert_eq!(blobs, expected);
+}
