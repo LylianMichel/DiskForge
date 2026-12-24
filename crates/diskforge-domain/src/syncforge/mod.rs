@@ -15,3 +15,5 @@ pub mod index_observation;
 pub mod version_store;
 
 pub mod watcher;
+
+pub mod index_session;
