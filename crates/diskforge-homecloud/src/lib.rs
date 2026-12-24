@@ -25,3 +25,16 @@ mod backup;
 pub mod transport_policy;
 
 pub mod rate_limit;
+
+#[cfg(target_os = "linux")]
+pub mod durable;
+
+#[cfg(all(target_os = "linux", feature = "loopback-server"))]
+pub mod loopback;
+
+#[cfg(feature = "loopback-client")]
+pub mod remote_client;
+
+// PostgreSQL is a distinct, optional foundation. No service selects it yet.
+#[cfg(all(target_os = "linux", feature = "postgres-metadata"))]
+mod postgres_metadata;

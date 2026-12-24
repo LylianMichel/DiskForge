@@ -1,5 +1,5 @@
 //! Direct-call, process-local session store. No HTTP, cookie, persistence or network.
-use crate::accounts::{AccountStore, AuthError};
+use crate::accounts::{AccountStore, AuthError, AuthenticatedAccount};
 use diskforge_domain::homecloud::contract::AccountId;
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
@@ -71,6 +71,29 @@ impl SessionService {
         self.expire(now)?;
         // A raw AccountId is insufficient; every login verifies the password.
         let authenticated = self.accounts.authenticate(account, password)?;
+        self.issue_authenticated(authenticated, now)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn login_persisted(
+        &mut self,
+        account: &AccountId,
+        password: &[u8],
+        stored: Option<&str>,
+    ) -> Result<SessionToken, AuthError> {
+        let now = Instant::now();
+        self.expire(now)?;
+        let authenticated = self
+            .accounts
+            .authenticate_persisted(account, password, stored)?;
+        self.issue_authenticated(authenticated, now)
+    }
+
+    fn issue_authenticated(
+        &mut self,
+        authenticated: AuthenticatedAccount,
+        now: Instant,
+    ) -> Result<SessionToken, AuthError> {
         if self.sessions.len() >= MAX_SESSIONS {
             return Err(AuthError::Unavailable);
         }

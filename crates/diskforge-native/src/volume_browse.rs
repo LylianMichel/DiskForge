@@ -157,6 +157,9 @@ impl VolumeBinding {
         let filesystem =
             String::from_utf16(&filesystem[..end]).map_err(|_| Reason::FilesystemInfo)?;
         let file_id = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
+        // CI diagnostic only: no path, volume GUID or identity is emitted.
+        #[cfg(test)]
+        eprintln!("DFU-036 root attribute mask: 0x{:08X}", info.dwFileAttributes);
         let identity = root_metadata_identity(
             &filesystem,
             info.dwFileAttributes,
