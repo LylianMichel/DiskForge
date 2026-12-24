@@ -1,0 +1,6 @@
+import test from "node:test";import assert from "node:assert/strict";import {menuActions,menuFocus} from "./menuPolicy.ts";
+const good={entry:{root_id:"fixture",id:"a"},kind:"file",origin:"fixture",revision:1,currentRevision:1};
+test("fixture inspect and preview only",()=>{assert.deepEqual(menuActions(good).filter(x=>x.enabled).map(x=>x.id),["inspect","preview"]);});
+test("absence/stale/malformed/cache/live refuse",()=>{for(const bad of [{entry:null},{entry:{root_id:"C:\\bad",id:"a"}},{entry:{root_id:"fixture",id:"a\n"}},{revision:0},{revision:NaN},{origin:"cached"},{origin:"partial"},{origin:"live_observation"},{origin:"unknown"}])assert.equal(menuActions({...good,...bad}).filter(x=>x.enabled).length,0)});
+test("folders links unknown no preview",()=>{for(const kind of ["symlink","directory","unknown"])assert.deepEqual(menuActions({...good,kind}).filter(a=>a.enabled).map(a=>a.id),["inspect"]);});
+test("focus loops enabled, escape",()=>{const a=menuActions(good);assert.equal(menuFocus(a,null,"ArrowDown"),"inspect");assert.equal(menuFocus(a,"inspect","ArrowUp"),"preview");assert.equal(menuFocus(a,"preview","ArrowDown"),"inspect");assert.equal(menuFocus(a,"inspect","End"),"preview");assert.equal(menuFocus(a,"preview","Escape"),null);});
