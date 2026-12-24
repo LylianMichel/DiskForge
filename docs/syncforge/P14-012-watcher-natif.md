@@ -1,0 +1,17 @@
+# P14-012 (#148) — Surveillance locale et réconciliation
+
+Dépend de #147 (index de versions effectif) et #368 (manifestes natifs). **Surveiller deux dossiers** requiert deux sélections natives distinctes et un dialogue de confirmation spécifique, précisant lecture/révisions/limites. Pas de surveillance au montage de l'application, de reprise persistante ni de serveur.
+
+## Implémentation
+- Windows NTFS local : deux handles de notification `FindFirstChangeNotificationW` avec sous-arborescence, filtres nom/type, taille, dernière écriture et attributs. Avant et après inscription, le backend réouvre et compare l'identité des deux racines et confirme qu'elles ne se recouvrent pas. Les handles sont fermés à la fin de la session, y compris les refus. Aucun nom de fichier ou détail d'événement n'est retourné par ce watcher.
+- Une notification est un **signal de salissure**, pas une preuve d'ajout, absence ou permission. À chaque réveil, réarmement du seul handle signalé et attente coopérative (≤250 ms). Temporisation minimale de 3 s entre captures ; une rafale ne lance pas un hash par événement.
+- Premier manifeste complet, puis réconciliation sur signal et toutes les 30 s, même si les notifications sont perdues. Réutilisation de la capture exhaustive existante et des vérifications racine/identités, sans parcours supplémentaire ni journal USN global. Le backend recalcule les observations de contenu et commit dans le même index local #147. Aucun incrément partiel sur un échec.
+- Session bornée : 3 min de fenêtre de déclenchement, 4 observations maximum ; 20 000 entrées, 4 Gio, 15 s par **dossier et capture**, profondeur 64. La dernière capture et la transaction peuvent dépasser la fenêtre ; les lectures système bloquées ne sont pas interrompues de force. À la fin, le résumé affiche compteurs de signaux/observations et dernière révision enregistrée, pas de chemin brut.
+- Un changement de racine, lien, volume, erreur de notification, limite, refus d'accès ou annulation arrête la session. Une révision antérieure confirmée est conservée. Une absence n'est pas assimilée à une suppression. Le permis commun empêche l'application de lancer une autre comparaison/copie pendant la session ; une navigation demande l'annulation.
+
+## Validation
+Tests Linux : injections de signaux uniquement pour isoler l'adaptateur OS, avec de **vrais répertoires isolés**, vrais manifestes, modification observée, réconciliation périodique, SQLite et annulation ; lien sortant refusé sans perdre la dernière révision. Test Windows sous `cfg(windows)` : modifier un fichier de test et attendre le signal de notification réel. Le type-check ARM64 ne prouve pas l'exécution Win32 ou les supports physiques.
+
+Références : [FindFirstChangeNotificationW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstchangenotificationw), [notifications de répertoires Windows](https://learn.microsoft.com/en-us/windows/win32/fileio/obtaining-directory-change-notifications), [FindNextChangeNotification](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findnextchangenotification).
+
+**Limites** : les événements peuvent être incomplets/coalescés ; le rapport n'est pas une sauvegarde/restauration, snapshot du système entier ou preuve de surveillance permanente. Pas de copie, déplacement, suppression, remplacement, accès réseau ou activation planifiée. Validation Windows réelle et gate #145 distinctes.

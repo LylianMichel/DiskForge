@@ -116,44 +116,12 @@ async fn run_local_sync(
     }
     #[cfg(windows)]
     {
-        use diskforge_native::transfer::directory_compare::prepare_local_sync_preview;
         use tauri::Manager;
         let transfer_permit = transfer.begin_selection()?;
         let permit = state.begin()?;
         tauri::async_runtime::spawn_blocking(move || {
             let _transfer_permit = transfer_permit;
-            let source = match app
-                .dialog()
-                .file()
-                .set_title("SyncForge — choisissez le dossier source")
-                .set_can_create_directories(false)
-                .blocking_pick_folder()
-            {
-                None => return Ok(None),
-                Some(FilePath::Path(path)) => path,
-                Some(_) => return Err("Chemin local requis.".into()),
-            };
-            if permit.is_cancelled() {
-                return Ok(None);
-            }
-            let destination = match app
-                .dialog()
-                .file()
-                .set_title("SyncForge — choisissez le dossier destination à comparer")
-                .set_can_create_directories(false)
-                .blocking_pick_folder()
-            {
-                None => return Ok(None),
-                Some(FilePath::Path(path)) => path,
-                Some(_) => return Err("Chemin local requis.".into()),
-            };
-            if permit.is_cancelled() {
-                return Ok(None);
-            }
-            let plan = prepare_local_sync_preview(source, destination)?;
-            if permit.is_cancelled() {
-                return Ok(None);
-            }
+            let Some(plan)=select_local_sync_pair(&app,&permit)? else{return Ok(None);};
             let text=if persist{
                 format!("{}\n\nEnregistrer les versions dans l'index SQLite local : empreintes des noms et du contenu principal, types, tailles et révisions. Aucun nom en clair ni contenu de fichier stocké. Les empreintes restent sensibles. Historique conservé localement jusqu'à effacement explicite, aucune synchronisation réseau.",plan.sync_preview_text())
             }else{plan.sync_preview_text()};
@@ -176,6 +144,95 @@ async fn run_local_sync(
         })
         .await
         .map_err(|_| "Aperçu interrompu ; aucun résultat confirmé.".to_owned())?
+    }
+}
+
+#[cfg(windows)]
+fn select_local_sync_pair(
+    app: &AppHandle,
+    permit: &diskforge_native::transfer::directory_compare::DirectoryComparisonPermit,
+) -> Result<
+    Option<diskforge_native::transfer::directory_compare::PreparedDirectoryComparison>,
+    String,
+> {
+    use diskforge_native::transfer::directory_compare::prepare_local_sync_preview;
+    let source = match app
+        .dialog()
+        .file()
+        .set_title("SyncForge — choisissez le dossier source")
+        .set_can_create_directories(false)
+        .blocking_pick_folder()
+    {
+        None => return Ok(None),
+        Some(FilePath::Path(path)) => path,
+        Some(_) => return Err("Chemin local requis.".into()),
+    };
+    if permit.is_cancelled() {
+        return Ok(None);
+    }
+    let destination = match app
+        .dialog()
+        .file()
+        .set_title("SyncForge — choisissez le dossier destination à comparer")
+        .set_can_create_directories(false)
+        .blocking_pick_folder()
+    {
+        None => return Ok(None),
+        Some(FilePath::Path(path)) => path,
+        Some(_) => return Err("Chemin local requis.".into()),
+    };
+    if permit.is_cancelled() {
+        return Ok(None);
+    }
+    let plan = prepare_local_sync_preview(source, destination)?;
+    if permit.is_cancelled() {
+        return Ok(None);
+    }
+    Ok(Some(plan))
+}
+
+#[tauri::command]
+pub async fn choose_and_watch_local_sync(
+    app: AppHandle,
+    state: State<'_, NativeDirectoryComparisonState>,
+    transfer: State<'_, NativeTransferState>,
+) -> Result<Option<diskforge_native::transfer::sync_watch::WatchReport>, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state, transfer);
+        return Err("Surveillance SyncForge réservée à Windows NTFS local.".into());
+    }
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        let transfer_permit = transfer.begin_selection()?;
+        let permit = state.begin()?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let _transfer_permit = transfer_permit;
+            let Some(plan) = select_local_sync_pair(&app, &permit)? else {
+                return Ok(None);
+            };
+            if !app
+                .dialog()
+                .message(plan.watch_text())
+                .title("SyncForge — confirmer la surveillance temporaire")
+                .buttons(MessageDialogButtons::OkCancel)
+                .blocking_show()
+            {
+                return Ok(None);
+            }
+            if permit.is_cancelled() {
+                return Ok(None);
+            }
+            let db = app
+                .path()
+                .app_local_data_dir()
+                .map_err(|_| "Dossier de données local indisponible.")?
+                .join("sync-versions.sqlite3");
+            permit.watch_sync(plan, &db).map(Some)
+        })
+        .await
+        .map_err(|_| "Surveillance interrompue ; consulter l'historique local.".to_owned())?
     }
 }
 
