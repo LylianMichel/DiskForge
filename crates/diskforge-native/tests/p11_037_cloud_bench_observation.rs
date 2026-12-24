@@ -22,14 +22,21 @@ impl Fixture {
             "dfbench127-{}-{}-{}",
             std::process::id(),
             n,
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         // Atomically create an owner-only directory; fail on a collision.
         // Never depend on the permissions of the shared temporary directory.
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
         let fixture = Self(path);
         assert_eq!(
-            fs::symlink_metadata(&fixture.0).unwrap().permissions().mode() & 0o077,
+            fs::symlink_metadata(&fixture.0)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o077,
             0
         );
         for i in 0..n {
@@ -88,7 +95,10 @@ fn actual_filecatalog_time_and_over_cap_refusal() {
                 assert_eq!(page.offset, count);
                 for item in page.items {
                     assert_eq!(
-                        Path::new(item.display_path()).file_name().unwrap().to_string_lossy(),
+                        Path::new(item.display_path())
+                            .file_name()
+                            .unwrap()
+                            .to_string_lossy(),
                         format!("fixture-{count:05}.txt")
                     );
                     assert_eq!(item.size_bytes(), Some(1));
