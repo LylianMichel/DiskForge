@@ -1,0 +1,1290 @@
+#![cfg(all(target_os = "linux", feature = "loopback-server"))]
+use diskforge_domain::homecloud::contract::{AccountId, DisplayName};
+use diskforge_homecloud::{durable::DurableService, loopback::LoopbackServer};
+use rustls::{pki_types::ServerName, ClientConfig, RootCertStore};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::BufReader,
+    net::SocketAddr,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::oneshot,
+    time::timeout,
+};
+use tokio_rustls::{client::TlsStream, TlsConnector};
+use zeroize::Zeroizing;
+
+// These independent fixtures spawn OpenSSL and/or a service subprocess.
+// A concurrent fork can briefly inherit an open-file-description flock,
+// even with CLOEXEC, until exec closes that descriptor. Serialize only
+// the independent fixture lifetimes, not the concurrent TLS operations
+// within each test. Production locking and Busy regressions are unchanged.
+static PROCESS_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+const PASSWORD_A: &str = "fixture-loopback-secret-A";
+const PASSWORD_B: &str = "fixture-loopback-secret-B";
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "df-hc-https-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        Self(root)
+    }
+    fn dir(&self, name: &str) -> PathBuf {
+        let path = self.0.join(name);
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        path
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn openssl(root: &Path, args: &[&str]) {
+    let result = Command::new("openssl")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap();
+    // Never log generated secret/key material, even if the command fails.
+    assert!(
+        result.status.success(),
+        "fixture certificate generation failed"
+    );
+}
+fn certs(fixture: &Fixture) -> PathBuf {
+    let dir = fixture.dir("certs");
+    // All keys and CA are generated for this disposable fixture only.
+    openssl(
+        &dir,
+        &[
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=DiskForge-test-CA",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+            "-keyout",
+            "ca.key",
+            "-out",
+            "ca.pem",
+        ],
+    );
+    openssl(
+        &dir,
+        &[
+            "req",
+            "-new",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-subj",
+            "/CN=localhost",
+            "-keyout",
+            "server.key",
+            "-out",
+            "server.csr",
+        ],
+    );
+    fs::write(dir.join("extensions.cnf"),"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1,DNS:localhost\n").unwrap();
+    openssl(
+        &dir,
+        &[
+            "x509",
+            "-req",
+            "-in",
+            "server.csr",
+            "-CA",
+            "ca.pem",
+            "-CAkey",
+            "ca.key",
+            "-CAcreateserial",
+            "-days",
+            "1",
+            "-extfile",
+            "extensions.cnf",
+            "-out",
+            "server.pem",
+        ],
+    );
+    for name in ["ca.pem", "ca.key", "server.pem", "server.key"] {
+        fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    dir
+}
+fn connector(ca: Option<&Path>) -> TlsConnector {
+    let mut roots = RootCertStore::empty();
+    if let Some(path) = ca {
+        let certs = rustls_pemfile::certs(&mut BufReader::new(fs::File::open(path).unwrap()))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        for cert in certs {
+            roots.add(cert).unwrap();
+        }
+    }
+    let mut config =
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    TlsConnector::from(Arc::new(config))
+}
+async fn tls_connect(
+    connector: &TlsConnector,
+    address: SocketAddr,
+    name: &str,
+) -> std::io::Result<TlsStream<TcpStream>> {
+    let tcp = TcpStream::connect(address).await?;
+    connector
+        .connect(ServerName::try_from(name.to_owned()).unwrap(), tcp)
+        .await
+}
+struct Reply {
+    status: u16,
+    body: Vec<u8>,
+}
+async fn request(
+    connector: &TlsConnector,
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Reply {
+    let mut stream = timeout(
+        Duration::from_secs(8),
+        tls_connect(connector, address, "127.0.0.1"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut message=Zeroizing::new(format!("{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Length: {}\r\n",body.len()));
+    for (name, value) in headers {
+        message.push_str(name);
+        message.push_str(": ");
+        message.push_str(value);
+        message.push_str("\r\n");
+    }
+    message.push_str("\r\n");
+    stream.write_all(message.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
+    stream.flush().await.unwrap();
+    let mut response = Vec::new();
+    let result = timeout(Duration::from_secs(12), stream.read_to_end(&mut response))
+        .await
+        .unwrap();
+    if let Err(e) = result {
+        assert_eq!(e.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+    let end = response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("HTTP response header terminator");
+    let headers = std::str::from_utf8(&response[..end]).unwrap();
+    let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let body = response[end + 4..].to_vec();
+    let content_length = headers.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case("content-length")
+            .then(|| value.trim().parse::<usize>().unwrap())
+    });
+    if let Some(len) = content_length {
+        assert_eq!(len, body.len());
+    }
+    Reply { status, body }
+}
+async fn login(
+    connector: &TlsConnector,
+    address: SocketAddr,
+    account: &str,
+    password: &str,
+) -> Zeroizing<String> {
+    let body = Zeroizing::new(
+        serde_json::to_string(&serde_json::json!({"account":account,"password":password})).unwrap(),
+    );
+    let reply = request(
+        connector,
+        address,
+        "POST",
+        "/v1/login",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
+    )
+    .await;
+    assert_eq!(reply.status, 200);
+    let response: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+    Zeroizing::new(format!("Bearer {}", response["token"].as_str().unwrap()))
+}
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn actual_https_loopback_acl_upload_download_and_verified_certificate() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
+    let fixture = Fixture::new();
+    let root = fixture.dir("store");
+    let certificates = certs(&fixture);
+    let mut store = DurableService::initialize(&root).unwrap();
+    for (id, pw) in [("fixture-a", PASSWORD_A), ("fixture-b", PASSWORD_B)] {
+        store
+            .provision_account(
+                &AccountId::new(id).unwrap(),
+                pw.as_bytes(),
+                &DisplayName::new(id).unwrap(),
+                256,
+            )
+            .unwrap();
+    }
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let addr = server.address();
+    assert_eq!(addr.ip(), std::net::Ipv4Addr::LOCALHOST);
+    assert_ne!(addr.port(), 0);
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let trusted = connector(Some(&certificates.join("ca.pem")));
+    assert!(timeout(
+        Duration::from_secs(8),
+        tls_connect(&trusted, addr, "wrong.invalid")
+    )
+    .await
+    .unwrap()
+    .is_err());
+    let untrusted = connector(None);
+    assert!(timeout(
+        Duration::from_secs(8),
+        tls_connect(&untrusted, addr, "127.0.0.1")
+    )
+    .await
+    .unwrap()
+    .is_err());
+
+    // A plaintext TCP request cannot reach the application health endpoint.
+    let mut plain = TcpStream::connect(addr).await.unwrap();
+    plain
+        .write_all(format!("GET /v1/health HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    let _ = timeout(Duration::from_secs(6), plain.read_to_end(&mut bytes)).await;
+    assert!(!bytes.windows(4).any(|w| w == b"HTTP"));
+    assert!(!bytes.windows(6).any(|w| w == b"status"));
+    drop(plain);
+
+    assert_eq!(
+        request(&trusted, addr, "GET", "/v1/health", &[], b"")
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        request(&trusted, addr, "GET", "/v1/roots", &[], b"")
+            .await
+            .status,
+        401
+    );
+    assert_eq!(
+        request(&trusted, addr, "GET", "/v1/health?token=fixture", &[], b"")
+            .await
+            .status,
+        400
+    );
+    assert_eq!(
+        request(
+            &trusted,
+            addr,
+            "GET",
+            "/v1/health",
+            &[("Origin", "https://example.invalid")],
+            b""
+        )
+        .await
+        .status,
+        400
+    );
+    assert_eq!(
+        request(
+            &trusted,
+            addr,
+            "POST",
+            "/v1/login",
+            &[("Content-Type", "text/plain")],
+            b"{}"
+        )
+        .await
+        .status,
+        415
+    );
+    assert_eq!(
+        request(
+            &trusted,
+            addr,
+            "POST",
+            "/v1/login",
+            &[("Content-Type", "application/json")],
+            &vec![b'a'; 513]
+        )
+        .await
+        .status,
+        413
+    );
+    let bad = serde_json::to_vec(&serde_json::json!({"account":"fixture-a","password":PASSWORD_B}))
+        .unwrap();
+    assert_eq!(
+        request(
+            &trusted,
+            addr,
+            "POST",
+            "/v1/login",
+            &[("Content-Type", "application/json")],
+            &bad
+        )
+        .await
+        .status,
+        401
+    );
+    let a = login(&trusted, addr, "fixture-a", PASSWORD_A).await;
+    let b = login(&trusted, addr, "fixture-b", PASSWORD_B).await;
+    assert_ne!(a.as_str(), b.as_str());
+    let ar = request(
+        &trusted,
+        addr,
+        "GET",
+        "/v1/roots",
+        &[("Authorization", a.as_str())],
+        b"",
+    )
+    .await;
+    let br = request(
+        &trusted,
+        addr,
+        "GET",
+        "/v1/roots",
+        &[("Authorization", b.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(ar.status, 200);
+    assert_eq!(br.status, 200);
+    let ar: serde_json::Value = serde_json::from_slice(&ar.body).unwrap();
+    let br: serde_json::Value = serde_json::from_slice(&br.body).unwrap();
+    let a_folder = ar["roots"][0]["id"].as_str().unwrap();
+    let b_folder = br["roots"][0]["id"].as_str().unwrap();
+    assert_ne!(a_folder, b_folder);
+    assert_eq!(
+        request(
+            &trusted,
+            addr,
+            "GET",
+            &format!("/v1/folders/{a_folder}"),
+            &[("Authorization", b.as_str())],
+            b""
+        )
+        .await
+        .status,
+        403
+    );
+    let data = b"fixture HTTPS data";
+    let digest = hex(&Sha256::digest(data));
+    let header = |authorization: &str| {
+        vec![
+            ("Authorization", authorization.to_owned()),
+            ("Content-Type", "application/octet-stream".to_owned()),
+            ("X-HomeCloud-Folder", a_folder.to_owned()),
+            ("X-HomeCloud-Label", "document.txt".to_owned()),
+            ("X-HomeCloud-SHA256", digest.clone()),
+        ]
+    };
+    let wrong = header(b.as_str());
+    let wrong = wrong
+        .iter()
+        .map(|(k, v)| (*k, v.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        request(&trusted, addr, "POST", "/v1/upload", &wrong, data)
+            .await
+            .status,
+        403
+    );
+    let good = header(a.as_str());
+    let good = good
+        .iter()
+        .map(|(k, v)| (*k, v.as_str()))
+        .collect::<Vec<_>>();
+    let tamper = request(&trusted, addr, "POST", "/v1/upload", &good, b"wrong").await;
+    assert_eq!(tamper.status, 409);
+    let uploaded = request(&trusted, addr, "POST", "/v1/upload", &good, data).await;
+    assert_eq!(uploaded.status, 201);
+    let result: serde_json::Value = serde_json::from_slice(&uploaded.body).unwrap();
+    let id = result["id"].as_str().unwrap().to_string();
+    let path = format!("/v1/files/{id}");
+    assert_eq!(
+        request(
+            &trusted,
+            addr,
+            "GET",
+            &path,
+            &[("Authorization", b.as_str())],
+            b""
+        )
+        .await
+        .status,
+        403
+    );
+    let downloaded = request(
+        &trusted,
+        addr,
+        "GET",
+        &path,
+        &[("Authorization", a.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(downloaded.status, 200);
+    assert_eq!(downloaded.body, data);
+    assert_eq!(
+        request(
+            &trusted,
+            addr,
+            "POST",
+            "/v1/logout",
+            &[("Authorization", a.as_str())],
+            b""
+        )
+        .await
+        .status,
+        204
+    );
+    assert_eq!(
+        request(
+            &trusted,
+            addr,
+            "GET",
+            &path,
+            &[("Authorization", a.as_str())],
+            b""
+        )
+        .await
+        .status,
+        403
+    );
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    // Real persistent bytes after the server process lifetime. No stale token.
+    let mut store = DurableService::reopen(&root).unwrap();
+    let fresh = store
+        .service()
+        .login(&AccountId::new("fixture-a").unwrap(), PASSWORD_A.as_bytes())
+        .unwrap();
+    let mut bytes = Vec::new();
+    store
+        .service()
+        .download(
+            fresh.bearer(),
+            &diskforge_domain::homecloud::contract::FileId::new(&id).unwrap(),
+            &mut bytes,
+        )
+        .unwrap();
+    assert_eq!(bytes, data);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn actual_service_binary_tls_and_explicit_private_key() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
+    use std::{
+        io::BufRead,
+        process::{Child, Stdio},
+        sync::mpsc,
+    };
+    struct ChildGuard(Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let fixture = Fixture::new();
+    let root = fixture.dir("store");
+    let certificates = certs(&fixture);
+    drop(DurableService::initialize(&root).unwrap());
+
+    // A symlink or world-readable key must refuse before creating a listener.
+    let key = certificates.join("server.key");
+    let alias = certificates.join("key-alias");
+    std::os::unix::fs::symlink(&key, &alias).unwrap();
+    let store = DurableService::reopen(&root).unwrap();
+    assert!(
+        LoopbackServer::bind(store, &certificates.join("server.pem"), &alias)
+            .await
+            .is_err()
+    );
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+    let store = DurableService::reopen(&root).unwrap();
+    assert!(
+        LoopbackServer::bind(store, &certificates.join("server.pem"), &key)
+            .await
+            .is_err()
+    );
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_homecloud-service"))
+            .arg("serve")
+            .arg(&root)
+            .arg(certificates.join("server.pem"))
+            .arg(&key)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let stdout = child.0.stdout.take().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        let _ = sender.send(line);
+        // Keep the child stdout pipe open until its graceful shutdown message.
+        let _ = std::io::copy(&mut reader, &mut std::io::sink());
+    });
+    let line = receiver
+        .recv_timeout(Duration::from_secs(8))
+        .expect("service must announce a loopback address");
+    let address = line
+        .trim()
+        .strip_prefix("HomeCloud HTTPS loopback: https://")
+        .unwrap()
+        .parse::<SocketAddr>()
+        .unwrap();
+    assert_eq!(address.ip(), std::net::Ipv4Addr::LOCALHOST);
+    let trusted = connector(Some(&certificates.join("ca.pem")));
+    assert_eq!(
+        request(&trusted, address, "GET", "/v1/health", &[], b"")
+            .await
+            .status,
+        200
+    );
+    assert!(DurableService::reopen(&root).is_err());
+    // Send SIGINT only to the uniquely spawned fixture binary.
+    let pid = rustix::process::Pid::from_raw(i32::try_from(child.0.id()).unwrap()).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "service did not stop");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(DurableService::reopen(&root).is_ok());
+}
+
+#[cfg(feature = "loopback-client")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typed_client_real_tls_scope_quota_logout_offline_readonly() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
+    use diskforge_domain::homecloud::contract::{FileId, FolderId};
+    use diskforge_homecloud::remote_client::{ClientError, HomeCloudClient};
+    let fixture = Fixture::new();
+    let root = fixture.dir("store");
+    let certificates = certs(&fixture);
+    let unrelated = Fixture::new();
+    let wrong_certificates = certs(&unrelated);
+    let mut store = DurableService::initialize(&root).unwrap();
+    let a = AccountId::new("fixture-a").unwrap();
+    let b = AccountId::new("fixture-b").unwrap();
+    for (account, pw) in [(&a, PASSWORD_A), (&b, PASSWORD_B)] {
+        store
+            .provision_account(
+                account,
+                pw.as_bytes(),
+                &DisplayName::new(account.as_str()).unwrap(),
+                3,
+            )
+            .unwrap();
+    }
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let ca = fs::read(certificates.join("ca.pem")).unwrap();
+    let wrong_ca = fs::read(wrong_certificates.join("ca.pem")).unwrap();
+    let mut wrong = HomeCloudClient::new(address, &wrong_ca, true).unwrap();
+    assert_eq!(wrong.health().await, Err(ClientError::Trust));
+    assert!(!wrong.has_session());
+    assert!(matches!(
+        HomeCloudClient::new(address, &ca, false),
+        Err(ClientError::Refused)
+    ));
+    let mut client = HomeCloudClient::new(address, &ca, true).unwrap();
+    client.health().await.unwrap();
+    assert_eq!(
+        client.login(&a, PASSWORD_B.as_bytes()).await,
+        Err(ClientError::Refused)
+    );
+    assert!(!client.has_session());
+    client.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    let root_a = client.roots().await.unwrap()[0].id.clone();
+    assert!(client.files(&root_a).await.unwrap().is_empty());
+    assert_eq!(
+        client
+            .files(&FolderId::new("unknown-fixture").unwrap())
+            .await,
+        Err(ClientError::Refused)
+    );
+    assert!(FolderId::new("../private").is_err());
+    let mut client_b = HomeCloudClient::new(address, &ca, true).unwrap();
+    client_b.login(&b, PASSWORD_B.as_bytes()).await.unwrap();
+    let root_b = client_b.roots().await.unwrap()[0].id.clone();
+    assert_ne!(root_a, root_b);
+    assert_eq!(client_b.files(&root_a).await, Err(ClientError::Refused));
+    // Upload is deliberately NOT part of the read-only client API.
+    // The existing fixture transport provisions test content and tests server quota.
+    let trusted = connector(Some(&certificates.join("ca.pem")));
+    let auth = login(&trusted, address, a.as_str(), PASSWORD_A).await;
+    let data = b"abc";
+    let digest = hex(&Sha256::digest(data));
+    let ok = request(
+        &trusted,
+        address,
+        "POST",
+        "/v1/upload",
+        &[
+            ("Authorization", auth.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("X-HomeCloud-Folder", root_a.as_str()),
+            ("X-HomeCloud-Label", "document.txt"),
+            ("X-HomeCloud-SHA256", &digest),
+        ],
+        data,
+    )
+    .await;
+    assert_eq!(ok.status, 201);
+    let extra = hex(&Sha256::digest(b"x"));
+    let quota = request(
+        &trusted,
+        address,
+        "POST",
+        "/v1/upload",
+        &[
+            ("Authorization", auth.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("X-HomeCloud-Folder", root_a.as_str()),
+            ("X-HomeCloud-Label", "too-many.txt"),
+            ("X-HomeCloud-SHA256", &extra),
+        ],
+        b"x",
+    )
+    .await;
+    assert_eq!(quota.status, 413);
+    let raw: serde_json::Value = serde_json::from_slice(&ok.body).unwrap();
+    let id = FileId::new(raw["id"].as_str().unwrap()).unwrap();
+    let files = client.files(&root_a).await.unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].id, id);
+    assert_eq!(files[0].size_bytes, Some(3));
+    assert!(matches!(
+        client_b.download(&id).await,
+        Err(ClientError::Refused)
+    ));
+    let download = client.download(&id).await.unwrap();
+    assert_eq!(&download.bytes[..], data);
+    assert_eq!(download.digest.as_str(), digest);
+    client.disconnect().await.unwrap();
+    assert!(!client.has_session());
+    assert!(matches!(
+        client.download(&id).await,
+        Err(ClientError::Refused)
+    ));
+    // A disconnected client has no cached listing authority. Re-login explicit.
+    client.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    assert!(matches!(
+        client.download(&id).await,
+        Err(ClientError::Refused)
+    ));
+    client.roots().await.unwrap();
+    client.files(&root_a).await.unwrap();
+    // Server stops: the next real request fails offline and invalidates local state.
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert!(matches!(
+        client.download(&id).await,
+        Err(ClientError::Offline)
+    ));
+    assert!(!client.has_session());
+    assert!(matches!(
+        client_b.disconnect().await,
+        Err(ClientError::Offline)
+    ));
+    assert!(!client_b.has_session());
+}
+
+#[cfg(feature = "loopback-client")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn explorer_bridge_real_tls_read_only_snapshot_scope() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
+    use diskforge_homecloud::{
+        explorer_bridge::{ExplorerAccess, ExplorerError, ExplorerKind, HomeCloudExplorer},
+        remote_client::HomeCloudClient,
+    };
+    let fixture = Fixture::new();
+    let root = fixture.dir("store");
+    let certificates = certs(&fixture);
+    let mut store = DurableService::initialize(&root).unwrap();
+    let a = AccountId::new("fixture-a").unwrap();
+    let b = AccountId::new("fixture-b").unwrap();
+    for (account, pw) in [(&a, PASSWORD_A), (&b, PASSWORD_B)] {
+        store
+            .provision_account(
+                account,
+                pw.as_bytes(),
+                &DisplayName::new(if account == &a {
+                    "Espace-A"
+                } else {
+                    "Espace-B"
+                })
+                .unwrap(),
+                10,
+            )
+            .unwrap();
+    }
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let ca = fs::read(certificates.join("ca.pem")).unwrap();
+    assert!(matches!(
+        HomeCloudExplorer::from_authenticated(HomeCloudClient::new(address, &ca, true).unwrap()),
+        Err(ExplorerError::Disconnected)
+    ));
+    let mut client = HomeCloudClient::new(address, &ca, true).unwrap();
+    client.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    let root_a = client.roots().await.unwrap()[0].id.clone();
+    let mut client_b = HomeCloudClient::new(address, &ca, true).unwrap();
+    client_b.login(&b, PASSWORD_B.as_bytes()).await.unwrap();
+    let root_b = client_b.roots().await.unwrap()[0].id.clone();
+    let trusted = connector(Some(&certificates.join("ca.pem")));
+    let auth = login(&trusted, address, a.as_str(), PASSWORD_A).await;
+    let data = b"abc";
+    let digest = hex(&Sha256::digest(data));
+    let result = request(
+        &trusted,
+        address,
+        "POST",
+        "/v1/upload",
+        &[
+            ("Authorization", auth.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("X-HomeCloud-Folder", root_a.as_str()),
+            ("X-HomeCloud-Label", "document.txt"),
+            ("X-HomeCloud-SHA256", &digest),
+        ],
+        data,
+    )
+    .await;
+    assert_eq!(result.status, 201);
+    let file_id = serde_json::from_slice::<serde_json::Value>(&result.body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let mut first = HomeCloudExplorer::from_authenticated(client).unwrap();
+    let mut second = HomeCloudExplorer::from_authenticated(client_b).unwrap();
+    let old = first.roots().await.unwrap();
+    let other = second.roots().await.unwrap();
+    assert_ne!(old.revision, other.revision);
+    assert_eq!(old.access, ExplorerAccess::ReadOnly);
+    assert_eq!(old.entries.len(), 1);
+    assert_eq!(old.entries[0].kind, ExplorerKind::Root);
+    let serialized = serde_json::to_string(&old).unwrap();
+    assert!(!serialized.contains(root_a.as_str()) && !serialized.contains(root_b.as_str()));
+    assert!(!serialized.contains("token") && !serialized.contains("password"));
+    assert_eq!(
+        second.open_root(&old.revision, 0).await,
+        Err(ExplorerError::Stale)
+    );
+    assert_eq!(
+        second.open_root(&other.revision, 0).await,
+        Err(ExplorerError::Stale)
+    );
+    let other = second.roots().await.unwrap();
+    assert!(second
+        .open_root(&other.revision, 0)
+        .await
+        .unwrap()
+        .entries
+        .is_empty());
+    let current = first.roots().await.unwrap();
+    assert_ne!(current.revision, old.revision);
+    assert_eq!(
+        first.open_root(&old.revision, 0).await,
+        Err(ExplorerError::Stale)
+    );
+    let current = first.roots().await.unwrap();
+    assert_eq!(
+        first.open_root(&current.revision, 128).await,
+        Err(ExplorerError::Refused)
+    );
+    let current = first.roots().await.unwrap();
+    let page = first.open_root(&current.revision, 0).await.unwrap();
+    assert_eq!(page.access, ExplorerAccess::ReadOnly);
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.entries[0].kind, ExplorerKind::File);
+    assert_eq!(page.entries[0].label, "document.txt");
+    assert_eq!(page.entries[0].size_bytes, Some(3));
+    assert!(!serde_json::to_string(&page).unwrap().contains(&file_id));
+    assert_eq!(
+        first.open_root(&current.revision, 0).await,
+        Err(ExplorerError::Stale)
+    );
+    second.disconnect().await.unwrap();
+    let current = first.roots().await.unwrap();
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        first.open_root(&current.revision, 0).await,
+        Err(ExplorerError::Offline)
+    );
+    assert!(!first.has_session());
+    assert_eq!(first.roots().await, Err(ExplorerError::Disconnected));
+    first.disconnect().await.unwrap();
+}
+
+#[cfg(feature = "loopback-client")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desktop_session_real_tls_never_displays_stale_catalogue() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
+    use diskforge_homecloud::{
+        desktop_session::{DesktopSession, SessionStatus},
+        explorer_bridge::HomeCloudExplorer,
+        remote_client::HomeCloudClient,
+    };
+    let fixture = Fixture::new();
+    let root = fixture.dir("store");
+    let certificates = certs(&fixture);
+    let mut store = DurableService::initialize(&root).unwrap();
+    let a = AccountId::new("fixture-a").unwrap();
+    let b = AccountId::new("fixture-b").unwrap();
+    for (account, pw) in [(&a, PASSWORD_A), (&b, PASSWORD_B)] {
+        store
+            .provision_account(
+                account,
+                pw.as_bytes(),
+                &DisplayName::new(account.as_str()).unwrap(),
+                10,
+            )
+            .unwrap();
+    }
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let ca = fs::read(certificates.join("ca.pem")).unwrap();
+    let mut client = HomeCloudClient::new(address, &ca, true).unwrap();
+    client.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    let mut first =
+        DesktopSession::from_authenticated(HomeCloudExplorer::from_authenticated(client).unwrap())
+            .unwrap();
+    assert_eq!(first.view().status, SessionStatus::Authenticated);
+    assert!(first.view().page.is_none());
+    let initial = first.roots().await.clone();
+    assert_eq!(initial.status, SessionStatus::ReadOnly);
+    let initial = initial.page.unwrap();
+    assert_eq!(initial.entries.len(), 1);
+    let current = first.roots().await.page.clone().unwrap();
+    assert_ne!(initial.revision, current.revision);
+    let refused = first.open_root(&initial.revision, 0).await;
+    assert_eq!(refused.status, SessionStatus::RequestRefused);
+    assert!(refused.page.is_none());
+    assert!(first.open_root(&current.revision, 0).await.page.is_none());
+    let refreshed = first.roots().await.page.clone().unwrap();
+    let listing = first.open_root(&refreshed.revision, 0).await;
+    assert_eq!(listing.status, SessionStatus::ReadOnly);
+    assert!(listing.page.as_ref().unwrap().entries.is_empty());
+    assert!(!serde_json::to_string(listing).unwrap().contains(PASSWORD_A));
+
+    let mut client_b = HomeCloudClient::new(address, &ca, true).unwrap();
+    client_b.login(&b, PASSWORD_B.as_bytes()).await.unwrap();
+    let mut other = DesktopSession::from_authenticated(
+        HomeCloudExplorer::from_authenticated(client_b).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(other.roots().await.status, SessionStatus::ReadOnly);
+    let logout = other.disconnect().await;
+    assert_eq!(logout.status, SessionStatus::Disconnected);
+    assert!(logout.page.is_none());
+    assert_eq!(other.roots().await.status, SessionStatus::Disconnected);
+    let current = first.roots().await.page.clone().unwrap();
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    let offline = first.open_root(&current.revision, 0).await;
+    assert_eq!(offline.status, SessionStatus::Offline);
+    assert!(offline.page.is_none());
+    assert_eq!(first.roots().await.status, SessionStatus::Offline);
+    assert!(first.view().page.is_none());
+}
+
+/// DFU-032 (#195): real authenticated TLS transfer and recovery of immutable
+/// fixture bytes. The two version/restore administrative actions are direct
+/// service calls while the listener is stopped, not fictitious HTTP routes.
+#[cfg(feature = "loopback-client")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_backup_rehearsal_verified_restore_retention_and_refusal() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
+    use diskforge_domain::homecloud::contract::FileId;
+    use diskforge_homecloud::{
+        metadata::OrganizationError,
+        remote_client::{ClientError, HomeCloudClient, VerifiedDownload},
+        storage_service::StorageError,
+    };
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+
+    // Test-only writer. The exact synthetic path lives inside a new private
+    // target directory outside the server store. No arbitrary path or fallback.
+    fn persist_fixture(path: &Path, download: &VerifiedDownload) -> std::io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(&download.bytes)?;
+        file.sync_all()
+    }
+
+    let fixture = Fixture::new();
+    let source_dir = fixture.dir("source");
+    let target_dir = fixture.dir("recovered");
+    let root = fixture.dir("store");
+    let certificates = certs(&fixture);
+    let source = source_dir.join("document.txt");
+    let target = target_dir.join("restored.txt");
+    let occupied = target_dir.join("occupied.txt");
+    let v1 = b"fixture revision one";
+    let v2 = b"fixture revision two (changed)";
+    let h1 = hex(&Sha256::digest(v1));
+    let h2 = hex(&Sha256::digest(v2));
+    fs::write(&source, v1).unwrap();
+    fs::write(&occupied, b"preserve this target").unwrap();
+
+    let a = AccountId::new("fixture-a").unwrap();
+    let b = AccountId::new("fixture-b").unwrap();
+    let mut store = DurableService::initialize(&root).unwrap();
+    let original_folder = store
+        .provision_account(
+            &a,
+            PASSWORD_A.as_bytes(),
+            &DisplayName::new("Original").unwrap(),
+            256,
+        )
+        .unwrap();
+    store
+        .provision_account(
+            &b,
+            PASSWORD_B.as_bytes(),
+            &DisplayName::new("Foreign").unwrap(),
+            256,
+        )
+        .unwrap();
+
+    let trusted = connector(Some(&certificates.join("ca.pem")));
+    let ca = fs::read(certificates.join("ca.pem")).unwrap();
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    assert_eq!(address.ip(), std::net::Ipv4Addr::LOCALHOST);
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let authorization = login(&trusted, address, a.as_str(), PASSWORD_A).await;
+    let original_bytes = fs::read(&source).unwrap();
+    let posted = request(
+        &trusted,
+        address,
+        "POST",
+        "/v1/upload",
+        &[
+            ("Authorization", authorization.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("X-HomeCloud-Folder", original_folder.as_str()),
+            ("X-HomeCloud-Label", "document.txt"),
+            ("X-HomeCloud-SHA256", &h1),
+        ],
+        &original_bytes,
+    )
+    .await;
+    assert_eq!(posted.status, 201);
+    let id = FileId::new(
+        serde_json::from_slice::<serde_json::Value>(&posted.body).unwrap()["id"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+
+    let mut first = HomeCloudClient::new(address, &ca, true).unwrap();
+    first.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    first.roots().await.unwrap();
+    first.files(&original_folder).await.unwrap();
+    let first_bytes = first.download(&id).await.unwrap();
+    assert_eq!(&first_bytes.bytes[..], v1);
+    assert_eq!(first_bytes.digest.as_str(), h1);
+    drop(first_bytes);
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert!(matches!(
+        first.download(&id).await,
+        Err(ClientError::Offline)
+    ));
+    assert!(!first.has_session());
+    assert!(!target.exists());
+
+    // No HTTP version route exists. Use the actual durable service, with a
+    // fresh authenticated session, then shut it down again before TLS reopen.
+    let mut store = DurableService::reopen(&root).unwrap();
+    let token = store.service().login(&a, PASSWORD_A.as_bytes()).unwrap();
+    let foreign = store.service().login(&b, PASSWORD_B.as_bytes()).unwrap();
+    let service = store.service();
+    let observed = service.observe_file(token.bearer(), &id).unwrap();
+    assert_eq!(
+        service.begin_version_upload(
+            foreign.bearer(),
+            &id,
+            observed.revision,
+            v2.len() as u64,
+            &h2
+        ),
+        Err(StorageError::Refused)
+    );
+    let staged = service
+        .begin_version_upload(token.bearer(), &id, observed.revision, v2.len() as u64, &h2)
+        .unwrap();
+    service
+        .append_upload(
+            token.bearer(),
+            &staged.reference,
+            0,
+            &staged.prefix_sha256,
+            &mut &v2[..],
+        )
+        .unwrap();
+    assert_eq!(
+        service
+            .finish_upload(token.bearer(), &staged.reference)
+            .unwrap()
+            .file,
+        id
+    );
+    let versions = service.list_versions(token.bearer(), &id).unwrap();
+    assert_eq!(versions.len(), 2);
+    assert!(!versions[0].current && versions[1].current);
+    let old = versions[0].id.clone();
+    let new = versions[1].id.clone();
+    drop(store);
+
+    // Independent TLS session observes and retrieves the new revision.
+    let store = DurableService::reopen(&root).unwrap();
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let mut second = HomeCloudClient::new(address, &ca, true).unwrap();
+    second.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    second.roots().await.unwrap();
+    second.files(&original_folder).await.unwrap();
+    let latest = second.download(&id).await.unwrap();
+    assert_eq!(&latest.bytes[..], v2);
+    assert_eq!(latest.digest.as_str(), h2);
+    second.disconnect().await.unwrap();
+    assert!(matches!(
+        second.download(&id).await,
+        Err(ClientError::Refused)
+    ));
+    drop(latest);
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+
+    // Explicit, confirmed logical trash + restoration of the old version.
+    // The existing service moves metadata to a distinct chosen root; it
+    // never deletes either immutable blob. No auto-delete or retention job.
+    let mut store = DurableService::reopen(&root).unwrap();
+    let token = store.service().login(&a, PASSWORD_A.as_bytes()).unwrap();
+    let foreign = store.service().login(&b, PASSWORD_B.as_bytes()).unwrap();
+    let service = store.service();
+    let before = service.observe_file(token.bearer(), &id).unwrap();
+    let recovery_folder = service
+        .create_folder(token.bearer(), None, "Recovery")
+        .unwrap()
+        .id;
+    assert_ne!(before.folder, recovery_folder);
+    assert_eq!(
+        service.trash_file(token.bearer(), &id, before.revision, false),
+        Err(OrganizationError::Refused)
+    );
+    let trash = service
+        .trash_file(token.bearer(), &id, before.revision, true)
+        .unwrap();
+    assert_eq!(
+        service.restore_trash(
+            token.bearer(),
+            &id,
+            trash.file.revision,
+            &old,
+            &recovery_folder,
+            "restored.txt",
+            false
+        ),
+        Err(OrganizationError::Refused)
+    );
+    assert_eq!(
+        service.restore_trash(
+            foreign.bearer(),
+            &id,
+            trash.file.revision,
+            &old,
+            &recovery_folder,
+            "restored.txt",
+            true
+        ),
+        Err(OrganizationError::Refused)
+    );
+    let restored = service
+        .restore_trash(
+            token.bearer(),
+            &id,
+            trash.file.revision,
+            &old,
+            &recovery_folder,
+            "restored.txt",
+            true,
+        )
+        .unwrap();
+    assert_eq!(restored.folder, recovery_folder);
+    let retained = service.list_versions(token.bearer(), &id).unwrap();
+    assert_eq!(retained.len(), 2);
+    assert_eq!(retained[0].id, old);
+    assert_eq!(retained[1].id, new);
+    assert!(retained[0].current && !retained[1].current);
+    drop(store);
+
+    // Real remote download using the exact typed observed ID. Old and new
+    // bytes are physically retained in the private fixture store.
+    let store = DurableService::reopen(&root).unwrap();
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let mut client = HomeCloudClient::new(address, &ca, true).unwrap();
+    client.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    client.roots().await.unwrap();
+    assert!(client.files(&original_folder).await.unwrap().is_empty());
+    assert_eq!(client.files(&recovery_folder).await.unwrap()[0].id, id);
+    let mut unauthorized = HomeCloudClient::new(address, &ca, true).unwrap();
+    unauthorized.login(&b, PASSWORD_B.as_bytes()).await.unwrap();
+    unauthorized.roots().await.unwrap();
+    assert!(matches!(
+        unauthorized.files(&recovery_folder).await,
+        Err(ClientError::Refused)
+    ));
+    assert!(matches!(
+        unauthorized.download(&id).await,
+        Err(ClientError::Refused)
+    ));
+    let download = client.download(&id).await.unwrap();
+    assert_eq!(download.digest.as_str(), h1);
+    assert_eq!(&download.bytes[..], v1);
+    assert_eq!(
+        persist_fixture(&occupied, &download).unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(&occupied).unwrap(), b"preserve this target");
+    persist_fixture(&target, &download).unwrap();
+    let restored_bytes = fs::read(&target).unwrap();
+    assert_eq!(hex(&Sha256::digest(&restored_bytes)), h1);
+    assert_eq!(restored_bytes, v1);
+    assert_eq!(fs::read(&source).unwrap(), v1);
+    client.disconnect().await.unwrap();
+    assert!(matches!(
+        client.download(&id).await,
+        Err(ClientError::Refused)
+    ));
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+
+    let mut blobs: Vec<_> = fs::read_dir(root.join("blobs"))
+        .unwrap()
+        .map(|e| fs::read(e.unwrap().path()).unwrap())
+        .collect();
+    blobs.sort();
+    let mut expected = vec![v1.to_vec(), v2.to_vec()];
+    expected.sort();
+    assert_eq!(blobs, expected);
+}
