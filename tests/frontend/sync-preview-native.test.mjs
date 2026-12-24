@@ -10,7 +10,7 @@ test("SyncForge local: selection explicite, différences bornées, refus, annula
   for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
   globalThis.IS_REACT_ACT_ENVIRONMENT=true;
   const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
-  let root,choices=0,cancels=0,resolveJob,delayCancel=false,mode="cancelled";
+  let root,choices=0,cancels=0,records=0,purges=0,resolveJob,delayCancel=false,mode="cancelled";
   const report={source_entries:3,destination_entries:3,source_bytes:5,destination_bytes:5,equal:1,source_only:1,destination_only:1,different:0,conflicts:1,preview:[
     {kind:"source_only",source:"new.txt",destination:null},
     {kind:"destination_only",source:null,destination:"keep.txt"},
@@ -28,6 +28,8 @@ test("SyncForge local: selection explicite, différences bornées, refus, annula
       if(mode==="malformed")return {...report,preview:[{kind:"source_only",source:"../outside",destination:null},...report.preview.slice(1)]};
       return new Promise(resolve=>{resolveJob=resolve;});
     },
+    chooseAndRecordLocalSync:async(...args)=>{assert.deepEqual(args,[]);records++;return {...report,history:{revision:1,new_versions:6,unchanged:0,absent:0,history_count:6}};},
+    clearLocalSyncHistory:async(...args)=>{assert.deepEqual(args,[]);purges++;return true;},
     cancelLocalSyncPreview:async(...args)=>{assert.deepEqual(args,[]);cancels++;if(!delayCancel)resolveJob(report);}
   };
   const button=text=>{const el=[...document.querySelectorAll("button")].find(e=>e.textContent.includes(text));assert.ok(el,text);return el;};
@@ -39,7 +41,11 @@ test("SyncForge local: selection explicite, différences bornées, refus, annula
     const {default:App}=await server.ssrLoadModule("/src/App.tsx");
     root=createRoot(document.getElementById("root"));
     await act(async()=>root.render(React.createElement(App,{adapter:api})));
-    assert.equal(choices,0);assert.ok(content().includes("Aucune copie"));
+    assert.equal(choices,0);assert.equal(records,0);assert.equal(purges,0);assert.ok(content().includes("Aucune copie"));
+    await click("Observer et enregistrer les versions");
+    assert.equal(records,1);assert.equal(choices,0);assert.ok(content().includes("révision 1"));assert.ok(content().includes("6 nouvelles versions"));
+    await click("Effacer l’aperçu");assert.equal(purges,0);assert.ok(!content().includes("révision 1"));
+    await click("Effacer l’historique local");assert.equal(purges,1);assert.ok(content().includes("Historique local effacé"));
     await click("Prévisualiser deux dossiers");assert.equal(choices,1);assert.ok(content().includes("annulée"));
     mode="running";
     await click("Prévisualiser deux dossiers");

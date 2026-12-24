@@ -291,6 +291,26 @@ pub(super) fn same_directory(a: &Dir, b: &Dir) -> io::Result<bool> {
     Ok(a.volume == b.volume && a.object == b.object)
 }
 
+/// Stable metadata fingerprint, not a capability. Root selection is still
+/// reopened and checked even when an earlier observation matches this key.
+pub(super) fn observation_identity(dir: &Dir) -> io::Result<[u8; 32]> {
+    let identity = dir_identity(dir)?;
+    let created = dir
+        .dir_metadata()?
+        .created()
+        .ok()
+        .and_then(|t| t.into_std().duration_since(std::time::UNIX_EPOCH).ok());
+    let created = created
+        .map(|t| t.as_nanos().to_le_bytes())
+        .unwrap_or_default();
+    Ok(super::sync_versions::fingerprint(&[
+        b"diskforge-root-v1",
+        &identity.volume.to_le_bytes(),
+        &identity.object.to_le_bytes(),
+        &created,
+    ]))
+}
+
 fn file_identity(file: &File) -> io::Result<Identity> {
     #[cfg(unix)]
     {

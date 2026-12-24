@@ -10,22 +10,31 @@ const secondary="px-gutter-md py-gutter-xs rounded bg-light-surface-container-hi
 const labels:Record<DifferenceKind,string>={source_only:"Source seulement",destination_only:"Destination seulement",content_different:"Contenu différent",type_conflict:"Conflit de type",case_conflict:"Conflit de casse"};
 
 export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyncPreviewApi|null;disabled:boolean;onBusyChange:(value:boolean)=>void}){
-  const [busy,setBusy]=useState(false),[cancelling,setCancelling]=useState(false);
+  const [busy,setBusy]=useState(false),[cancelling,setCancelling]=useState(false),[purging,setPurging]=useState(false);
   const [report,setReport]=useState<LocalSyncPreview|null>(null),[error,setError]=useState(""),[message,setMessage]=useState("");
   const alive=useRef(false),lock=useRef(false),cancelRequested=useRef(false),currentApi=useRef(api);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;if(lock.current)void currentApi.current?.cancelLocalSyncPreview().catch(()=>{});};},[]);
-  const start=async()=>{
-    if(!api||disabled||lock.current)return;
+  const start=async(persist=false)=>{
+    if(!api||disabled||lock.current||(persist&&!api.chooseAndRecordLocalSync))return;
     lock.current=true;cancelRequested.current=false;currentApi.current=api;
     setBusy(true);onBusyChange(true);setError("");setMessage("");setReport(null);setCancelling(false);
     try{
-      const answer=checkedLocalSyncPreview(await api.chooseLocalSyncPreview());
+      const answer=checkedLocalSyncPreview(await (persist?api.chooseAndRecordLocalSync!():api.chooseLocalSyncPreview()));
       if(!alive.current)return;
-      if(cancelRequested.current)setMessage("Annulation demandée ; aucun aperçu confirmé.");
+      if(persist&&answer&&!answer.history)throw Error("Historique local non confirmé.");
+      if(answer?.history){setReport(answer);if(cancelRequested.current)setMessage("L’observation était déjà enregistrée lors de la demande d’annulation.");}
+      else if(cancelRequested.current)setMessage("Annulation demandée ; aucun aperçu confirmé.");
       else if(answer)setReport(answer);
       else setMessage("Sélection ou confirmation annulée.");
     }catch(e){if(alive.current)setError(cancelRequested.current?"Annulation demandée ; aucun aperçu confirmé.":errorText(e));}
     finally{lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setCancelling(false);}}
+  };
+  const purge=async()=>{
+    if(!api?.clearLocalSyncHistory||disabled||lock.current)return;
+    lock.current=true;setBusy(true);setPurging(true);onBusyChange(true);setError("");setMessage("");
+    try{const ok=await api.clearLocalSyncHistory();if(alive.current&&ok===true){setReport(null);setMessage("Historique local effacé.");}}
+    catch(e){if(alive.current)setError(errorText(e));}
+    finally{lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setPurging(false);}}
   };
   const cancel=async()=>{
     if(!api||!lock.current||cancelling)return;
@@ -36,14 +45,16 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
   return <article aria-label="Aperçu local SyncForge" className={surface+" p-gutter-lg flex flex-col gap-gutter-md"}>
     <header className="flex items-start gap-gutter-md"><FolderSync className="w-8 h-8 text-accent shrink-0"/><div>
       <h2 className="font-headline text-headline-md">SyncForge — aperçu local de sauvegarde</h2>
-      <p className={muted+" text-body-md"}>Sélectionnez deux dossiers locaux distincts (par exemple C: et D:), puis confirmez la lecture native. Les noms, types, dossiers vides, tailles et SHA-256 du flux principal sont observés. Aucun chemin n’est conservé après cette session.</p>
+      <p className={muted+" text-body-md"}>Sélectionnez deux dossiers locaux distincts (par exemple C: et D:), puis confirmez la lecture native. Les noms, types, dossiers vides, tailles et SHA-256 du flux principal sont observés. En aperçu simple, aucun chemin n’est conservé après cette session. L’indexation optionnelle conserve seulement des empreintes, types, tailles et révisions.</p>
       <p className={muted+" text-body-sm"}>Intégration partielle, Windows NTFS local. Aucune copie, suppression, écrasement, planification, restauration ou connexion réseau : l’aperçu ne déclenche jamais une sauvegarde. Fermez les applications utilisant les deux dossiers. 256 Gio / 10 min par dossier au maximum hors appel système bloqué.</p>
     </div></header>
     <div className="flex gap-gutter-sm flex-wrap"><button type="button" className={button} disabled={!api||disabled||busy} onClick={()=>void start()}>Prévisualiser deux dossiers</button>
-      {busy&&<button type="button" className={secondary} disabled={cancelling} onClick={()=>void cancel()}>Annuler l’aperçu</button>}
+      {api?.chooseAndRecordLocalSync&&<button type="button" className={secondary} disabled={disabled||busy} onClick={()=>void start(true)}>Observer et enregistrer les versions</button>}
+      {api?.clearLocalSyncHistory&&<button type="button" className={secondary} disabled={disabled||busy} onClick={()=>void purge()}>Effacer l’historique local</button>}
+      {busy&&!purging&&<button type="button" className={secondary} disabled={cancelling} onClick={()=>void cancel()}>Annuler l’aperçu</button>}
     </div>
     {!api&&<p className={muted}>Fonction disponible seulement dans l'application native compatible.</p>}
-    {busy&&<p role="status" className="flex gap-gutter-xs"><Loader2 className="w-4 h-4 animate-spin"/>{cancelling?"Annulation demandée, attente de la fin de lecture…":"Sélection et confirmation natives, puis calcul des manifestes…"}</p>}
+    {busy&&<p role="status" className="flex gap-gutter-xs"><Loader2 className="w-4 h-4 animate-spin"/>{purging?"Confirmation de l’effacement local…":cancelling?"Annulation demandée, attente de la fin de lecture…":"Sélection et confirmation natives, puis calcul des manifestes…"}</p>}
     {message&&<p role="status">{message}</p>}
     {error&&<p role="alert" className="text-light-error dark:text-dark-error">Aperçu non confirmé : {error}</p>}
     {report&&<section aria-label="Différences observées" className="flex flex-col gap-gutter-md">
@@ -55,8 +66,9 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
         {report.preview.map(row=><tr key={row.source??row.destination} className="border-t border-light-outline-variant dark:border-dark-outline-variant"><td className="py-gutter-xs">{labels[row.kind]}</td><td className="font-mono break-all">{row.source??"—"}</td><td className="font-mono break-all">{row.destination??"—"}</td></tr>)}
       </tbody></table></div>}
       {report.preview_truncated&&<p className={muted}>100 premières différences affichées ; les compteurs couvrent l’ensemble des observations.</p>}
-      <p className={muted+" text-body-sm"}>Observations relatives seulement. Ni les ACL, ni les flux secondaires, ni les versions ne sont validés ; aucune action autorisée sur une entrée à partir de ce rapport.</p>
-      <button type="button" className={secondary+" self-start"} onClick={()=>setReport(null)}>Effacer l’aperçu</button>
+      {report.history&&<section aria-label="Historique local des versions"><h3 className="font-title">Observation enregistrée — révision {report.history.revision}</h3><p>{report.history.new_versions} nouvelles versions, {report.history.unchanged} inchangées, {report.history.absent} absences observées, {report.history.history_count} versions conservées.</p><p className={muted}>Métadonnées locales uniquement. Une absence n’est pas une suppression ni une instruction de synchronisation.</p></section>}
+      <p className={muted+" text-body-sm"}>Observations relatives seulement. Ni les ACL ni les flux secondaires ne sont validés ; aucune action autorisée sur une entrée à partir de ce rapport.</p>
+      <button type="button" className={secondary+" self-start"} onClick={()=>setReport(null)}>Effacer l’aperçu</button>{report.history&&<p className={muted}>Effacer l’aperçu ne supprime pas l’historique local.</p>}
     </section>}
   </article>;
 }

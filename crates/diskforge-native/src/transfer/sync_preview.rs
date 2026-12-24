@@ -35,6 +35,8 @@ pub struct LocalSyncPreview {
     pub conflicts: usize,
     pub preview: Vec<Difference>,
     pub preview_truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<super::sync_versions::VersionSummary>,
 }
 
 impl LocalSyncPreview {
@@ -70,6 +72,7 @@ impl LocalSyncPreview {
             conflicts: 0,
             preview: Vec::new(),
             preview_truncated: false,
+            history: None,
         };
         for (_, (left, right)) in pairs {
             let kind = match (left, right) {

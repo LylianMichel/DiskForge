@@ -150,6 +150,7 @@ impl PreparedDirectoryComparison {
         self,
         limits: ManifestLimits,
         cancel: &CancellationToken,
+        history: Option<&Path>,
     ) -> Result<LocalSyncPreview, String> {
         if cancel.is_cancelled() {
             return Err("Aperçu annulé.".into());
@@ -162,6 +163,34 @@ impl PreparedDirectoryComparison {
             &self.destination,
             &self.destination_path,
         )?;
+        if let Some(db) = history {
+            let db_key = selection_key(db)?;
+            if db_key.starts_with(&selection_key(&self.reference_path)?)
+                || db_key.starts_with(&selection_key(&self.destination_path)?)
+            {
+                return Err(
+                    "Le dossier de données de l'application ne peut pas faire partie d'un index."
+                        .into(),
+                );
+            }
+            // Existing DB parents must not resolve inside either selected tree.
+            // Reuse directory identity rather than relying solely on spelling.
+            if let Some(parent) = db
+                .parent()
+                .and_then(|p| p.ancestors().find(|ancestor| ancestor.exists()))
+            {
+                let app_dir = open_selected(parent)?;
+                require_disjoint(&self.reference, &self.reference_path, &app_dir, parent)?;
+                require_disjoint(&self.destination, &self.destination_path, &app_dir, parent)?;
+                if same_directory(&self.reference, &app_dir)
+                    .map_err(|_| "Dossier non vérifiable.")?
+                    || same_directory(&self.destination, &app_dir)
+                        .map_err(|_| "Dossier non vérifiable.")?
+                {
+                    return Err("Le dossier de données de l'application est exclu.".into());
+                }
+            }
+        }
         let source = capture_manifest(&self.reference, limits, cancel)
             .map_err(|error| format!("Source refusée : {error}"))?;
         let destination = capture_manifest(&self.destination, limits, cancel)
@@ -177,7 +206,29 @@ impl PreparedDirectoryComparison {
         if cancel.is_cancelled() {
             return Err("Aperçu annulé.".into());
         }
-        let report = LocalSyncPreview::from_manifests(&source, &destination);
+        let mut report = LocalSyncPreview::from_manifests(&source, &destination);
+        if let Some(db) = history {
+            use super::{
+                directory_verify::observation_identity,
+                sync_versions::{fingerprint, record},
+            };
+            let a = observation_identity(&self.reference)
+                .map_err(|_| "Identité source indisponible.")?;
+            let b = observation_identity(&self.destination)
+                .map_err(|_| "Identité destination indisponible.")?;
+            let source_key = selection_key(&self.reference_path)?.join("/");
+            let destination_key = selection_key(&self.destination_path)?.join("/");
+            let pair = fingerprint(&[
+                b"diskforge-sync-pair-v1",
+                &a,
+                &b,
+                source_key.as_bytes(),
+                destination_key.as_bytes(),
+            ]);
+            report.history = Some(record(db, pair, &source, &destination, cancel)?);
+            // After commit, cancellation cannot undo a metadata observation.
+            return Ok(report);
+        }
         if cancel.is_cancelled() {
             return Err("Aperçu annulé.".into());
         }
@@ -299,12 +350,20 @@ impl DirectoryComparisonPermit {
     ) -> Result<DirectoryComparisonReport, String> {
         plan.execute(ManifestLimits::default(), &self.cancel)
     }
+    /// Native confirmation explicitly allowed persistent local observations.
+    pub fn record_sync(
+        self,
+        plan: PreparedDirectoryComparison,
+        db: &Path,
+    ) -> Result<LocalSyncPreview, String> {
+        plan.preview_sync(ManifestLimits::default(), &self.cancel, Some(db))
+    }
     /// Caller obtained native confirmation for this exact prepared pair.
     pub fn preview_sync(
         self,
         plan: PreparedDirectoryComparison,
     ) -> Result<LocalSyncPreview, String> {
-        plan.preview_sync(ManifestLimits::default(), &self.cancel)
+        plan.preview_sync(ManifestLimits::default(), &self.cancel, None)
     }
 }
 impl Drop for DirectoryComparisonPermit {
