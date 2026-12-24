@@ -1,0 +1,27 @@
+//! Optional HomeCloud service substrate. No network or desktop entry point.
+
+pub mod accounts;
+pub mod local_service;
+pub mod metadata;
+pub mod sessions;
+
+#[cfg(target_os = "linux")]
+mod blob_store;
+
+mod storage_limits;
+
+#[cfg(target_os = "linux")]
+pub mod storage_service;
+
+#[cfg(target_os = "linux")]
+pub mod shares;
+
+#[cfg(target_os = "linux")]
+pub mod share_audit;
+
+#[cfg(target_os = "linux")]
+mod backup;
+
+pub mod transport_policy;
+
+pub mod rate_limit;
