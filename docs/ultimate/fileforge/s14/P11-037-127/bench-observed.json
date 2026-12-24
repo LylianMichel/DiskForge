@@ -1,0 +1,216 @@
+{
+  "source_sha": "f424cd0b5a395766dba501d3bb0d720cf375f66a",
+  "observed_at": "2026-12-24T01:48:30.096Z",
+  "scope": "synthetic-in-memory-only",
+  "node": "v24.24.0",
+  "platform": "linux",
+  "arch": "x64",
+  "cpu_count": 9,
+  "page_size": 200,
+  "retained_entries_budget": 4096,
+  "native_4096_limit_unchanged": true,
+  "expected_native_50000": "limit_exceeded_not_executed",
+  "cases": [
+    {
+      "entries": 10,
+      "repetitions": [
+        {
+          "observed": 10,
+          "pages": 1,
+          "first_ms": 0.1442700000000059,
+          "total_ms": 0.16992899999999622,
+          "page_p95_ms": 0.1265769999999975,
+          "retained_max": 10
+        },
+        {
+          "observed": 10,
+          "pages": 1,
+          "first_ms": 0.025557999999989534,
+          "total_ms": 0.03494499999999334,
+          "page_p95_ms": 0.017604000000005726,
+          "retained_max": 10
+        },
+        {
+          "observed": 10,
+          "pages": 1,
+          "first_ms": 0.07977900000000204,
+          "total_ms": 0.08683200000001534,
+          "page_p95_ms": 0.07348799999999756,
+          "retained_max": 10
+        },
+        {
+          "observed": 10,
+          "pages": 1,
+          "first_ms": 0.022963000000004286,
+          "total_ms": 0.02846400000001381,
+          "page_p95_ms": 0.01492799999999761,
+          "retained_max": 10
+        },
+        {
+          "observed": 10,
+          "pages": 1,
+          "first_ms": 0.011981999999989057,
+          "total_ms": 0.012854000000004362,
+          "page_p95_ms": 0.007903999999996358,
+          "retained_max": 10
+        }
+      ],
+      "first_p50_ms": 0.025557999999989534,
+      "first_p95_ms": 0.1442700000000059,
+      "total_p50_ms": 0.03494499999999334,
+      "total_p95_ms": 0.16992899999999622,
+      "observed_max_retained": 10
+    },
+    {
+      "entries": 200,
+      "repetitions": [
+        {
+          "observed": 200,
+          "pages": 1,
+          "first_ms": 0.08071200000000545,
+          "total_ms": 0.0821640000000059,
+          "page_p95_ms": 0.07645299999998656,
+          "retained_max": 200
+        },
+        {
+          "observed": 200,
+          "pages": 1,
+          "first_ms": 0.06522199999997724,
+          "total_ms": 0.06593300000000113,
+          "page_p95_ms": 0.05734699999999293,
+          "retained_max": 200
+        },
+        {
+          "observed": 200,
+          "pages": 1,
+          "first_ms": 0.14935900000000402,
+          "total_ms": 0.1499510000000157,
+          "page_p95_ms": 0.14287799999999606,
+          "retained_max": 200
+        },
+        {
+          "observed": 200,
+          "pages": 1,
+          "first_ms": 0.06532200000000898,
+          "total_ms": 0.06613400000000524,
+          "page_p95_ms": 0.05820900000000506,
+          "retained_max": 200
+        },
+        {
+          "observed": 200,
+          "pages": 1,
+          "first_ms": 4.4081560000000195,
+          "total_ms": 4.411482000000007,
+          "page_p95_ms": 3.1385500000000093,
+          "retained_max": 200
+        }
+      ],
+      "first_p50_ms": 0.08071200000000545,
+      "first_p95_ms": 4.4081560000000195,
+      "total_p50_ms": 0.0821640000000059,
+      "total_p95_ms": 4.411482000000007,
+      "observed_max_retained": 200
+    },
+    {
+      "entries": 4096,
+      "repetitions": [
+        {
+          "observed": 4096,
+          "pages": 21,
+          "first_ms": 0.07537200000001576,
+          "total_ms": 2.177670000000006,
+          "page_p95_ms": 0.2272260000000017,
+          "retained_max": 4096
+        },
+        {
+          "observed": 4096,
+          "pages": 21,
+          "first_ms": 0.094727000000006,
+          "total_ms": 11.097993000000002,
+          "page_p95_ms": 1.9861310000000003,
+          "retained_max": 4096
+        },
+        {
+          "observed": 4096,
+          "pages": 21,
+          "first_ms": 0.07877799999999979,
+          "total_ms": 20.456683999999996,
+          "page_p95_ms": 1.1918919999999957,
+          "retained_max": 4096
+        },
+        {
+          "observed": 4096,
+          "pages": 21,
+          "first_ms": 0.0579580000000135,
+          "total_ms": 11.921714000000037,
+          "page_p95_ms": 2.612304000000023,
+          "retained_max": 4096
+        },
+        {
+          "observed": 4096,
+          "pages": 21,
+          "first_ms": 0.05414200000001301,
+          "total_ms": 1.5543619999999692,
+          "page_p95_ms": 0.02925399999998035,
+          "retained_max": 4096
+        }
+      ],
+      "first_p50_ms": 0.07537200000001576,
+      "first_p95_ms": 0.094727000000006,
+      "total_p50_ms": 11.097993000000002,
+      "total_p95_ms": 20.456683999999996,
+      "observed_max_retained": 4096
+    },
+    {
+      "entries": 50000,
+      "repetitions": [
+        {
+          "observed": 50000,
+          "pages": 250,
+          "first_ms": 0.35504500000001826,
+          "total_ms": 37.064415999999994,
+          "page_p95_ms": 0.38664499999998725,
+          "retained_max": 4096
+        },
+        {
+          "observed": 50000,
+          "pages": 250,
+          "first_ms": 0.08366699999999128,
+          "total_ms": 35.989622999999995,
+          "page_p95_ms": 0.1996639999999843,
+          "retained_max": 4096
+        },
+        {
+          "observed": 50000,
+          "pages": 250,
+          "first_ms": 0.09518900000000485,
+          "total_ms": 48.82413700000001,
+          "page_p95_ms": 0.911767999999995,
+          "retained_max": 4096
+        },
+        {
+          "observed": 50000,
+          "pages": 250,
+          "first_ms": 0.07896699999997736,
+          "total_ms": 14.346014999999966,
+          "page_p95_ms": 0.05175700000000916,
+          "retained_max": 4096
+        },
+        {
+          "observed": 50000,
+          "pages": 250,
+          "first_ms": 0.08315499999997655,
+          "total_ms": 20.635373999999956,
+          "page_p95_ms": 0.031167999999979656,
+          "retained_max": 4096
+        }
+      ],
+      "first_p50_ms": 0.08366699999999128,
+      "first_p95_ms": 0.35504500000001826,
+      "total_p50_ms": 35.989622999999995,
+      "total_p95_ms": 48.82413700000001,
+      "observed_max_retained": 4096
+    }
+  ],
+  "limitation": "No OS directory listing, I/O, WebView, device or native memory measurement; timing arithmetic only, not SLO."
+}
