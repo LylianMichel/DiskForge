@@ -286,6 +286,18 @@ impl StorageService {
         let verified = self
             .blobs
             .verify_publish(pending.stage, &pending.expected_hash)?;
+        // The verification may take time. If the session expired during
+        // hash/rename, keep the charged blob orphaned and never expose metadata.
+        if self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(LocalError::from)?
+            != owner
+        {
+            return Err(StorageError::Refused);
+        }
+
         let file =
             FileId::new(BlobStore::fresh_id()?.as_str()).map_err(|_| StorageError::Unavailable)?;
         let version = VersionId::new(BlobStore::fresh_id()?.as_str())
@@ -708,5 +720,68 @@ pub(crate) mod tests {
             .unwrap()
             .filter_map(Result::ok)
             .all(|e| e.path().extension().is_some_and(|x| x == "part")));
+    }
+    #[test]
+    fn v02_gate_traversal_and_symlink_outside_synthetic_root_never_accessed() {
+        let root = RootFixture::new();
+        let outside = RootFixture::new();
+        let marker = outside.0.join("sentinel.txt");
+        std::fs::write(&marker, b"synthetic-outside").unwrap();
+        let (mut service, a, _, fa, _) = setup(&root);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        let hash = proof(b"fixture");
+        let relative = format!(
+            "../{}/sentinel.txt",
+            outside.0.file_name().unwrap().to_string_lossy()
+        );
+        let absolute = marker.to_string_lossy().to_string();
+        for bad in [
+            relative.as_str(),
+            absolute.as_str(),
+            "../",
+            "a/b",
+            r"a\b",
+            "C:private",
+            "%2e%2e",
+            "NUL",
+            "\u{202e}evil",
+        ] {
+            assert_eq!(
+                service.begin_upload(token.bearer(), &fa, bad, 7, hash.as_str()),
+                Err(StorageError::Refused)
+            );
+        }
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 0);
+        assert_eq!(std::fs::read(&marker).unwrap(), b"synthetic-outside");
+        assert_eq!(service.files(token.bearer(), &fa), Ok(FolderView::Empty));
+        // All 64 quota bytes remain available after rejected names. No
+        // user-supplied path entered staging.
+        let data = vec![b'x'; 64];
+        let uploaded = service
+            .upload(
+                token.bearer(),
+                &fa,
+                "safe.txt",
+                64,
+                proof(&data).as_str(),
+                &mut &data[..],
+            )
+            .unwrap();
+        let blob = std::fs::read_dir(&root.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|e| e.path().extension().is_some_and(|x| x == "blob"))
+            .unwrap()
+            .path();
+        std::fs::rename(&blob, root.0.join("saved-fixture")).unwrap();
+        std::os::unix::fs::symlink(&marker, &blob).unwrap();
+        let mut out = Vec::new();
+        assert_eq!(
+            service.download(token.bearer(), &uploaded.file, &mut out),
+            Err(StorageError::Refused)
+        );
+        assert!(out.is_empty());
+        assert_eq!(std::fs::read(&marker).unwrap(), b"synthetic-outside");
+        assert_eq!(std::fs::read(root.0.join("saved-fixture")).unwrap(), data);
     }
 }
