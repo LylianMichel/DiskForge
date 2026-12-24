@@ -88,6 +88,10 @@ impl AccountStore {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn account_ids(&self) -> Vec<AccountId> {
+        self.accounts.keys().cloned().collect()
+    }
     /// Unknown ID and invalid password share the same outward refusal. Do not
     /// return the PHC or database fields, and don't log incoming credential bytes.
     pub fn authenticate(
