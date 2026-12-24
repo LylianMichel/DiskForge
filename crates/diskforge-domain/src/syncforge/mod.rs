@@ -11,3 +11,5 @@ pub mod sync_contract;
 pub mod fixture_scope;
 
 pub mod index_observation;
+
+pub mod version_store;
