@@ -42,7 +42,9 @@ jobs:
           RUSTUP_TOOLCHAIN: stable
         with:
           prefix-key: diskforge-rust-v1
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/diskforge-homecloud/Cargo.lock', 'crates/diskforge-homecloud/Cargo.toml') }}
+          # HomeCloud is already a workspace, so rust-cache hashes its dependency
+          # manifest and lockfile in the exact key, not the fallback prefix.
+          key: ${{ runner.os }}-${{ runner.arch }}
           env-vars: ImageOS ImageVersion
           cache-bin: 'false'
           cache-workspace-crates: 'false'
@@ -117,8 +119,9 @@ jobs:
           # Rust-cache adds the rustc host/commit, Cargo environment, native/Tauri
           # manifests and lockfiles. The standalone domain/scanner lockfiles and
           # profile manifests also participate, even with one shared test target.
-          # HomeCloud uses its own release-test target and lockfile.
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/diskforge-domain/Cargo.lock', 'crates/diskforge-domain/Cargo.toml', 'crates/diskforge-scanner/Cargo.lock', 'crates/diskforge-scanner/Cargo.toml', 'crates/diskforge-homecloud/Cargo.lock', 'crates/diskforge-homecloud/Cargo.toml') }}
+          # HomeCloud uses its own release-test target; rust-cache already hashes
+          # its manifest and lockfile in the exact key, not the fallback prefix.
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/diskforge-domain/Cargo.lock', 'crates/diskforge-domain/Cargo.toml', 'crates/diskforge-scanner/Cargo.lock', 'crates/diskforge-scanner/Cargo.toml') }}
           env-vars: ImageOS ImageVersion
           cache-bin: 'false'
           cache-workspace-crates: 'false'
