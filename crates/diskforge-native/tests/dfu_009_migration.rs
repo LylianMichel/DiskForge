@@ -235,5 +235,18 @@ fn rejects_stale_backup_after_fixture_source_changes() {
 
 #[test]
 fn fixture_uses_current_legacy_schema() {
-    assert!(include_str!("../src/transfer/journal.rs").contains(LEGACY_JOURNAL_SQL));
+    // Git may check out the Rust source with CRLF on Windows. The Rust
+    // string literal uses LF; normalize only line endings, not SQL syntax.
+    let source = include_str!("../src/transfer/journal.rs");
+    let schema = LEGACY_JOURNAL_SQL.replace("\r\n", "\n");
+    let matches_schema = |text: &str| text.replace("\r\n", "\n").contains(&schema);
+    let lf_source = source.replace("\r\n", "\n");
+    assert!(matches_schema(source));
+    assert!(matches_schema(&lf_source));
+    assert!(matches_schema(&lf_source.replace('\n', "\r\n")));
+    // A changed SQL constraint must still fail the exact schema comparison.
+    assert!(!matches_schema(&lf_source.replace(
+        "copied_bytes<=total_bytes",
+        "copied_bytes<total_bytes"
+    )));
 }
