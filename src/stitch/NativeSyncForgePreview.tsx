@@ -1,3 +1,4 @@
+import {NativeSyncDiffTable} from "./NativeSyncDiffTable";
 import {useEffect,useRef,useState} from "react";
 import {NativeSyncSchedule} from "./NativeSyncSchedule";
 import {NativeSyncJournal} from "./NativeSyncJournal";
@@ -5,13 +6,12 @@ import {FolderSync,Loader2} from "lucide-react";
 import {NativeSyncConflictReport} from "./NativeSyncConflictReport";
 import {checkedConflictReport,type ConflictReport} from "./localSyncConflictApi";
 import {bytes,errorText} from "./nativeApi";
-import {checkedLocalSyncPreview,checkedWatchReport,type WatchReport,type DifferenceKind,type LocalSyncPreview,type LocalSyncPreviewApi} from "./localSyncPreviewApi";
+import {checkedLocalSyncPreview,checkedWatchReport,type WatchReport,type LocalSyncPreview,type LocalSyncPreviewApi} from "./localSyncPreviewApi";
 
 const surface="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 const button="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-lg disabled:opacity-40";
 const secondary="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-label-lg disabled:opacity-40";
-const labels:Record<DifferenceKind,string>={source_only:"Source seulement",destination_only:"Destination seulement",content_different:"Contenu différent",type_conflict:"Conflit de type",case_conflict:"Conflit de casse"};
 
 export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyncPreviewApi|null;disabled:boolean;onBusyChange:(value:boolean)=>void}){
   const [busy,setBusy]=useState(false),[cancelling,setCancelling]=useState(false),[purging,setPurging]=useState(false);
@@ -103,9 +103,7 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
       <dl className="grid grid-cols-2 lg:grid-cols-5 gap-gutter-sm">
         {[[report.equal,"Identiques observées"],[report.source_only,"Source seulement"],[report.destination_only,"Destination seulement"],[report.different,"Contenu différent"],[report.conflicts,"Conflits"]].map(([value,label])=><div key={label} className={surface+" p-gutter-sm"}><dt className={muted+" text-label-sm"}>{label}</dt><dd className="font-headline text-headline-md">{value}</dd></div>)}
       </dl>
-      {report.preview.length===0?<p>Aucune différence observée dans le contenu principal. Cette observation n’est pas un snapshot ni une preuve de restauration.</p>:<div className="overflow-auto"><table className="w-full text-body-sm"><thead><tr className="text-left"><th scope="col">État observé</th><th scope="col">Source relative</th><th scope="col">Destination relative</th></tr></thead><tbody>
-        {report.preview.map(row=><tr key={row.source??row.destination} className="border-t border-light-outline-variant dark:border-dark-outline-variant"><td className="py-gutter-xs">{labels[row.kind]}</td><td className="font-mono break-all">{row.source??"—"}</td><td className="font-mono break-all">{row.destination??"—"}</td></tr>)}
-      </tbody></table></div>}
+      {report.preview.length===0?<p>Aucune différence observée dans le contenu principal. Cette observation n’est pas un snapshot ni une preuve de restauration.</p>:<NativeSyncDiffTable rows={report.preview}/>}
       {report.preview_truncated&&<p className={muted}>100 premières différences affichées ; les compteurs couvrent l’ensemble des observations.</p>}
       {report.history&&<section aria-label="Historique local des versions"><h3 className="font-title">Observation enregistrée — révision {report.history.revision}</h3><p>{report.history.new_versions} nouvelles versions, {report.history.unchanged} inchangées, {report.history.absent} absences observées, {report.history.history_count} versions conservées.</p><p className={muted}>Métadonnées locales uniquement. Une absence n’est pas une suppression ni une instruction de synchronisation.</p></section>}
       <p className={muted+" text-body-sm"}>Observations relatives seulement. Ni les ACL ni les flux secondaires ne sont validés ; aucune action autorisée sur une entrée à partir de ce rapport.</p>

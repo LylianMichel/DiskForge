@@ -47,6 +47,7 @@ test("Résolution SyncForge : choix humain, deux copies indépendantes, preuve l
     await click("Analyser les conflits");assert.equal(inspectCalls,1);assert.equal(copyCalls,0);
     assert.ok(reportPanel());assert.equal(decision(),null);
     const unknown=button("Examiner l’écart 2",reportPanel());unknown.focus();await act(async()=>unknown.click());
+    const preview=reportPanel().querySelector('[aria-label="Aperçu avant décision"]');assert.ok(preview);assert.ok(preview.textContent.includes("Base commune non prouvée"));assert.equal(preview.querySelectorAll("button,a,[draggable]").length,0);
     assert.equal(document.activeElement.id,"sync-conflict-resolution-title","focus sur le détail de l’écart sélectionné");
     assert.equal(unknown.getAttribute("aria-pressed"),"true");
     assert.equal(button("Conserver deux versions séparément",decision()).disabled,true);
