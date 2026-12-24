@@ -119,6 +119,22 @@ impl BlobStore {
         }
         Ok(names.is_empty())
     }
+    pub(crate) fn capacity(&self) -> Result<(u64, u64), BlobError> {
+        self.check_root()?;
+        let stats = rustix::fs::fstatvfs(&self.root).map_err(|_| BlobError::Unavailable)?;
+        if stats.f_frsize == 0 || stats.f_bavail > stats.f_blocks {
+            return Err(BlobError::Unavailable);
+        }
+        let total = stats
+            .f_blocks
+            .checked_mul(stats.f_frsize)
+            .ok_or(BlobError::Limit)?;
+        let available = stats
+            .f_bavail
+            .checked_mul(stats.f_frsize)
+            .ok_or(BlobError::Limit)?;
+        Ok((total, available))
+    }
     // Server-generated opaque names, exact lower hex only; no supplied path.
     pub(crate) fn fresh_id() -> Result<BlobId, BlobError> {
         let mut bytes = [0u8; 16];

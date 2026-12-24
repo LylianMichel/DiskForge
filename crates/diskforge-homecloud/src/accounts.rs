@@ -118,6 +118,11 @@ impl AccountStore {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) fn account_ids(&self) -> Vec<AccountId> {
+        self.accounts.keys().cloned().collect()
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn authenticate_persisted(
         &self,
         id: &AccountId,

@@ -1,6 +1,6 @@
 //! Reports expose a deliberately minimal, path-free view of the local journal.
 //! Recovery creates a verified new copy only; it never replaces the original.
-use super::{journal::Journal, TransferRecord};
+use super::{journal::Journal, TransferOrigin, TransferRecord};
 use serde::Serialize;
 use std::path::Path;
 
@@ -110,6 +110,75 @@ pub fn recent_reports(journal_path: &Path) -> Result<Vec<ReportRow>, String> {
         .collect()
 }
 
+/// Only explicitly tagged native distinct-copy operations, never inferred
+/// from filenames or old records. This is operation evidence, not sync proof.
+pub fn recent_sync_reports(journal_path: &Path) -> Result<Vec<ReportRow>, String> {
+    Journal::open(journal_path)?
+        .recent_sync()?
+        .iter()
+        .map(|record| {
+            if record.origin != TransferOrigin::SyncForgeDistinct {
+                return Err(INVALID.into());
+            }
+            ReportRow::try_from(record)
+        })
+        .collect()
+}
+
+/// Only an actual, recent, explicitly tagged native copy is eligible.
+#[cfg(any(windows, test))]
+fn sync_restore_record(journal_path: &Path, id: u64) -> Result<TransferRecord, String> {
+    let record = Journal::open(journal_path)?
+        .recent_sync()?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or(INVALID)?;
+    if record.origin != TransferOrigin::SyncForgeDistinct
+        || !ReportRow::try_from(&record)?.restore_candidate
+    {
+        return Err("Copie SyncForge publiée et vérifiée requise.".into());
+    }
+    Ok(record)
+}
+#[cfg(windows)]
+pub fn validate_sync_restore_id(journal_path: &Path, id: u64) -> Result<(), String> {
+    sync_restore_record(journal_path, id).map(|_| ())
+}
+/// Export up to 100 newest tagged operations; no paths, hashes, raw errors
+/// or user strings. Numeric fields and validated status only.
+pub fn encode_sync_journal(rows: &[ReportRow], format: ReportFormat) -> Result<Vec<u8>, String> {
+    if rows.is_empty() || rows.len() > 100 || rows.windows(2).any(|w| w[0].id <= w[1].id) {
+        return Err(INVALID.into());
+    }
+    let mut output = match format {
+        ReportFormat::Json => String::from("{\"schema\":1,\"scope\":\"syncforge_distinct\",\"rows\":["),
+        ReportFormat::Csv => String::from("schema,origin,id,total_bytes,copied_bytes,status,updated_at_unix,restore_candidate\r\n"),
+    };
+    for (i, row) in rows.iter().enumerate() {
+        match format {
+            ReportFormat::Json => {
+                if i > 0 {
+                    output.push(',');
+                }
+                output.push_str(&format!("{{\"id\":{},\"total_bytes\":{},\"copied_bytes\":{},\"status\":\"{}\",\"updated_at_unix\":{},\"restore_candidate\":{}}}",row.id,row.total_bytes,row.copied_bytes,row.status.as_str(),row.updated_at,row.restore_candidate));
+            }
+            ReportFormat::Csv => output.push_str(&format!(
+                "1,syncforge_distinct,{},{},{},{},{},{}\r\n",
+                row.id,
+                row.total_bytes,
+                row.copied_bytes,
+                row.status.as_str(),
+                row.updated_at,
+                row.restore_candidate
+            )),
+        }
+    }
+    if format == ReportFormat::Json {
+        output.push_str("]}\n");
+    }
+    Ok(output.into_bytes())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReportFormat {
     Json,
@@ -194,12 +263,13 @@ mod native {
         filename: String,
         partial: String,
         content: Vec<u8>,
+        rows: usize,
     }
     impl PreparedExport {
         pub fn preview(&self) -> String {
             format!(
-                "Exporter un rapport sans chemin, nom de fichier, empreinte ou erreur brute :\n{}\n\nAucun fichier existant ne sera remplacé. Après confirmation, pas d’annulation ni délai maximal garanti. Confirmer l’export ?",
-                self.destination.join(&self.filename).display()
+                "Exporter {} enregistrement(s) sans chemin, nom de fichier, empreinte ou erreur brute :\n{}\n\nAucun fichier existant ne sera remplacé. Après confirmation, pas d’annulation ni délai maximal garanti. Confirmer l’export ?",
+                self.rows, self.destination.join(&self.filename).display()
             )
         }
 
@@ -304,6 +374,35 @@ mod native {
             filename,
             partial: format!(".diskforge-report-{id:016x}-{}.part", format.extension()),
             content,
+            rows: 1,
+        })
+    }
+
+    pub fn prepare_sync_journal_export(
+        journal_path: &Path,
+        format: ReportFormat,
+        destination: PathBuf,
+    ) -> Result<PreparedExport, String> {
+        if !journal::safe_display_path(&destination) {
+            return Err(INVALID.into());
+        }
+        let rows = recent_sync_reports(journal_path)?;
+        let content = encode_sync_journal(&rows, format)?;
+        let id = rows.first().ok_or(INVALID)?.id;
+        let dir = windows::open_destination(&destination)?;
+        let filename = format!("syncforge-journal-{id}.{}", format.extension());
+        journal::require_absent(&dir, &filename)
+            .map_err(|_| "Rapport cible déjà présent ou inaccessible.".to_owned())?;
+        Ok(PreparedExport {
+            dir,
+            destination,
+            filename,
+            partial: format!(
+                ".diskforge-sync-journal-{id:016x}-{}.part",
+                format.extension()
+            ),
+            content,
+            rows: rows.len(),
         })
     }
 
@@ -399,25 +498,51 @@ mod native {
         backup: PathBuf,
         destination: PathBuf,
     ) -> Result<PreparedRestore, String> {
+        let record = get_record(journal_path, id)?;
+        prepare_restore_record(record, backup, destination)
+    }
+
+    pub fn prepare_sync_restore(
+        journal_path: &Path,
+        id: u64,
+        backup: PathBuf,
+        destination: PathBuf,
+    ) -> Result<PreparedRestore, String> {
+        let record = sync_restore_record(journal_path, id)?;
+        prepare_restore_record(record, backup, destination)
+    }
+
+    fn prepare_restore_record(
+        record: TransferRecord,
+        backup: PathBuf,
+        destination: PathBuf,
+    ) -> Result<PreparedRestore, String> {
         if !journal::safe_display_path(&backup) || !journal::safe_display_path(&destination) {
             return Err(INVALID.into());
         }
-        let record = get_record(journal_path, id)?;
         if !ReportRow::try_from(&record)?.restore_candidate {
             return Err("Ce rapport n’autorise pas une restauration vérifiée.".into());
         }
         let expected = journal_digest(&record).ok_or(INVALID)?;
-        let name = Path::new(&record.destination)
+        // The name comes only from the newly selected file. The historical
+        // basename is a conservative matching check, never an opened path.
+        let name = backup
             .file_name()
-            .and_then(|v| v.to_str())
-            .ok_or(INVALID)?;
-        if !journal::safe_name(name) || backup.file_name().and_then(|n| n.to_str()) != Some(name) {
+            .and_then(|n| n.to_str())
+            .ok_or(INVALID)?
+            .to_owned();
+        if !journal::safe_name(&name)
+            || Path::new(&record.destination)
+                .file_name()
+                .and_then(|n| n.to_str())
+                != Some(name.as_str())
+        {
             return Err("Choisissez le fichier de sauvegarde identifié par ce rapport.".into());
         }
         let mut source = windows::open_source(&backup)?;
         let dir = windows::open_destination(&destination)?;
         empty_folder(&dir)?;
-        journal::require_absent(&dir, name).map_err(|_| "Le fichier cible existe déjà.")?;
+        journal::require_absent(&dir, &name).map_err(|_| "Le fichier cible existe déjà.")?;
         if windows::available(&dir, &destination)? < record.total_bytes + transfer::SPACE_MARGIN {
             return Err("Espace disponible insuffisant.".into());
         }
@@ -427,7 +552,7 @@ mod native {
             backup,
             dir,
             destination,
-            name: name.into(),
+            name,
             size: record.total_bytes,
             expected,
         })
@@ -442,6 +567,117 @@ mod native {
         };
         static NEXT: AtomicU64 = AtomicU64::new(0);
         const DATA: &[u8] = b"fixture rapport uniquement";
+
+        #[test]
+        fn sync_journal_native_export_is_filtered_and_refuses_collision() {
+            let fixture = Fixture::new();
+            let path = fixture.0.join("journal.sqlite3");
+            let journal = Journal::open(&path).unwrap();
+            journal.plan("private regular", "private dest", 4).unwrap();
+            let tagged = journal
+                .plan_with_origin(
+                    "private sync",
+                    "private target",
+                    8,
+                    TransferOrigin::SyncForgeDistinct,
+                )
+                .unwrap();
+            drop(journal);
+            let dir = fixture.0.join("export");
+            let plan = prepare_sync_journal_export(&path, ReportFormat::Csv, dir.clone()).unwrap();
+            let name = plan.publish().unwrap();
+            let content = fs::read_to_string(dir.join(&name)).unwrap();
+            assert!(content.contains(&format!("1,syncforge_distinct,{},8,0,planned", tagged.id)));
+            assert!(!content.contains("private"));
+            assert!(prepare_sync_journal_export(&path, ReportFormat::Csv, dir.clone()).is_err());
+            assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), content);
+        }
+
+        #[test]
+        fn sync_backup_roundtrip_uses_real_native_worker_and_restore_guard() {
+            use std::time::{Duration, Instant};
+            let f = Fixture::new();
+            let journal_path = f.0.join("journal.sqlite3");
+            let source = f.0.join("source/demo.txt");
+            let folder = f.0.join("backup");
+            fs::write(folder.join("demo - copie distincte 001.txt"), b"keep").unwrap();
+            let plan =
+                super::super::super::prepare_sync_backup(source.clone(), folder.clone()).unwrap();
+            assert!(plan.preview().contains("demo - copie distincte 002.txt"));
+            let state = super::super::super::NativeTransferState::default();
+            let started = state
+                .begin_selection()
+                .unwrap()
+                .start(plan, &journal_path)
+                .unwrap();
+            let now = Instant::now();
+            let published = loop {
+                let record = state.snapshot().unwrap().unwrap();
+                if record.status != "copying" {
+                    break record;
+                }
+                assert!(now.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert_eq!(published.id, started.id);
+            assert_eq!(published.status, "published");
+            assert_eq!(published.origin, TransferOrigin::SyncForgeDistinct);
+            let name = "demo - copie distincte 002.txt";
+            let file = folder.join(name);
+            assert_eq!(fs::read(&file).unwrap(), DATA);
+            assert_eq!(
+                fs::read(folder.join("demo - copie distincte 001.txt")).unwrap(),
+                b"keep"
+            );
+            let bad = f.0.join("wrong").join(name);
+            fs::write(&bad, vec![b'x'; DATA.len()]).unwrap();
+            assert!(
+                prepare_sync_restore(&journal_path, published.id, bad, f.0.join("restore"))
+                    .is_err()
+            );
+            assert!(prepare_sync_restore(
+                &journal_path,
+                published.id,
+                file.clone(),
+                f.0.join("nonempty")
+            )
+            .is_err());
+            let late = f.0.join("late");
+            fs::create_dir(&late).unwrap();
+            let plan =
+                prepare_sync_restore(&journal_path, published.id, file.clone(), late.clone())
+                    .unwrap();
+            fs::write(late.join(name), b"late collision").unwrap();
+            assert!(plan.publish(&journal_path).is_err());
+            assert_eq!(fs::read(late.join(name)).unwrap(), b"late collision");
+            let result = prepare_sync_restore(
+                &journal_path,
+                published.id,
+                file.clone(),
+                f.0.join("restore"),
+            )
+            .unwrap()
+            .publish(&journal_path)
+            .unwrap();
+            assert!(
+                result.id > published.id
+                    && result.restore_candidate
+                    && result.status == ReportStatus::Published
+            );
+            assert_eq!(fs::read(f.0.join("restore").join(name)).unwrap(), DATA);
+            assert_eq!(fs::read(&file).unwrap(), DATA);
+            assert_eq!(fs::read(&source).unwrap(), DATA);
+            assert!(
+                prepare_sync_restore(
+                    &journal_path,
+                    result.id,
+                    f.0.join("restore").join(name),
+                    f.0.join("export")
+                )
+                .is_err(),
+                "recovery record is not reclassified as a backup"
+            );
+        }
 
         struct Fixture(PathBuf);
         impl Fixture {
@@ -669,7 +905,9 @@ mod native {
 }
 
 #[cfg(windows)]
-pub use native::{prepare_export, prepare_restore};
+pub use native::{
+    prepare_export, prepare_restore, prepare_sync_journal_export, prepare_sync_restore,
+};
 
 #[cfg(test)]
 mod tests {
@@ -687,7 +925,105 @@ mod tests {
             sha256: Some("af".repeat(32)),
             error: None,
             updated_at: 1700000000,
+            origin: TransferOrigin::Unknown,
         }
+    }
+
+    #[test]
+    fn sync_restore_gate_requires_actual_tagged_published_proof_and_recent_id() {
+        use crate::transfer::{journal, CancellationToken, Dir, OpenOptions};
+        use cap_std::ambient_authority;
+        let root = std::env::temp_dir().join(format!(
+            "df-sync-restore-gate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(root.join("dest")).unwrap();
+        std::fs::write(root.join("source.bin"), b"abc").unwrap();
+        let base = Dir::open_ambient_dir(&root, ambient_authority()).unwrap();
+        let mut source = base.open("source.bin").unwrap();
+        let destination = base.open_dir("dest").unwrap();
+        let path = root.join("journal.sqlite3");
+        let journal = Journal::open(&path).unwrap();
+        let planned = journal
+            .plan_with_origin(
+                "source.bin",
+                "dest/backup.bin",
+                3,
+                TransferOrigin::SyncForgeDistinct,
+            )
+            .unwrap();
+        assert!(sync_restore_record(&path, planned.id).is_err());
+        let published = journal::execute_with_publisher(
+            &journal,
+            planned,
+            &mut source,
+            &destination,
+            "backup.bin",
+            128 * 1024 * 1024,
+            &CancellationToken::default(),
+            |_| {},
+            |part, dir, name| {
+                // Linux fixture publisher only; the true handle publisher is tested on Windows.
+                use std::io::Write;
+                let mut out =
+                    dir.open_with(name, OpenOptions::new().write(true).create_new(true))?;
+                out.write_all(&dir.read(&part.name)?)
+            },
+        )
+        .unwrap();
+        let trusted = sync_restore_record(&path, published.id).unwrap();
+        assert_eq!(
+            serde_json::to_value(&trusted).unwrap()["origin"],
+            "sync_forge_distinct",
+            "keep existing IPC enum serialization; SQLite origin spelling is independent"
+        );
+        assert_eq!(
+            trusted.sha256.as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert_eq!(destination.read("backup.bin").unwrap(), b"abc");
+        let generic = journal.plan("source.bin", "dest/other.bin", 3).unwrap();
+        source = base.open("source.bin").unwrap();
+        let generic = journal::execute_with_publisher(
+            &journal,
+            generic,
+            &mut source,
+            &destination,
+            "other.bin",
+            128 * 1024 * 1024,
+            &CancellationToken::default(),
+            |_| {},
+            |part, dir, name| {
+                use std::io::Write;
+                let mut out =
+                    dir.open_with(name, OpenOptions::new().write(true).create_new(true))?;
+                out.write_all(&dir.read(&part.name)?)
+            },
+        )
+        .unwrap();
+        assert_eq!(generic.status, "published");
+        assert!(sync_restore_record(&path, generic.id).is_err());
+        assert!(sync_restore_record(&path, 999).is_err());
+        for _ in 0..100 {
+            journal
+                .plan_with_origin("s", "d", 0, TransferOrigin::SyncForgeDistinct)
+                .unwrap();
+        }
+        assert!(
+            sync_restore_record(&path, published.id).is_err(),
+            "stale filtered record refused"
+        );
+        assert_eq!(std::fs::read(root.join("source.bin")).unwrap(), b"abc");
+        drop(journal);
+        drop(destination);
+        drop(base);
+        drop(source);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -734,6 +1070,95 @@ mod tests {
         assert!(!rows[0].restore_candidate);
         let json = String::from_utf8(encode_report(&rows[0], ReportFormat::Json)).unwrap();
         assert!(!json.contains("synthetic-private"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn migrates_v1_without_relabeling_and_exports_only_tagged_rows() {
+        let root = std::env::temp_dir().join(format!(
+            "diskforge-sync-journal-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("journal.sqlite3");
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch("CREATE TABLE transfers (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, destination TEXT NOT NULL,
+            total_bytes INTEGER NOT NULL CHECK(total_bytes>=0), copied_bytes INTEGER NOT NULL CHECK(copied_bytes>=0 AND copied_bytes<=total_bytes),
+            status TEXT NOT NULL CHECK(status IN ('planned','copying','verified','published','interrupted','failed','verified_unpublished')),
+            partial_name TEXT, sha256 TEXT, error TEXT, updated_at INTEGER NOT NULL);
+            PRAGMA user_version=1;
+            INSERT INTO transfers(id,source,destination,total_bytes,copied_bytes,status,updated_at) VALUES(7,'legacy secret','copie distincte 001.txt',42,12,'interrupted',100);
+            UPDATE sqlite_sequence SET seq=40 WHERE name='transfers';").unwrap();
+        drop(old);
+        let journal = Journal::open(&path).unwrap();
+        let prev = journal.get(7).unwrap();
+        assert_eq!(prev.origin, TransferOrigin::Unknown);
+        assert_eq!(
+            (prev.copied_bytes, prev.updated_at, prev.status.as_str()),
+            (12, 100, "interrupted")
+        );
+        assert!(journal.recent_sync().unwrap().is_empty());
+        let ordinary = journal.plan("ordinary secret", "普通.txt", 9).unwrap();
+        let tagged = journal
+            .plan_with_origin(
+                "private secret",
+                "=FORMULA()",
+                8,
+                TransferOrigin::SyncForgeDistinct,
+            )
+            .unwrap();
+        assert_eq!(ordinary.id, 41);
+        assert_eq!(tagged.id, 42);
+        drop(journal);
+        let rows = recent_sync_reports(&path).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, 42);
+        for format in [ReportFormat::Json, ReportFormat::Csv] {
+            let output = String::from_utf8(encode_sync_journal(&rows, format).unwrap()).unwrap();
+            assert!(output.contains("syncforge_distinct"));
+            assert!(output.contains("42"));
+            for forbidden in ["secret", "FORMULA", "普通", "copie distincte"] {
+                assert!(!output.contains(forbidden));
+            }
+        }
+        assert!(encode_sync_journal(&[], ReportFormat::Json).is_err());
+        assert!(
+            encode_sync_journal(&[rows[0].clone(), rows[0].clone()], ReportFormat::Csv).is_err()
+        );
+        assert_eq!(
+            Journal::open(&path).unwrap().get(7).unwrap().source,
+            "legacy secret"
+        );
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        assert!(conn
+            .execute("UPDATE transfers SET origin='bogus'", [])
+            .is_err());
+        drop(conn);
+        let invalid = root.join("invalid.sqlite3");
+        let bad = rusqlite::Connection::open(&invalid).unwrap();
+        bad.execute_batch("CREATE TABLE transfers(id INTEGER PRIMARY KEY); PRAGMA user_version=1; INSERT INTO transfers VALUES(99);").unwrap();
+        drop(bad);
+        assert!(Journal::open(&invalid).is_err());
+        let bad = rusqlite::Connection::open(&invalid).unwrap();
+        assert_eq!(
+            bad.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            bad.query_row("SELECT id FROM transfers", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            99
+        );
+        drop(bad);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
