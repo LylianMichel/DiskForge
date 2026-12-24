@@ -622,9 +622,16 @@ fn invalid_ids_size_unsafe_acl_and_hardlink_refused() {
     let part = root.stage(B, 0).unwrap();
     let path = fixture.0.join(opaque_name(B).unwrap());
     let identity = part.identity;
+    let root_identity = root.identity;
     drop(part);
+    // Seed a pre-existing hardlink in the isolated fixture, outside any plan.
+    // The locked root intentionally refuses the competing metadata write.
+    drop(root);
     let alias = fixture.0.join("hardlink-fixture");
     fs::hard_link(&path, &alias).unwrap();
+    let root = PrivateRoot::from_handle(fixture.open().unwrap(), FixtureSid::current().unwrap())
+        .unwrap();
+    assert_eq!(root.identity, root_identity);
     let named = root.open_relative(&opaque_name(B).unwrap(), false).unwrap();
     assert!(inspect(&named, &root.sid, false, Some(0)).is_err());
     drop(named);
