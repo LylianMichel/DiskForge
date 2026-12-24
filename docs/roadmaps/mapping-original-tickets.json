@@ -1,0 +1,1224 @@
+{
+  "schema_version": 1,
+  "repository": "LylianMichel/DiskForge",
+  "observed_date": "2026-12-24",
+  "sources": [
+    {
+      "path": "originaux/07-diskforge.md",
+      "project": "P07",
+      "plan_version": "3.0",
+      "source_file_version": 2,
+      "date": "2026-12-22",
+      "bytes": 42945,
+      "sha256": "ac38d40e1b875c05fe782b98e0386630aeeddcea4416f8bdd7981fec6e3d1278"
+    },
+    {
+      "path": "originaux/11-fileforge.md",
+      "project": "P11",
+      "plan_version": "3.0",
+      "source_file_version": 2,
+      "date": "2026-12-22",
+      "bytes": 42530,
+      "sha256": "fbcce6194e971bfa41cf3449ffc3795b7078d977a81ee03278cd9d57275630ce"
+    },
+    {
+      "path": "originaux/14-syncforge.md",
+      "project": "P14",
+      "plan_version": "3.0",
+      "source_file_version": 2,
+      "date": "2026-12-22",
+      "bytes": 43211,
+      "sha256": "908140f29bbc7485642d9ccbbff2770b115c1943549ff259e71dadd3eeaade12"
+    }
+  ],
+  "tickets": [
+    {
+      "id": "P07-001",
+      "title": "Comprendre le but et préparer un exemple fictif",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 256,
+      "github_issue": 1,
+      "sprint": 0,
+      "milestone": 1
+    },
+    {
+      "id": "P07-002",
+      "title": "Installer et vérifier les outils",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 257,
+      "github_issue": 2,
+      "sprint": 0,
+      "milestone": 1
+    },
+    {
+      "id": "P07-003",
+      "title": "Créer le dossier, Git et le README",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 258,
+      "github_issue": 3,
+      "sprint": 0,
+      "milestone": 1
+    },
+    {
+      "id": "P07-004",
+      "title": "Apprendre les bases du langage et du framework",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 259,
+      "github_issue": 4,
+      "sprint": 0,
+      "milestone": 1
+    },
+    {
+      "id": "P07-005",
+      "title": "Initialiser et démarrer un squelette du projet",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 260,
+      "github_issue": 5,
+      "sprint": 0,
+      "milestone": 1
+    },
+    {
+      "id": "P07-006",
+      "title": "Définir les modules, contrats et données",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 261,
+      "github_issue": 6,
+      "sprint": 0,
+      "milestone": 1
+    },
+    {
+      "id": "P07-007",
+      "title": "Créer le premier test et le cycle Git",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 262,
+      "github_issue": 7,
+      "sprint": 0,
+      "milestone": 1
+    },
+    {
+      "id": "P07-008",
+      "title": "Préparer intégrations et environnement de test",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 263,
+      "github_issue": 8,
+      "sprint": 0,
+      "milestone": 1
+    },
+    {
+      "id": "P07-009",
+      "title": "Configurer le tableau de suivi et la CI",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 264,
+      "github_issue": 9,
+      "sprint": 0,
+      "milestone": 1
+    },
+    {
+      "id": "P07-010",
+      "title": "Lister volumes et espace libre. (tâche roadmap 07.01.01)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 272,
+      "github_issue": 10,
+      "sprint": 1,
+      "milestone": 2
+    },
+    {
+      "id": "P07-011",
+      "title": "Scanner dossiers choisis avec annulation. (tâche roadmap 07.01.02)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 273,
+      "github_issue": 11,
+      "sprint": 1,
+      "milestone": 2
+    },
+    {
+      "id": "P07-012",
+      "title": "Gérer accès refusé et liens. (tâche roadmap 07.01.03)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 274,
+      "github_issue": 12,
+      "sprint": 1,
+      "milestone": 2
+    },
+    {
+      "id": "P07-013",
+      "title": "Calculer taille réelle et logique si possible. (tâche roadmap 07.01.04)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 275,
+      "github_issue": 13,
+      "sprint": 1,
+      "milestone": 2
+    },
+    {
+      "id": "P07-014",
+      "title": "Valider et clôturer le jalon V0.1",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 276,
+      "github_issue": 14,
+      "sprint": 1,
+      "milestone": 2
+    },
+    {
+      "id": "P07-015",
+      "title": "Construire agrégats par dossier/type. (tâche roadmap 07.02.01)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 282,
+      "github_issue": 15,
+      "sprint": 2,
+      "milestone": 3
+    },
+    {
+      "id": "P07-016",
+      "title": "Treemap et tableau triable. (tâche roadmap 07.02.02)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 283,
+      "github_issue": 16,
+      "sprint": 2,
+      "milestone": 3
+    },
+    {
+      "id": "P07-017",
+      "title": "Recherche par extension/date. (tâche roadmap 07.02.03)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 284,
+      "github_issue": 17,
+      "sprint": 2,
+      "milestone": 3
+    },
+    {
+      "id": "P07-018",
+      "title": "Stocker cache de scan et rafraîchir. (tâche roadmap 07.02.04)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 285,
+      "github_issue": 18,
+      "sprint": 2,
+      "milestone": 3
+    },
+    {
+      "id": "P07-019",
+      "title": "Valider et clôturer le jalon V0.2",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 286,
+      "github_issue": 19,
+      "sprint": 2,
+      "milestone": 3
+    },
+    {
+      "id": "P07-020",
+      "title": "Regrouper d’abord par taille. (tâche roadmap 07.03.01)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 292,
+      "github_issue": 20,
+      "sprint": 3,
+      "milestone": 4
+    },
+    {
+      "id": "P07-021",
+      "title": "Calculer hash en streaming pour candidats. (tâche roadmap 07.03.02)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 293,
+      "github_issue": 21,
+      "sprint": 3,
+      "milestone": 4
+    },
+    {
+      "id": "P07-022",
+      "title": "Comparer et afficher chemins. (tâche roadmap 07.03.03)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 294,
+      "github_issue": 22,
+      "sprint": 3,
+      "milestone": 4
+    },
+    {
+      "id": "P07-023",
+      "title": "Demander validation par groupe. (tâche roadmap 07.03.04)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 295,
+      "github_issue": 23,
+      "sprint": 3,
+      "milestone": 4
+    },
+    {
+      "id": "P07-024",
+      "title": "Valider et clôturer le jalon V0.3",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 296,
+      "github_issue": 24,
+      "sprint": 3,
+      "milestone": 4
+    },
+    {
+      "id": "P07-025",
+      "title": "Évaluer espace et collisions destination. (tâche roadmap 07.04.01)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 302,
+      "github_issue": 25,
+      "sprint": 4,
+      "milestone": 5
+    },
+    {
+      "id": "P07-026",
+      "title": "Copier par blocs avec progression. (tâche roadmap 07.04.02)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 303,
+      "github_issue": 26,
+      "sprint": 4,
+      "milestone": 5
+    },
+    {
+      "id": "P07-027",
+      "title": "Vérifier taille/hash. (tâche roadmap 07.04.03)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 304,
+      "github_issue": 27,
+      "sprint": 4,
+      "milestone": 5
+    },
+    {
+      "id": "P07-028",
+      "title": "Conserver source jusqu’à validation et journaliser. (tâche roadmap 07.04.04)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 305,
+      "github_issue": 28,
+      "sprint": 4,
+      "milestone": 5
+    },
+    {
+      "id": "P07-029",
+      "title": "Valider et clôturer le jalon V0.4",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 306,
+      "github_issue": 29,
+      "sprint": 4,
+      "milestone": 5
+    },
+    {
+      "id": "P07-030",
+      "title": "Détecter bibliothèques via adaptateurs locaux. (tâche roadmap 07.05.01)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 312,
+      "github_issue": 30,
+      "sprint": 5,
+      "milestone": 6
+    },
+    {
+      "id": "P07-031",
+      "title": "Proposer fonction de migration native des clients. (tâche roadmap 07.05.02)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 313,
+      "github_issue": 31,
+      "sprint": 5,
+      "milestone": 6
+    },
+    {
+      "id": "P07-032",
+      "title": "Distinguer dossier déplaçable et application installée. (tâche roadmap 07.05.03)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 314,
+      "github_issue": 32,
+      "sprint": 5,
+      "milestone": 6
+    },
+    {
+      "id": "P07-033",
+      "title": "Vérifier répertoire après transfert. (tâche roadmap 07.05.04)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 315,
+      "github_issue": 33,
+      "sprint": 5,
+      "milestone": 6
+    },
+    {
+      "id": "P07-034",
+      "title": "Valider et clôturer le jalon V0.5",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 316,
+      "github_issue": 34,
+      "sprint": 5,
+      "milestone": 6
+    },
+    {
+      "id": "P07-035",
+      "title": "Tester SSD/HDD/USB, permissions et chemins longs. (tâche roadmap 07.06.01)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 322,
+      "github_issue": 35,
+      "sprint": 6,
+      "milestone": 7
+    },
+    {
+      "id": "P07-036",
+      "title": "Mesurer RAM/temps sur gros arbre. (tâche roadmap 07.06.02)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 323,
+      "github_issue": 36,
+      "sprint": 6,
+      "milestone": 7
+    },
+    {
+      "id": "P07-037",
+      "title": "Ajouter export de rapport et restauration. (tâche roadmap 07.06.03)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 324,
+      "github_issue": 37,
+      "sprint": 6,
+      "milestone": 7
+    },
+    {
+      "id": "P07-038",
+      "title": "Créer installateur. (tâche roadmap 07.06.04)",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 325,
+      "github_issue": 38,
+      "sprint": 6,
+      "milestone": 7
+    },
+    {
+      "id": "P07-039",
+      "title": "Valider et clôturer le jalon V0.9 à V1.0",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 326,
+      "github_issue": 39,
+      "sprint": 6,
+      "milestone": 7
+    },
+    {
+      "id": "P07-040",
+      "title": "Rejouer le parcours final utilisateur",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 332,
+      "github_issue": 40,
+      "sprint": 7,
+      "milestone": 8
+    },
+    {
+      "id": "P07-041",
+      "title": "Vérifier droits, erreurs et confidentialité",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 333,
+      "github_issue": 41,
+      "sprint": 7,
+      "milestone": 8
+    },
+    {
+      "id": "P07-042",
+      "title": "Construire et tester une installation propre",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 334,
+      "github_issue": 42,
+      "sprint": 7,
+      "milestone": 8
+    },
+    {
+      "id": "P07-043",
+      "title": "Écrire la documentation et préparer la release",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 335,
+      "github_issue": 43,
+      "sprint": 7,
+      "milestone": 8
+    },
+    {
+      "id": "P07-044",
+      "title": "Publier ou rester en bêta",
+      "source": "originaux/07-diskforge.md",
+      "source_line": 336,
+      "github_issue": 44,
+      "sprint": 7,
+      "milestone": 8
+    },
+    {
+      "id": "P11-001",
+      "title": "Comprendre le but et préparer un exemple fictif",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 255,
+      "github_issue": 87,
+      "sprint": 9,
+      "milestone": 10
+    },
+    {
+      "id": "P11-002",
+      "title": "Installer et vérifier les outils",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 256,
+      "github_issue": 88,
+      "sprint": 9,
+      "milestone": 10
+    },
+    {
+      "id": "P11-003",
+      "title": "Créer le dossier, Git et le README",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 257,
+      "github_issue": 89,
+      "sprint": 9,
+      "milestone": 10
+    },
+    {
+      "id": "P11-004",
+      "title": "Apprendre les bases du langage et du framework",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 258,
+      "github_issue": 90,
+      "sprint": 9,
+      "milestone": 10
+    },
+    {
+      "id": "P11-005",
+      "title": "Initialiser et démarrer un squelette du projet",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 259,
+      "github_issue": 91,
+      "sprint": 9,
+      "milestone": 10
+    },
+    {
+      "id": "P11-006",
+      "title": "Définir les modules, contrats et données",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 260,
+      "github_issue": 92,
+      "sprint": 9,
+      "milestone": 10
+    },
+    {
+      "id": "P11-007",
+      "title": "Créer le premier test et le cycle Git",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 261,
+      "github_issue": 93,
+      "sprint": 9,
+      "milestone": 10
+    },
+    {
+      "id": "P11-008",
+      "title": "Préparer intégrations et environnement de test",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 262,
+      "github_issue": 94,
+      "sprint": 9,
+      "milestone": 10
+    },
+    {
+      "id": "P11-009",
+      "title": "Configurer le tableau de suivi et la CI",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 263,
+      "github_issue": 95,
+      "sprint": 9,
+      "milestone": 10
+    },
+    {
+      "id": "P11-010",
+      "title": "Lister dossiers par pagination/virtualisation. (tâche roadmap 11.01.01)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 271,
+      "github_issue": 97,
+      "sprint": 10,
+      "milestone": 11
+    },
+    {
+      "id": "P11-011",
+      "title": "Gérer racines et accès. (tâche roadmap 11.01.02)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 272,
+      "github_issue": 98,
+      "sprint": 10,
+      "milestone": 11
+    },
+    {
+      "id": "P11-012",
+      "title": "Afficher métadonnées et fil d’Ariane. (tâche roadmap 11.01.03)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 273,
+      "github_issue": 99,
+      "sprint": 10,
+      "milestone": 11
+    },
+    {
+      "id": "P11-013",
+      "title": "Ouvrir fichiers via association OS. (tâche roadmap 11.01.04)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 274,
+      "github_issue": 100,
+      "sprint": 10,
+      "milestone": 11
+    },
+    {
+      "id": "P11-014",
+      "title": "Valider et clôturer le jalon V0.1",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 275,
+      "github_issue": 101,
+      "sprint": 10,
+      "milestone": 11
+    },
+    {
+      "id": "P11-015",
+      "title": "Créer onglets, précédent/suivant et favoris. (tâche roadmap 11.02.01)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 281,
+      "github_issue": 102,
+      "sprint": 10,
+      "milestone": 11
+    },
+    {
+      "id": "P11-016",
+      "title": "Vue liste/grille. (tâche roadmap 11.02.02)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 282,
+      "github_issue": 103,
+      "sprint": 10,
+      "milestone": 11
+    },
+    {
+      "id": "P11-017",
+      "title": "Persister session. (tâche roadmap 11.02.03)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 283,
+      "github_issue": 104,
+      "sprint": 10,
+      "milestone": 11
+    },
+    {
+      "id": "P11-018",
+      "title": "Ajouter double panneau. (tâche roadmap 11.02.04)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 284,
+      "github_issue": 105,
+      "sprint": 10,
+      "milestone": 11
+    },
+    {
+      "id": "P11-019",
+      "title": "Valider et clôturer le jalon V0.2",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 285,
+      "github_issue": 106,
+      "sprint": 10,
+      "milestone": 11
+    },
+    {
+      "id": "P11-020",
+      "title": "Créer dossier/renommer/copier/déplacer. (tâche roadmap 11.03.01)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 291,
+      "github_issue": 108,
+      "sprint": 11,
+      "milestone": 12
+    },
+    {
+      "id": "P11-021",
+      "title": "Confirmer écrasements. (tâche roadmap 11.03.02)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 292,
+      "github_issue": 109,
+      "sprint": 11,
+      "milestone": 12
+    },
+    {
+      "id": "P11-022",
+      "title": "Utiliser file de tâches avec progression et annulation. (tâche roadmap 11.03.03)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 293,
+      "github_issue": 110,
+      "sprint": 11,
+      "milestone": 12
+    },
+    {
+      "id": "P11-023",
+      "title": "Vérifier copies inter-volumes. (tâche roadmap 11.03.04)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 294,
+      "github_issue": 111,
+      "sprint": 11,
+      "milestone": 12
+    },
+    {
+      "id": "P11-024",
+      "title": "Valider et clôturer le jalon V0.3",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 295,
+      "github_issue": 112,
+      "sprint": 11,
+      "milestone": 12
+    },
+    {
+      "id": "P11-025",
+      "title": "Recherche locale récursive annulable. (tâche roadmap 11.04.01)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 301,
+      "github_issue": 114,
+      "sprint": 12,
+      "milestone": 13
+    },
+    {
+      "id": "P11-026",
+      "title": "Index optionnel par dossiers. (tâche roadmap 11.04.02)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 302,
+      "github_issue": 115,
+      "sprint": 12,
+      "milestone": 13
+    },
+    {
+      "id": "P11-027",
+      "title": "Exclusions et suppression index. (tâche roadmap 11.04.03)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 303,
+      "github_issue": 116,
+      "sprint": 12,
+      "milestone": 13
+    },
+    {
+      "id": "P11-028",
+      "title": "Interface résultats filtrée. (tâche roadmap 11.04.04)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 304,
+      "github_issue": 117,
+      "sprint": 12,
+      "milestone": 13
+    },
+    {
+      "id": "P11-029",
+      "title": "Valider et clôturer le jalon V0.4",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 305,
+      "github_issue": 118,
+      "sprint": 12,
+      "milestone": 13
+    },
+    {
+      "id": "P11-030",
+      "title": "Ajouter menus contextuels propres à application. (tâche roadmap 11.05.01)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 311,
+      "github_issue": 120,
+      "sprint": 13,
+      "milestone": 14
+    },
+    {
+      "id": "P11-031",
+      "title": "Aperçus types sûrs sans exécuter fichiers. (tâche roadmap 11.05.02)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 312,
+      "github_issue": 121,
+      "sprint": 13,
+      "milestone": 14
+    },
+    {
+      "id": "P11-032",
+      "title": "Corbeille native si supportée. (tâche roadmap 11.05.03)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 313,
+      "github_issue": 122,
+      "sprint": 13,
+      "milestone": 14
+    },
+    {
+      "id": "P11-033",
+      "title": "Journaux et reprises. (tâche roadmap 11.05.04)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 314,
+      "github_issue": 123,
+      "sprint": 13,
+      "milestone": 14
+    },
+    {
+      "id": "P11-034",
+      "title": "Valider et clôturer le jalon V0.5",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 315,
+      "github_issue": 124,
+      "sprint": 13,
+      "milestone": 14
+    },
+    {
+      "id": "P11-035",
+      "title": "Tester SMB/disques amovibles, grands dossiers et chemins longs. (tâche roadmap 11.06.01)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 321,
+      "github_issue": 125,
+      "sprint": 14,
+      "milestone": 15
+    },
+    {
+      "id": "P11-036",
+      "title": "Accessibilité. (tâche roadmap 11.06.02)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 322,
+      "github_issue": 126,
+      "sprint": 14,
+      "milestone": 15
+    },
+    {
+      "id": "P11-037",
+      "title": "Mesurer temps de liste. (tâche roadmap 11.06.03)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 323,
+      "github_issue": 127,
+      "sprint": 14,
+      "milestone": 15
+    },
+    {
+      "id": "P11-038",
+      "title": "Package installable sans détourner associations Windows. (tâche roadmap 11.06.04)",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 324,
+      "github_issue": 128,
+      "sprint": 14,
+      "milestone": 15
+    },
+    {
+      "id": "P11-039",
+      "title": "Valider et clôturer le jalon V0.9 à V1.0",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 325,
+      "github_issue": 129,
+      "sprint": 14,
+      "milestone": 15
+    },
+    {
+      "id": "P11-040",
+      "title": "Rejouer le parcours final utilisateur",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 331,
+      "github_issue": 130,
+      "sprint": 14,
+      "milestone": 15
+    },
+    {
+      "id": "P11-041",
+      "title": "Vérifier droits, erreurs et confidentialité",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 332,
+      "github_issue": 131,
+      "sprint": 14,
+      "milestone": 15
+    },
+    {
+      "id": "P11-042",
+      "title": "Construire et tester une installation propre",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 333,
+      "github_issue": 132,
+      "sprint": 14,
+      "milestone": 15
+    },
+    {
+      "id": "P11-043",
+      "title": "Écrire la documentation et préparer la release",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 334,
+      "github_issue": 133,
+      "sprint": 14,
+      "milestone": 15
+    },
+    {
+      "id": "P11-044",
+      "title": "Publier ou rester en bêta",
+      "source": "originaux/11-fileforge.md",
+      "source_line": 335,
+      "github_issue": 134,
+      "sprint": 14,
+      "milestone": 15
+    },
+    {
+      "id": "P14-001",
+      "title": "Comprendre le but et préparer un exemple fictif",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 256,
+      "github_issue": 136,
+      "sprint": 15,
+      "milestone": 16
+    },
+    {
+      "id": "P14-002",
+      "title": "Installer et vérifier les outils",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 257,
+      "github_issue": 137,
+      "sprint": 15,
+      "milestone": 16
+    },
+    {
+      "id": "P14-003",
+      "title": "Créer le dossier, Git et le README",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 258,
+      "github_issue": 138,
+      "sprint": 15,
+      "milestone": 16
+    },
+    {
+      "id": "P14-004",
+      "title": "Apprendre les bases du langage et du framework",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 259,
+      "github_issue": 139,
+      "sprint": 15,
+      "milestone": 16
+    },
+    {
+      "id": "P14-005",
+      "title": "Initialiser et démarrer un squelette du projet",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 260,
+      "github_issue": 140,
+      "sprint": 15,
+      "milestone": 16
+    },
+    {
+      "id": "P14-006",
+      "title": "Définir les modules, contrats et données",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 261,
+      "github_issue": 141,
+      "sprint": 15,
+      "milestone": 16
+    },
+    {
+      "id": "P14-007",
+      "title": "Créer le premier test et le cycle Git",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 262,
+      "github_issue": 142,
+      "sprint": 15,
+      "milestone": 16
+    },
+    {
+      "id": "P14-008",
+      "title": "Préparer intégrations et environnement de test",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 263,
+      "github_issue": 143,
+      "sprint": 15,
+      "milestone": 16
+    },
+    {
+      "id": "P14-009",
+      "title": "Configurer le tableau de suivi et la CI",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 264,
+      "github_issue": 144,
+      "sprint": 15,
+      "milestone": 16
+    },
+    {
+      "id": "P14-010",
+      "title": "Scanner dossier choisi et hash en streaming. (tâche roadmap 14.01.01)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 272,
+      "github_issue": 146,
+      "sprint": 16,
+      "milestone": 17
+    },
+    {
+      "id": "P14-011",
+      "title": "Stocker versions et métadonnées. (tâche roadmap 14.01.02)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 273,
+      "github_issue": 147,
+      "sprint": 16,
+      "milestone": 17
+    },
+    {
+      "id": "P14-012",
+      "title": "Watcher avec rescan de réconciliation. (tâche roadmap 14.01.03)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 274,
+      "github_issue": 148,
+      "sprint": 16,
+      "milestone": 17
+    },
+    {
+      "id": "P14-013",
+      "title": "Détecter liens sortants. (tâche roadmap 14.01.04)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 275,
+      "github_issue": 149,
+      "sprint": 16,
+      "milestone": 17
+    },
+    {
+      "id": "P14-014",
+      "title": "Valider et clôturer le jalon V0.1",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 276,
+      "github_issue": 150,
+      "sprint": 16,
+      "milestone": 17
+    },
+    {
+      "id": "P14-015",
+      "title": "Définir manifeste versionné et messages typés. (tâche roadmap 14.02.01)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 282,
+      "github_issue": 152,
+      "sprint": 17,
+      "milestone": 18
+    },
+    {
+      "id": "P14-016",
+      "title": "Simuler échange de deux index. (tâche roadmap 14.02.02)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 283,
+      "github_issue": 153,
+      "sprint": 17,
+      "milestone": 18
+    },
+    {
+      "id": "P14-017",
+      "title": "Calculer changements et blocs manquants. (tâche roadmap 14.02.03)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 284,
+      "github_issue": 154,
+      "sprint": 17,
+      "milestone": 18
+    },
+    {
+      "id": "P14-018",
+      "title": "Rejeter traversées de chemin. (tâche roadmap 14.02.04)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 285,
+      "github_issue": 155,
+      "sprint": 17,
+      "milestone": 18
+    },
+    {
+      "id": "P14-019",
+      "title": "Valider et clôturer le jalon V0.2",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 286,
+      "github_issue": 156,
+      "sprint": 17,
+      "milestone": 18
+    },
+    {
+      "id": "P14-020",
+      "title": "Mettre canal TLS et appairage via code/empreinte. (tâche roadmap 14.03.01)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 292,
+      "github_issue": 158,
+      "sprint": 18,
+      "milestone": 19
+    },
+    {
+      "id": "P14-021",
+      "title": "Autoriser dossier par appareil. (tâche roadmap 14.03.02)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 293,
+      "github_issue": 159,
+      "sprint": 18,
+      "milestone": 19
+    },
+    {
+      "id": "P14-022",
+      "title": "Transfert par blocs avec limite. (tâche roadmap 14.03.03)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 294,
+      "github_issue": 160,
+      "sprint": 18,
+      "milestone": 19
+    },
+    {
+      "id": "P14-023",
+      "title": "Vérification hash et écriture atomique. (tâche roadmap 14.03.04)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 295,
+      "github_issue": 161,
+      "sprint": 18,
+      "milestone": 19
+    },
+    {
+      "id": "P14-024",
+      "title": "Valider et clôturer le jalon V0.3",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 296,
+      "github_issue": 162,
+      "sprint": 18,
+      "milestone": 19
+    },
+    {
+      "id": "P14-025",
+      "title": "Détecter éditions concurrentes par versions de base. (tâche roadmap 14.04.01)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 302,
+      "github_issue": 164,
+      "sprint": 19,
+      "milestone": 20
+    },
+    {
+      "id": "P14-026",
+      "title": "Conserver copies distinctes. (tâche roadmap 14.04.02)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 303,
+      "github_issue": 165,
+      "sprint": 19,
+      "milestone": 20
+    },
+    {
+      "id": "P14-027",
+      "title": "Interface résolution. (tâche roadmap 14.04.03)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 304,
+      "github_issue": 166,
+      "sprint": 19,
+      "milestone": 20
+    },
+    {
+      "id": "P14-028",
+      "title": "Traiter suppression explicite avec tombstones. (tâche roadmap 14.04.04)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 305,
+      "github_issue": 167,
+      "sprint": 19,
+      "milestone": 20
+    },
+    {
+      "id": "P14-029",
+      "title": "Valider et clôturer le jalon V0.4",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 306,
+      "github_issue": 168,
+      "sprint": 19,
+      "milestone": 20
+    },
+    {
+      "id": "P14-030",
+      "title": "Ajouter planification, pause et limites débit. (tâche roadmap 14.05.01)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 312,
+      "github_issue": 170,
+      "sprint": 20,
+      "milestone": 21
+    },
+    {
+      "id": "P14-031",
+      "title": "Gérer fichiers volumineux et quota. (tâche roadmap 14.05.02)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 313,
+      "github_issue": 171,
+      "sprint": 20,
+      "milestone": 21
+    },
+    {
+      "id": "P14-032",
+      "title": "Export journal. (tâche roadmap 14.05.03)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 314,
+      "github_issue": 172,
+      "sprint": 20,
+      "milestone": 21
+    },
+    {
+      "id": "P14-033",
+      "title": "Sauvegarde et récupération. (tâche roadmap 14.05.04)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 315,
+      "github_issue": 173,
+      "sprint": 20,
+      "milestone": 21
+    },
+    {
+      "id": "P14-034",
+      "title": "Valider et clôturer le jalon V0.5",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 316,
+      "github_issue": 174,
+      "sprint": 20,
+      "milestone": 21
+    },
+    {
+      "id": "P14-035",
+      "title": "Tester révocation, MITM simulé, chemins malveillants. (tâche roadmap 14.06.01)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 322,
+      "github_issue": 176,
+      "sprint": 21,
+      "milestone": 22
+    },
+    {
+      "id": "P14-036",
+      "title": "Deux PC LAN avec dossier test. (tâche roadmap 14.06.02)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 323,
+      "github_issue": 177,
+      "sprint": 21,
+      "milestone": 22
+    },
+    {
+      "id": "P14-037",
+      "title": "Documenter NAT et accès distant hors MVP. (tâche roadmap 14.06.03)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 324,
+      "github_issue": 178,
+      "sprint": 21,
+      "milestone": 22
+    },
+    {
+      "id": "P14-038",
+      "title": "Installer service optionnel. (tâche roadmap 14.06.04)",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 325,
+      "github_issue": 179,
+      "sprint": 21,
+      "milestone": 22
+    },
+    {
+      "id": "P14-039",
+      "title": "Valider et clôturer le jalon V0.9 à V1.0",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 326,
+      "github_issue": 180,
+      "sprint": 21,
+      "milestone": 22
+    },
+    {
+      "id": "P14-040",
+      "title": "Rejouer le parcours final utilisateur",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 332,
+      "github_issue": 181,
+      "sprint": 21,
+      "milestone": 22
+    },
+    {
+      "id": "P14-041",
+      "title": "Vérifier droits, erreurs et confidentialité",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 333,
+      "github_issue": 182,
+      "sprint": 21,
+      "milestone": 22
+    },
+    {
+      "id": "P14-042",
+      "title": "Construire et tester une installation propre",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 334,
+      "github_issue": 183,
+      "sprint": 21,
+      "milestone": 22
+    },
+    {
+      "id": "P14-043",
+      "title": "Écrire la documentation et préparer la release",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 335,
+      "github_issue": 184,
+      "sprint": 21,
+      "milestone": 22
+    },
+    {
+      "id": "P14-044",
+      "title": "Publier ou rester en bêta",
+      "source": "originaux/14-syncforge.md",
+      "source_line": 336,
+      "github_issue": 185,
+      "sprint": 21,
+      "milestone": 22
+    }
+  ]
+}
