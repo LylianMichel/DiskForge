@@ -19,6 +19,8 @@ pub struct PreparedTransfer {
     name: String,
     size: u64,
     available: u64,
+    #[cfg(windows)]
+    origin: TransferOrigin,
 }
 impl PreparedTransfer {
     pub fn preview(&self) -> String {
@@ -104,6 +106,11 @@ fn prepare_transfer_mode(
             name,
             size,
             available,
+            origin: if distinct {
+                TransferOrigin::SyncForgeDistinct
+            } else {
+                TransferOrigin::Unknown
+            },
         })
     }
     #[cfg(not(windows))]
@@ -196,13 +203,14 @@ impl SelectionPermit {
                 return Err("Espace disponible insuffisant.".into());
             }
             let journal = Journal::open(journal_path)?;
-            let record = journal.plan(
+            let record = journal.plan_with_origin(
                 plan.source_path.to_str().ok_or("Chemin source invalide")?,
                 plan.dest_path
                     .join(&plan.name)
                     .to_str()
                     .ok_or("Chemin cible invalide")?,
                 plan.size,
+                plan.origin,
             )?;
             let mut active_record = record.clone();
             active_record.status = "copying".into();

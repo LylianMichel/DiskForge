@@ -53,6 +53,8 @@ pub fn run() {
             commands::reports::list_reports,
             commands::reports::export_report,
             commands::reports::restore_report,
+            commands::reports::list_sync_journal,
+            commands::reports::export_sync_journal,
             commands::fileforge::choose_fileforge_root,
             commands::fileforge::fileforge_list,
             commands::fileforge::fileforge_inspect,

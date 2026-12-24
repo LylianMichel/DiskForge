@@ -1,6 +1,6 @@
 //! Reports expose a deliberately minimal, path-free view of the local journal.
 //! Recovery creates a verified new copy only; it never replaces the original.
-use super::{journal::Journal, TransferRecord};
+use super::{journal::Journal, TransferOrigin, TransferRecord};
 use serde::Serialize;
 use std::path::Path;
 
@@ -110,6 +110,56 @@ pub fn recent_reports(journal_path: &Path) -> Result<Vec<ReportRow>, String> {
         .collect()
 }
 
+/// Only explicitly tagged native distinct-copy operations, never inferred
+/// from filenames or old records. This is operation evidence, not sync proof.
+pub fn recent_sync_reports(journal_path: &Path) -> Result<Vec<ReportRow>, String> {
+    Journal::open(journal_path)?
+        .recent_sync()?
+        .iter()
+        .map(|record| {
+            if record.origin != TransferOrigin::SyncForgeDistinct {
+                return Err(INVALID.into());
+            }
+            ReportRow::try_from(record)
+        })
+        .collect()
+}
+
+/// Export up to 100 newest tagged operations; no paths, hashes, raw errors
+/// or user strings. Numeric fields and validated status only.
+pub fn encode_sync_journal(rows: &[ReportRow], format: ReportFormat) -> Result<Vec<u8>, String> {
+    if rows.is_empty() || rows.len() > 100 || rows.windows(2).any(|w| w[0].id <= w[1].id) {
+        return Err(INVALID.into());
+    }
+    let mut output = match format {
+        ReportFormat::Json => String::from("{\"schema\":1,\"scope\":\"syncforge_distinct\",\"rows\":["),
+        ReportFormat::Csv => String::from("schema,origin,id,total_bytes,copied_bytes,status,updated_at_unix,restore_candidate\r\n"),
+    };
+    for (i, row) in rows.iter().enumerate() {
+        match format {
+            ReportFormat::Json => {
+                if i > 0 {
+                    output.push(',');
+                }
+                output.push_str(&format!("{{\"id\":{},\"total_bytes\":{},\"copied_bytes\":{},\"status\":\"{}\",\"updated_at_unix\":{},\"restore_candidate\":{}}}",row.id,row.total_bytes,row.copied_bytes,row.status.as_str(),row.updated_at,row.restore_candidate));
+            }
+            ReportFormat::Csv => output.push_str(&format!(
+                "1,syncforge_distinct,{},{},{},{},{},{}\r\n",
+                row.id,
+                row.total_bytes,
+                row.copied_bytes,
+                row.status.as_str(),
+                row.updated_at,
+                row.restore_candidate
+            )),
+        }
+    }
+    if format == ReportFormat::Json {
+        output.push_str("]}\n");
+    }
+    Ok(output.into_bytes())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReportFormat {
     Json,
@@ -194,12 +244,13 @@ mod native {
         filename: String,
         partial: String,
         content: Vec<u8>,
+        rows: usize,
     }
     impl PreparedExport {
         pub fn preview(&self) -> String {
             format!(
-                "Exporter un rapport sans chemin, nom de fichier, empreinte ou erreur brute :\n{}\n\nAucun fichier existant ne sera remplacé. Après confirmation, pas d’annulation ni délai maximal garanti. Confirmer l’export ?",
-                self.destination.join(&self.filename).display()
+                "Exporter {} enregistrement(s) sans chemin, nom de fichier, empreinte ou erreur brute :\n{}\n\nAucun fichier existant ne sera remplacé. Après confirmation, pas d’annulation ni délai maximal garanti. Confirmer l’export ?",
+                self.rows, self.destination.join(&self.filename).display()
             )
         }
 
@@ -304,6 +355,35 @@ mod native {
             filename,
             partial: format!(".diskforge-report-{id:016x}-{}.part", format.extension()),
             content,
+            rows: 1,
+        })
+    }
+
+    pub fn prepare_sync_journal_export(
+        journal_path: &Path,
+        format: ReportFormat,
+        destination: PathBuf,
+    ) -> Result<PreparedExport, String> {
+        if !journal::safe_display_path(&destination) {
+            return Err(INVALID.into());
+        }
+        let rows = recent_sync_reports(journal_path)?;
+        let content = encode_sync_journal(&rows, format)?;
+        let id = rows.first().ok_or(INVALID)?.id;
+        let dir = windows::open_destination(&destination)?;
+        let filename = format!("syncforge-journal-{id}.{}", format.extension());
+        journal::require_absent(&dir, &filename)
+            .map_err(|_| "Rapport cible déjà présent ou inaccessible.".to_owned())?;
+        Ok(PreparedExport {
+            dir,
+            destination,
+            filename,
+            partial: format!(
+                ".diskforge-sync-journal-{id:016x}-{}.part",
+                format.extension()
+            ),
+            content,
+            rows: rows.len(),
         })
     }
 
@@ -442,6 +522,31 @@ mod native {
         };
         static NEXT: AtomicU64 = AtomicU64::new(0);
         const DATA: &[u8] = b"fixture rapport uniquement";
+
+        #[test]
+        fn sync_journal_native_export_is_filtered_and_refuses_collision() {
+            let fixture = Fixture::new();
+            let path = fixture.0.join("journal.sqlite3");
+            let journal = Journal::open(&path).unwrap();
+            journal.plan("private regular", "private dest", 4).unwrap();
+            let tagged = journal
+                .plan_with_origin(
+                    "private sync",
+                    "private target",
+                    8,
+                    TransferOrigin::SyncForgeDistinct,
+                )
+                .unwrap();
+            drop(journal);
+            let dir = fixture.0.join("export");
+            let plan = prepare_sync_journal_export(&path, ReportFormat::Csv, dir.clone()).unwrap();
+            let name = plan.publish().unwrap();
+            let content = fs::read_to_string(dir.join(&name)).unwrap();
+            assert!(content.contains(&format!("1,syncforge_distinct,{},8,0,planned", tagged.id)));
+            assert!(!content.contains("private"));
+            assert!(prepare_sync_journal_export(&path, ReportFormat::Csv, dir.clone()).is_err());
+            assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), content);
+        }
 
         struct Fixture(PathBuf);
         impl Fixture {
@@ -669,7 +774,7 @@ mod native {
 }
 
 #[cfg(windows)]
-pub use native::{prepare_export, prepare_restore};
+pub use native::{prepare_export, prepare_restore, prepare_sync_journal_export};
 
 #[cfg(test)]
 mod tests {
@@ -687,6 +792,7 @@ mod tests {
             sha256: Some("af".repeat(32)),
             error: None,
             updated_at: 1700000000,
+            origin: TransferOrigin::Unknown,
         }
     }
 
@@ -734,6 +840,95 @@ mod tests {
         assert!(!rows[0].restore_candidate);
         let json = String::from_utf8(encode_report(&rows[0], ReportFormat::Json)).unwrap();
         assert!(!json.contains("synthetic-private"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn migrates_v1_without_relabeling_and_exports_only_tagged_rows() {
+        let root = std::env::temp_dir().join(format!(
+            "diskforge-sync-journal-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("journal.sqlite3");
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch("CREATE TABLE transfers (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, destination TEXT NOT NULL,
+            total_bytes INTEGER NOT NULL CHECK(total_bytes>=0), copied_bytes INTEGER NOT NULL CHECK(copied_bytes>=0 AND copied_bytes<=total_bytes),
+            status TEXT NOT NULL CHECK(status IN ('planned','copying','verified','published','interrupted','failed','verified_unpublished')),
+            partial_name TEXT, sha256 TEXT, error TEXT, updated_at INTEGER NOT NULL);
+            PRAGMA user_version=1;
+            INSERT INTO transfers(id,source,destination,total_bytes,copied_bytes,status,updated_at) VALUES(7,'legacy secret','copie distincte 001.txt',42,12,'interrupted',100);
+            UPDATE sqlite_sequence SET seq=40 WHERE name='transfers';").unwrap();
+        drop(old);
+        let journal = Journal::open(&path).unwrap();
+        let prev = journal.get(7).unwrap();
+        assert_eq!(prev.origin, TransferOrigin::Unknown);
+        assert_eq!(
+            (prev.copied_bytes, prev.updated_at, prev.status.as_str()),
+            (12, 100, "interrupted")
+        );
+        assert!(journal.recent_sync().unwrap().is_empty());
+        let ordinary = journal.plan("ordinary secret", "普通.txt", 9).unwrap();
+        let tagged = journal
+            .plan_with_origin(
+                "private secret",
+                "=FORMULA()",
+                8,
+                TransferOrigin::SyncForgeDistinct,
+            )
+            .unwrap();
+        assert_eq!(ordinary.id, 41);
+        assert_eq!(tagged.id, 42);
+        drop(journal);
+        let rows = recent_sync_reports(&path).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, 42);
+        for format in [ReportFormat::Json, ReportFormat::Csv] {
+            let output = String::from_utf8(encode_sync_journal(&rows, format).unwrap()).unwrap();
+            assert!(output.contains("syncforge_distinct"));
+            assert!(output.contains("42"));
+            for forbidden in ["secret", "FORMULA", "普通", "copie distincte"] {
+                assert!(!output.contains(forbidden));
+            }
+        }
+        assert!(encode_sync_journal(&[], ReportFormat::Json).is_err());
+        assert!(
+            encode_sync_journal(&[rows[0].clone(), rows[0].clone()], ReportFormat::Csv).is_err()
+        );
+        assert_eq!(
+            Journal::open(&path).unwrap().get(7).unwrap().source,
+            "legacy secret"
+        );
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        assert!(conn
+            .execute("UPDATE transfers SET origin='bogus'", [])
+            .is_err());
+        drop(conn);
+        let invalid = root.join("invalid.sqlite3");
+        let bad = rusqlite::Connection::open(&invalid).unwrap();
+        bad.execute_batch("CREATE TABLE transfers(id INTEGER PRIMARY KEY); PRAGMA user_version=1; INSERT INTO transfers VALUES(99);").unwrap();
+        drop(bad);
+        assert!(Journal::open(&invalid).is_err());
+        let bad = rusqlite::Connection::open(&invalid).unwrap();
+        assert_eq!(
+            bad.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            bad.query_row("SELECT id FROM transfers", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            99
+        );
+        drop(bad);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
