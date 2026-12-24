@@ -6,6 +6,7 @@ use crate::{
     local_service::{FolderView, LocalError, LocalService},
     metadata::{FileObservation, FolderObservation, FolderRow, MetadataError, OrganizationError},
     sessions::SessionToken,
+    share_audit::{ShareAction, ShareAudit, ShareAuditEvent},
     shares::{CreatedShare, GrantId, ShareError, SharePermission, ShareStore},
 };
 use cap_std::fs::Dir;
@@ -109,6 +110,7 @@ pub struct StorageService {
     blobs: BlobStore,
     pending: BTreeMap<BlobId, PendingTransfer>,
     shares: ShareStore,
+    share_audit: ShareAudit,
 }
 
 impl StorageService {
@@ -118,6 +120,7 @@ impl StorageService {
             blobs: BlobStore::from_dir(directory)?,
             pending: BTreeMap::new(),
             shares: ShareStore::default(),
+            share_audit: ShareAudit::default(),
         })
     }
     pub fn login(
@@ -308,6 +311,20 @@ impl StorageService {
         ttl: std::time::Duration,
         confirmed: bool,
     ) -> Result<CreatedShare, ShareError> {
+        let result = self.create_share_inner(bearer, file, revision, ttl, confirmed);
+        if result.is_err() {
+            self.share_audit.refused();
+        }
+        result
+    }
+    fn create_share_inner(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+        revision: u64,
+        ttl: std::time::Duration,
+        confirmed: bool,
+    ) -> Result<CreatedShare, ShareError> {
         if !confirmed {
             return Err(ShareError::Refused);
         }
@@ -328,18 +345,34 @@ impl StorageService {
             .metadata
             .download_info(&owner, file)
             .map_err(|_| ShareError::Refused)?;
-        self.shares.create(
-            owner,
+        let created = self.shares.create(
+            owner.clone(),
             file.clone(),
             revision,
             ttl,
             std::time::Instant::now(),
-        )
+        )?;
+        self.share_audit
+            .record(owner, ShareAction::Created, created.id);
+        Ok(created)
     }
 
     /// One exact file only; shared writes are deliberately outside V0.4.
     /// No grant can authorize enumeration, upload, rename, delete or a path.
     pub fn shared_download(
+        &mut self,
+        token: &[u8],
+        file: &FileId,
+        permission: SharePermission,
+        output: &mut impl Write,
+    ) -> Result<DownloadResult, ShareError> {
+        let result = self.shared_download_inner(token, file, permission, output);
+        if result.is_err() {
+            self.share_audit.refused();
+        }
+        result
+    }
+    fn shared_download_inner(
         &mut self,
         token: &[u8],
         file: &FileId,
@@ -393,6 +426,8 @@ impl StorageService {
                 .write_all(chunk)
                 .map_err(|_| ShareError::Unavailable)?;
         }
+        self.share_audit
+            .record(grant.owner, ShareAction::Downloaded, grant.id);
         Ok(DownloadResult {
             label,
             size_bytes: bytes,
@@ -407,6 +442,18 @@ impl StorageService {
         id: GrantId,
         confirmed: bool,
     ) -> Result<(), ShareError> {
+        let result = self.revoke_share_inner(bearer, id, confirmed);
+        if result.is_err() {
+            self.share_audit.refused();
+        }
+        result
+    }
+    fn revoke_share_inner(
+        &mut self,
+        bearer: &[u8],
+        id: GrantId,
+        confirmed: bool,
+    ) -> Result<(), ShareError> {
         if !confirmed {
             return Err(ShareError::Refused);
         }
@@ -415,9 +462,19 @@ impl StorageService {
             .sessions
             .resolve(bearer)
             .map_err(|_| ShareError::Refused)?;
-        self.shares.revoke(&owner, id, std::time::Instant::now())
+        self.shares.revoke(&owner, id, std::time::Instant::now())?;
+        self.share_audit.record(owner, ShareAction::Revoked, id);
+        Ok(())
     }
 
+    pub fn share_audit(&mut self, bearer: &[u8]) -> Result<Vec<ShareAuditEvent>, ShareError> {
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(|_| ShareError::Refused)?;
+        Ok(self.share_audit.for_owner(&owner))
+    }
     pub fn logout(&mut self, bearer: &[u8]) -> Result<(), StorageError> {
         Ok(self.local.logout(bearer)?)
     }
@@ -1752,5 +1809,64 @@ pub(crate) mod tests {
             .shared_download(fresh.token.bearer(), &f, SharePermission::Read, &mut out)
             .unwrap();
         assert_eq!(out, b"s");
+    }
+    #[test]
+    fn share_audit_owner_only_minimized_events() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let f = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "share.txt",
+                1,
+                proof(b"s").as_str(),
+                &mut &b"s"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = service.observe_file(ta.bearer(), &f).unwrap().revision;
+        let grant = service
+            .create_share(
+                ta.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let mut out = Vec::new();
+        service
+            .shared_download(grant.token.bearer(), &f, SharePermission::Read, &mut out)
+            .unwrap();
+        service.revoke_share(ta.bearer(), grant.id, true).unwrap();
+        assert_eq!(
+            service.shared_download(grant.token.bearer(), &f, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert_eq!(
+            service.share_audit(ta.bearer()).unwrap(),
+            vec![
+                ShareAuditEvent {
+                    action: ShareAction::Created,
+                    grant: grant.id
+                },
+                ShareAuditEvent {
+                    action: ShareAction::Downloaded,
+                    grant: grant.id
+                },
+                ShareAuditEvent {
+                    action: ShareAction::Revoked,
+                    grant: grant.id
+                },
+            ]
+        );
+        assert!(service.share_audit(tb.bearer()).unwrap().is_empty());
+        assert_eq!(
+            service.share_audit(grant.token.bearer()),
+            Err(ShareError::Refused)
+        );
     }
 }

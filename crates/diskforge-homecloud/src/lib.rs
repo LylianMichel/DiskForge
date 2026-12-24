@@ -15,3 +15,6 @@ pub mod storage_service;
 
 #[cfg(target_os = "linux")]
 pub mod shares;
+
+#[cfg(target_os = "linux")]
+pub mod share_audit;
