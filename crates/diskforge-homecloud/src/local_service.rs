@@ -1,0 +1,157 @@
+//! Direct-call HomeCloud read authority. No RPC, socket, OS files or download.
+use crate::{
+    accounts::{AccountStore, AuthError},
+    metadata::{FileRow, FolderRow, MetadataError, MetadataStore},
+    sessions::{SessionService, SessionToken},
+};
+use diskforge_domain::homecloud::contract::{AccountId, FolderId};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LocalError {
+    Refused,
+    Unavailable,
+}
+impl From<AuthError> for LocalError {
+    fn from(error: AuthError) -> Self {
+        match error {
+            AuthError::Refused => Self::Refused,
+            AuthError::Unavailable => Self::Unavailable,
+        }
+    }
+}
+impl From<MetadataError> for LocalError {
+    fn from(error: MetadataError) -> Self {
+        match error {
+            MetadataError::Refused => Self::Refused,
+            MetadataError::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FolderView {
+    Empty,
+    Ready(Vec<FileRow>),
+}
+
+/// Local isolated test entry point, not connected to the desktop or transport.
+pub struct LocalService {
+    sessions: SessionService,
+    metadata: MetadataStore,
+}
+
+impl LocalService {
+    pub fn isolated(accounts: AccountStore) -> Result<Self, LocalError> {
+        Ok(Self {
+            sessions: SessionService::new(accounts),
+            metadata: MetadataStore::isolated()?,
+        })
+    }
+
+    pub fn login(
+        &mut self,
+        account: &AccountId,
+        password: &[u8],
+    ) -> Result<SessionToken, LocalError> {
+        Ok(self.sessions.login(account, password)?)
+    }
+
+    // Only bearer from client; no client-supplied owner or absolute path.
+    pub fn roots(&mut self, bearer: &[u8]) -> Result<Vec<FolderRow>, LocalError> {
+        let owner = self.sessions.resolve(bearer)?;
+        Ok(self.metadata.roots(&owner)?)
+    }
+
+    // Empty is only returned after token and exact ownership validation.
+    pub fn files(&mut self, bearer: &[u8], folder: &FolderId) -> Result<FolderView, LocalError> {
+        let owner = self.sessions.resolve(bearer)?;
+        let rows = self.metadata.files_owned(&owner, folder)?;
+        if rows.is_empty() {
+            Ok(FolderView::Empty)
+        } else {
+            Ok(FolderView::Ready(rows))
+        }
+    }
+
+    pub fn logout(&mut self, bearer: &[u8]) -> Result<(), LocalError> {
+        Ok(self.sessions.logout(bearer)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diskforge_domain::homecloud::contract::{BlobId, DisplayName, FileId, VersionId};
+
+    const PASSWORD_A: &[u8] = b"fixture-service-password-a";
+    const PASSWORD_B: &[u8] = b"fixture-service-password-b";
+    fn setup() -> (LocalService, AccountId, AccountId, FolderId, FolderId) {
+        let a = AccountId::new("fixture-a").unwrap();
+        let b = AccountId::new("fixture-b").unwrap();
+        let fa = FolderId::new("fixture-folder-a").unwrap();
+        let fb = FolderId::new("fixture-folder-b").unwrap();
+        let mut accounts = AccountStore::new().unwrap();
+        accounts.provision(a.clone(), PASSWORD_A).unwrap();
+        accounts.provision(b.clone(), PASSWORD_B).unwrap();
+        let mut service = LocalService::isolated(accounts).unwrap();
+        // Internal trusted synthetic seed only. No public owner-based writes.
+        service.metadata.seed_account(&a).unwrap();
+        service.metadata.seed_account(&b).unwrap();
+        service
+            .metadata
+            .seed_folder(&a, &fa, None, &DisplayName::new("fixture-a").unwrap())
+            .unwrap();
+        service
+            .metadata
+            .seed_folder(&b, &fb, None, &DisplayName::new("fixture-b").unwrap())
+            .unwrap();
+        (service, a, b, fa, fb)
+    }
+
+    #[test]
+    fn actual_local_login_acl_empty_and_idor_refusals() {
+        let (mut service, a, b, fa, fb) = setup();
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        assert_eq!(service.roots(ta.bearer()).unwrap()[0].id, fa);
+        assert_eq!(service.roots(tb.bearer()).unwrap()[0].id, fb);
+        assert_eq!(service.files(ta.bearer(), &fa), Ok(FolderView::Empty));
+        assert_eq!(service.files(tb.bearer(), &fb), Ok(FolderView::Empty));
+        assert_eq!(service.files(ta.bearer(), &fb), Err(LocalError::Refused));
+        assert_eq!(service.files(tb.bearer(), &fa), Err(LocalError::Refused));
+        assert_eq!(
+            service.files(ta.bearer(), &FolderId::new("nonexistent").unwrap()),
+            Err(LocalError::Refused)
+        );
+        assert_eq!(service.roots(&[0u8; 32]), Err(LocalError::Refused));
+    }
+
+    #[test]
+    fn real_metadata_is_visible_only_to_owner_and_revoked_token_reads_nothing() {
+        let (mut service, a, b, fa, fb) = setup();
+        service
+            .metadata
+            .seed_file(
+                &fa,
+                &FileId::new("file-a").unwrap(),
+                &DisplayName::new("fixture-a.txt").unwrap(),
+                Some(0),
+                &VersionId::new("fixture-v").unwrap(),
+                &BlobId::new("fixture-blob").unwrap(),
+                None,
+            )
+            .unwrap();
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        assert!(
+            matches!(service.files(ta.bearer(), &fa), Ok(FolderView::Ready(rows)) if rows.len()==1 && rows[0].size_bytes==Some(0))
+        );
+        assert_eq!(service.files(tb.bearer(), &fb), Ok(FolderView::Empty));
+        assert_eq!(service.files(tb.bearer(), &fa), Err(LocalError::Refused));
+        service.logout(ta.bearer()).unwrap();
+        assert_eq!(service.files(ta.bearer(), &fa), Err(LocalError::Refused));
+        assert_eq!(service.roots(ta.bearer()), Err(LocalError::Refused));
+        service.sessions.revoke_account(&b).unwrap();
+        assert_eq!(service.files(tb.bearer(), &fb), Err(LocalError::Refused));
+    }
+}

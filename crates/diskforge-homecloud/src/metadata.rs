@@ -1,8 +1,13 @@
 //! SQLite local metadata test adapter. PostgreSQL production migration pending.
 //! Not an authorized filesystem, upload API or public network DB.
 use diskforge_domain::{
-    homecloud::contract::{AccountId, BlobId, DisplayName, FileId, FolderId, VersionId},
-    syncforge::sync_contract::{Digest, MAX_SAFE_INTEGER},
+    homecloud::contract::{AccountId, DisplayName, FileId, FolderId},
+    syncforge::sync_contract::MAX_SAFE_INTEGER,
+};
+#[cfg(test)]
+use diskforge_domain::{
+    homecloud::contract::{BlobId, VersionId},
+    syncforge::sync_contract::Digest,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -64,6 +69,7 @@ impl MetadataStore {
         Ok(Self { db })
     }
 
+    #[cfg(test)]
     pub(crate) fn seed_account(&mut self, owner: &AccountId) -> Result<(), MetadataError> {
         self.db
             .execute(
@@ -74,6 +80,7 @@ impl MetadataStore {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn seed_folder(
         &mut self,
         owner: &AccountId,
@@ -88,6 +95,7 @@ impl MetadataStore {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn seed_file(
         &mut self,
         folder: &FolderId,
