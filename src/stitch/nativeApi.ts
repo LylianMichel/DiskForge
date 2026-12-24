@@ -41,7 +41,7 @@ export interface GroupDecision { group_index:number; keep_index:number|null }
 export interface DuplicateGroup { group_index:number; size:number|null; sha256:string; path_count:number; decision:GroupDecision|null }
 export interface DuplicatePage { job_id:number; total:number; page:number; page_size:number; groups:DuplicateGroup[] }
 export interface DuplicatePaths { job_id:number; group_index:number; total:number; page:number; page_size:number; paths:string[] }
-export type TransferPhase="copying"|"pause_requested"|"paused"|"resume_requested"|"finalizing"|"pause_expired";
+export type TransferPhase="copying"|"pause_requested"|"paused"|"resume_requested"|"finalizing"|"publishing"|"pause_expired";
 export interface TransferRecord {
   id:number; source:string; destination:string; total_bytes:number; copied_bytes:number;
   status:"planned"|"copying"|"verified"|"published"|"interrupted"|"failed"|"verified_unpublished";

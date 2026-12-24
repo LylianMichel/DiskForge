@@ -92,7 +92,7 @@ export function useTransfer(api:NativeApi|null) {
     finally{pauseLock.current=false;if(alive.current)setPauseBusy(false);}
   }
   async function cancel() {
-    if(!api||!canCancel||!job||!active||cancelLock.current||lock.current)return;
+    if(!api||!canCancel||!job||!active||job.phase==="publishing"||cancelLock.current||lock.current)return;
     cancelLock.current=true;generation.current++;setCancelling(true);setOperationError("");
     try{
       await api.cancelTransfer(job.id);

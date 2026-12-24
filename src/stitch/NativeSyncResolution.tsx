@@ -111,7 +111,7 @@ export function NativeSyncResolution({report,state,blocked}:{report:ConflictRepo
       {requesting&&<p role="status">Sélection et confirmation natives en cours…</p>}
       {currentPending&&<div role="status"><p>Tâche #{pending!.id} : résultat de publication en attente.</p>
         <div className="flex flex-wrap gap-gutter-sm"><button type="button" className={secondary} disabled={!!(transfer?.busy||transfer?.cancelling)} onClick={()=>transfer?.refresh()}>Actualiser la preuve</button>
-        {transfer?.active&&transfer.canCancel&&<button type="button" className={secondary} disabled={transfer.cancelling} onClick={()=>void transfer.cancel()}>Demander l’annulation de la copie</button>}</div>
+        {transfer?.active&&transfer.canCancel&&<button type="button" className={secondary} disabled={transfer.cancelling||transfer.job?.phase==="publishing"} onClick={()=>void transfer.cancel()}>Demander l’annulation de la copie</button>}</div>
         {transfer&&pending&&<NativeTransferPauseControls transfer={transfer} expectedId={pending.id}/>}
         {transfer?.error&&<p role="alert">Suivi indisponible ; aucune publication supplémentaire n’est confirmée. Actualisez ou consultez le journal.</p>}</div>}
       {validCopies>verified&&<p role="status">Des copies publiées ont des contenus identiques. Elles ne constituent pas deux contenus distincts.</p>}

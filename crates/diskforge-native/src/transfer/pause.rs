@@ -16,6 +16,7 @@ pub enum TransferPhase {
     Paused,
     ResumeRequested,
     Finalizing,
+    Publishing,
     PauseExpired,
 }
 struct State {
@@ -85,9 +86,32 @@ impl PauseControl {
         cond.notify_all();
         Ok(())
     }
-    pub(super) fn wake(&self) {
-        let (_, cond) = &*self.0;
+    /// Serialize an accepted cancellation against entry into the atomic
+    /// no-replace publication. Once publication is engaged, refusing cancel
+    /// is honest: wait for the journal's real terminal result.
+    pub(super) fn cancel(&self, token: &CancellationToken) -> Result<(), String> {
+        let (mutex, cond) = &*self.0;
+        let state = mutex
+            .lock()
+            .map_err(|_| "Contrôle de copie indisponible.")?;
+        if state.phase == TransferPhase::Publishing {
+            return Err("Publication déjà engagée ; attendre le résultat confirmé.".into());
+        }
+        token.cancel();
         cond.notify_all();
+        Ok(())
+    }
+    pub(super) fn begin_publication(&self, token: &CancellationToken) -> io::Result<()> {
+        let (mutex, _) = &*self.0;
+        let mut state = mutex
+            .lock()
+            .map_err(|_| io::Error::other("Contrôle de copie indisponible."))?;
+        super::cancelled(token)?;
+        if state.phase != TransferPhase::Finalizing {
+            return Err(io::Error::other("Phase de publication incompatible."));
+        }
+        state.phase = TransferPhase::Publishing;
+        Ok(())
     }
     pub(super) fn checkpoint(
         &self,

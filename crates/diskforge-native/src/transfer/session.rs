@@ -262,9 +262,7 @@ impl NativeTransferState {
             return Err("Identifiant de transfert inconnu.".into());
         }
         let active = inner.active.as_ref().ok_or("Aucun transfert actif.")?;
-        active.cancel.cancel();
-        active.pause.wake();
-        Ok(())
+        active.pause.cancel(&active.cancel)
     }
     pub fn set_paused(&self, id: u64, paused: bool) -> Result<(), String> {
         let inner = self
@@ -387,14 +385,14 @@ impl SelectionPermit {
                             return Err(io::Error::new(io::ErrorKind::StorageFull,"Capacité insuffisante à la reprise."));
                         }
                         journal::require_absent(dir,final_name)
-                    },|p| {if let Ok(mut inner)=worker_state.0.lock(){if let Some(current)=inner.current.as_mut().filter(|r|r.id==id){current.copied_bytes=p.copied_bytes;}}},|part,dir,name|{
+                    },|p| {if let Ok(mut inner)=worker_state.0.lock(){if let Some(current)=inner.current.as_mut().filter(|r|r.id==id){current.copied_bytes=p.copied_bytes;}}},|part,dir,_name|{
                         // Confirm the same destination/part again before the
                         // unchanged no-replacement publisher, after any pause.
                         let free=windows::available(dir,dest_path).map_err(io::Error::other)?;
                         if budgeted&&free<SPACE_MARGIN{return Err(io::Error::new(io::ErrorKind::StorageFull,"Marge de sécurité indisponible avant publication."));}
                         windows::revalidate_partial(dir,part)?;
-                        windows::publish(part,dir,name)
-                    })
+                        Ok(())
+                    },windows::publish)
                 }));
                 let terminal=match result {Ok(Ok(record))=>record,other=>{let mut known=journal.get(id).unwrap_or(fallback);known.status="failed".into();known.error=Some(match other{Ok(Err(e))=>e,_=>"Transfert interrompu : résultat incertain, consulter le journal.".into()});known}};
                 if let Ok(mut inner)=state.0.lock(){inner.current=Some(terminal);inner.active=None;}

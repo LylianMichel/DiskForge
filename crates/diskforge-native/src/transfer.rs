@@ -88,7 +88,7 @@ pub fn copy_to_partial(
         progress,
     )
 }
-pub(super) fn copy_to_partial_controlled(
+fn copy_to_partial_controlled(
     source: &mut File,
     destination: &Dir,
     job_id: u64,

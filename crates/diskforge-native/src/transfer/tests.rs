@@ -915,6 +915,7 @@ fn same_session_pause_resumes_verified_fixture_and_revalidates_exact_handles() {
                     worker_gate.request(true).unwrap();
                 }
             },
+            |_, _, _| Ok(()),
             |part, dir, name| {
                 let mut out =
                     dir.open_with(name, OpenOptions::new().write(true).create_new(true))?;
@@ -942,7 +943,7 @@ fn same_session_pause_resumes_verified_fixture_and_revalidates_exact_handles() {
     assert!(done.sha256.is_some());
     assert_eq!(f.dest.read("out.bin").unwrap(), data);
     assert_eq!(f.source_bytes(), data);
-    assert_eq!(gate.phase().unwrap(), TransferPhase::Finalizing);
+    assert_eq!(gate.phase().unwrap(), TransferPhase::Publishing);
     assert!(
         gate.request(true).is_err(),
         "no pause during verification/publication"
@@ -979,6 +980,7 @@ fn pause_timeout_interrupts_without_publication_or_deleting_partial() {
                 gate.request(true).unwrap();
             }
         },
+        |_, _, _| Ok(()),
         |_, _, _| panic!("expired pause must never publish"),
     )
     .unwrap();
@@ -1028,6 +1030,7 @@ fn cancel_during_pause_wakes_the_actual_worker_and_resume_refusal_keeps_partial(
                         worker_gate.request(true).unwrap();
                     }
                 },
+                |_, _, _| Ok(()),
                 |_, _, _| panic!("cancel/refused resume cannot publish"),
             )
             .unwrap();
@@ -1035,8 +1038,7 @@ fn cancel_during_pause_wakes_the_actual_worker_and_resume_refusal_keeps_partial(
         });
         wait_for_pause(&gate);
         if cancel_case {
-            cancel.cancel();
-            gate.wake();
+            gate.cancel(&cancel).unwrap();
         } else {
             gate.request(false).unwrap();
         }
@@ -1049,5 +1051,65 @@ fn cancel_during_pause_wakes_the_actual_worker_and_resume_refusal_keeps_partial(
         assert!(done.partial_name.is_some());
         assert!(f.dest.read("out.bin").is_err());
         assert_eq!(f.source_bytes(), data);
+    }
+}
+
+#[test]
+fn cancel_publication_barrier_refuses_race_in_both_orders() {
+    use super::{
+        journal::{execute_with_pause, Journal},
+        pause::PauseControl,
+    };
+    for before_publication in [true, false] {
+        let mut f = Fixture::new(b"proof");
+        let journal = Journal::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let row = journal.plan("source.bin", "dest/out.bin", 5).unwrap();
+        let gate = PauseControl::default();
+        let cancel = CancellationToken::default();
+        let result = execute_with_pause(
+            &journal,
+            row,
+            &mut f.source,
+            &f.dest,
+            "out.bin",
+            SPACE,
+            &cancel,
+            Some(&gate),
+            |_, _, _| Ok(()),
+            |_| {},
+            |_, _, _| {
+                if before_publication {
+                    // Simulate cancellation during destination/part preflight,
+                    // AFTER the journal's initial cancellation check.
+                    gate.cancel(&cancel).map_err(io::Error::other)?;
+                }
+                Ok(())
+            },
+            |part, dir, name| {
+                assert!(
+                    !before_publication,
+                    "accepted cancellation must never call publisher"
+                );
+                assert_eq!(gate.phase().unwrap(), TransferPhase::Publishing);
+                assert!(
+                    gate.cancel(&cancel).is_err(),
+                    "engaged publication cannot falsely accept cancel"
+                );
+                assert!(!cancel.is_cancelled());
+                let mut out =
+                    dir.open_with(name, OpenOptions::new().write(true).create_new(true))?;
+                out.write_all(&dir.read(&part.name)?)
+            },
+        )
+        .unwrap();
+        if before_publication {
+            assert_eq!(result.status, "interrupted");
+            assert!(f.dest.read("out.bin").is_err());
+            assert!(result.partial_name.is_some());
+        } else {
+            assert_eq!(result.status, "published");
+            assert_eq!(f.dest.read("out.bin").unwrap(), b"proof");
+        }
+        assert_eq!(f.source_bytes(), b"proof");
     }
 }

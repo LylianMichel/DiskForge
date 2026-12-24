@@ -391,11 +391,12 @@ pub(crate) fn execute_with_publisher(
         None,
         |_, _, _| Ok(()),
         progress,
+        |_, _, _| Ok(()),
         publish,
     )
 }
 #[cfg(any(windows, test))]
-pub(crate) fn execute_with_pause(
+pub(super) fn execute_with_pause(
     journal: &Journal,
     mut record: TransferRecord,
     source: &mut File,
@@ -406,6 +407,7 @@ pub(crate) fn execute_with_pause(
     pause: Option<&super::pause::PauseControl>,
     revalidate: impl FnMut(&File, &Dir, Option<(&File, &str, u64)>) -> io::Result<()>,
     progress: impl FnMut(CopyProgress),
+    pre_publish: impl FnOnce(&mut PartialCopy, &Dir, &str) -> io::Result<()>,
     publish: impl FnOnce(&mut PartialCopy, &Dir, &str) -> io::Result<()>,
 ) -> Result<TransferRecord, String> {
     if record.status != "planned" {
@@ -475,8 +477,18 @@ pub(crate) fn execute_with_pause(
     // Do not publish unless a durable verification record was written first.
     match cancelled(cancel)
         .and_then(|_| require_absent(destination, final_name))
-        .and_then(|_| publish(&mut partial, destination, final_name))
-    {
+        .and_then(|_| pre_publish(&mut partial, destination, final_name))
+        .and_then(|_| {
+            // Path/capacity/handle checks may take time. A cancellation
+            // accepted during them must never reach publication. The active
+            // pause gate serializes cancellation against the final rename.
+            if let Some(pause) = pause {
+                pause.begin_publication(cancel)?;
+            } else {
+                cancelled(cancel)?;
+            }
+            publish(&mut partial, destination, final_name)
+        }) {
         Ok(()) => {
             record.status = "published".into();
             record.partial_name = None;

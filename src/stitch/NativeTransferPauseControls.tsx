@@ -12,7 +12,8 @@ export function NativeTransferPauseControls({transfer,expectedId}:{transfer:Nati
   {phase==="pause_requested"&&<p role="status">Pause demandée : au prochain point sûr entre blocs, pas encore confirmée.</p>}
   {phase==="paused"&&<p role="status">Copie réellement en pause, progression figée. Reprise dans cette session uniquement ; 2 minutes de pause cumulées maximum.</p>}
   {phase==="resume_requested"&&<p role="status">Reprise demandée ; vérification native des identités, du partiel et de la capacité en cours.</p>}
-  {phase==="finalizing"&&<p role="status">Vérification ou publication : pause indisponible pendant cette phase.</p>}
+  {phase==="finalizing"&&<p role="status">Vérification et préparation : pause indisponible pendant cette phase.</p>}
+  {phase==="publishing"&&<p role="status">Publication engagée : annulation désormais indisponible, attendre le résultat confirmé.</p>}
   {phase==="pause_expired"&&<p role="status">Délai de pause expiré ; arrêt de la copie en cours, aucune reprise automatique.</p>}
  </div>;
 }

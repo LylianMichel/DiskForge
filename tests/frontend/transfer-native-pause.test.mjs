@@ -35,6 +35,7 @@ test("Pause native : ID exact, demande ≠ pause, reprise après revalidation et
   assert.equal(button("Mettre la copie en pause"),undefined);
   job={...job,phase:"copying",copied_bytes:4};await click("Actualiser le transfert");assert.ok(button("Mettre la copie en pause"));
   job={...job,phase:"finalizing"};await click("Actualiser le transfert");assert.ok(!button("Mettre la copie en pause"));assert.ok(document.body.textContent.includes("pause indisponible"));
+  job={...job,phase:"publishing"};await click("Actualiser le transfert");assert.equal(button("Annuler la copie").disabled,true);assert.ok(document.body.textContent.includes("Publication engagée"));assert.deepEqual(cancels,[]);
   job={...job,phase:"paused"};await click("Actualiser le transfert");await click("Annuler la copie");assert.deepEqual(cancels,[8]);
   assert.equal(button("Reprendre la copie"),undefined);assert.ok(document.body.textContent.includes("Interrompu"));
   await click("Choisir un fichier et sa destination");delayPause=true;
