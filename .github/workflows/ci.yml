@@ -42,7 +42,7 @@ jobs:
           RUSTUP_TOOLCHAIN: stable
         with:
           prefix-key: diskforge-rust-v1
-          key: ${{ runner.os }}-${{ runner.arch }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/diskforge-homecloud/Cargo.lock', 'crates/diskforge-homecloud/Cargo.toml') }}
           env-vars: ImageOS ImageVersion
           cache-bin: 'false'
           cache-workspace-crates: 'false'
@@ -75,6 +75,11 @@ jobs:
           cargo +stable test --locked --manifest-path crates/diskforge-scanner/Cargo.toml -- --nocapture
           cargo +stable test --locked --manifest-path crates/diskforge-native/Cargo.toml
 
+      - name: Nettoyer les artefacts internes HomeCloud avant cache de confiance
+        if: success() && github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+        shell: bash
+        run: cargo +stable clean --release --locked --offline --manifest-path crates/diskforge-homecloud/Cargo.toml -p diskforge-homecloud -p diskforge-domain
+
   windows-arm64:
     name: Compilation Tauri Windows ARM64
     runs-on: windows-11-vs2026-arm
@@ -98,8 +103,12 @@ jobs:
       - name: Restaurer le cache des dépendances Rust
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          prefix-key: diskforge-rust-v1
-          key: ${{ runner.os }}-${{ runner.arch }}
+          prefix-key: diskforge-rust-v2-win-shared
+          # Rust-cache adds the rustc host/commit, Cargo environment, native/Tauri
+          # manifests and lockfiles. The standalone domain/scanner lockfiles and
+          # profile manifests also participate, even with one shared test target.
+          # HomeCloud uses its own release-test target and lockfile.
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/diskforge-domain/Cargo.lock', 'crates/diskforge-domain/Cargo.toml', 'crates/diskforge-scanner/Cargo.lock', 'crates/diskforge-scanner/Cargo.toml', 'crates/diskforge-homecloud/Cargo.lock', 'crates/diskforge-homecloud/Cargo.toml') }}
           env-vars: ImageOS ImageVersion
           cache-bin: 'false'
           cache-workspace-crates: 'false'
@@ -107,29 +116,63 @@ jobs:
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') }}
           workspaces: |
             crates/diskforge-homecloud -> target
-            crates/diskforge-scanner -> target
             crates/diskforge-native -> target
             src-tauri -> target
       - name: Installer les dépendances frontend
         run: npm ci
-      - name: Tests domaine et scanner Windows ARM64
+      # Caches and artifacts are never validation results. The four existing
+      # commands share one Cargo test target; HomeCloud uses its own release
+      # target. All tests run on the checked-out tree.
+      - name: Tests du domaine Windows ARM64
         shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/diskforge-native/target
         run: |
           cargo test --locked --manifest-path crates/diskforge-domain/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw 'Tests domaine échoués' }
+      - name: Tests HomeCloud release Windows ARM64
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/diskforge-homecloud/target
+        run: |
           cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw 'Tests HomeCloud échoués' }
+      - name: Exemple FileForge Windows ARM64
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/diskforge-native/target
+        run: |
           cargo run --locked --manifest-path crates/diskforge-domain/Cargo.toml --example fileforge_fixture
           if ($LASTEXITCODE -ne 0) { throw 'Exemple FileForge échoué' }
+      - name: Tests scanner Windows ARM64
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/diskforge-native/target
+        run: |
           cargo test --locked --manifest-path crates/diskforge-scanner/Cargo.toml -- --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'Tests scanner échoués' }
+      - name: Tests natifs Windows ARM64
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/diskforge-native/target
+        run: |
           cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw 'Tests natifs échoués' }
-      - name: Compiler et vérifier le verrouillage
+      - name: Compilation frontend Windows ARM64
+        shell: pwsh
         run: |
           npm run build
+          if ($LASTEXITCODE -ne 0) { throw 'Compilation frontend échouée' }
+      - name: Cargo check Tauri Windows ARM64
+        shell: pwsh
+        run: |
           cargo check --locked --manifest-path src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo check Tauri échoué' }
+      - name: Compilation Tauri release Windows ARM64 (sans installateur)
+        shell: pwsh
+        run: |
           npm run tauri build -- --no-bundle
+          if ($LASTEXITCODE -ne 0) { throw 'Compilation Tauri échouée' }
       - name: Vérifier les lockfiles
         run: git diff --exit-code -- package-lock.json src-tauri/Cargo.lock crates/diskforge-domain/Cargo.lock crates/diskforge-scanner/Cargo.lock crates/diskforge-native/Cargo.lock crates/diskforge-homecloud/Cargo.lock
       - name: Vérifier l’architecture et calculer SHA-256
@@ -150,6 +193,20 @@ jobs:
           }
           $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
           "$hash  diskforge.exe" | Set-Content -LiteralPath 'src-tauri/target/release/diskforge.sha256' -Encoding ascii
+          $commit = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $commit -cne $env:GITHUB_SHA) { throw 'Commit CI incohérent' }
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $tree -notmatch '^[0-9a-f]{40}$') { throw 'Arbre CI inconnu' }
+          [ordered]@{
+            schema = 1
+            commit = $commit
+            tree = $tree
+            architecture = 'arm64'
+            profile = 'release'
+            executable_sha256 = $hash
+            run_id = $env:GITHUB_RUN_ID
+            run_attempt = $env:GITHUB_RUN_ATTEMPT
+          } | ConvertTo-Json | Set-Content -LiteralPath 'src-tauri/target/release/diskforge.build-info.json' -Encoding utf8
       - name: Déposer l’exécutable de test ARM64
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -157,5 +214,25 @@ jobs:
           path: |
             src-tauri/target/release/diskforge.exe
             src-tauri/target/release/diskforge.sha256
+            src-tauri/target/release/diskforge.build-info.json
           if-no-files-found: error
           retention-days: 7
+      # The pinned cache action drops workspace members and top-level outputs.
+      # Its metadata may classify adjacent path dependencies as external. Remove
+      # every DiskForge package explicitly before a trusted cache can be saved.
+      # Artifact upload and every test have already succeeded; only generated
+      # Cargo outputs are cleaned, never source, data, or registry dependencies.
+      - name: Nettoyer les artefacts internes avant cache de confiance
+        if: success() && github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+        shell: pwsh
+        run: |
+          cargo clean --locked --offline --manifest-path crates/diskforge-native/Cargo.toml -p diskforge-domain -p diskforge-scanner -p diskforge-native
+          if ($LASTEXITCODE -ne 0) { throw 'Nettoyage cache des tests échoué' }
+          cargo clean --release --locked --offline --manifest-path crates/diskforge-homecloud/Cargo.toml -p diskforge-homecloud -p diskforge-domain
+          if ($LASTEXITCODE -ne 0) { throw 'Nettoyage cache HomeCloud échoué' }
+          cargo clean --locked --offline --manifest-path src-tauri/Cargo.toml -p diskforge-domain -p diskforge-scanner -p diskforge-native -p diskforge
+          if ($LASTEXITCODE -ne 0) { throw 'Nettoyage cache Tauri échoué' }
+          cargo clean --release --locked --offline --manifest-path src-tauri/Cargo.toml -p diskforge-domain -p diskforge-scanner -p diskforge-native -p diskforge
+          if ($LASTEXITCODE -ne 0) { throw 'Nettoyage cache Tauri release échoué' }
+          git diff --exit-code -- package-lock.json src-tauri/Cargo.lock crates/diskforge-domain/Cargo.lock crates/diskforge-scanner/Cargo.lock crates/diskforge-native/Cargo.lock crates/diskforge-homecloud/Cargo.lock
+          if ($LASTEXITCODE -ne 0) { throw 'Lockfiles modifiés pendant nettoyage' }
