@@ -2598,4 +2598,67 @@ pub(crate) mod tests {
         assert!(restored.list_trash(new_a.bearer()).unwrap().is_empty());
         assert_eq!(original.list_trash(ta.bearer()).unwrap(), vec![trash]);
     }
+    #[test]
+    fn backup_archive_excludes_fixture_passwords_session_share_tokens_and_hashes() {
+        let root = RootFixture::new();
+        let backup = RootFixture::new();
+        let (mut original, a, b, fa, _fb) = setup(&root);
+        let token = original.login(&a, PASSWORD_A).unwrap();
+        let other = original.login(&b, PASSWORD_B).unwrap();
+        let f = original
+            .upload(
+                token.bearer(),
+                &fa,
+                "private.txt",
+                1,
+                proof(b"s").as_str(),
+                &mut &b"s"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = original.observe_file(token.bearer(), &f).unwrap().revision;
+        let grant = original
+            .create_share(
+                token.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let receipt = original.capture_backup(backup.dir(), true).unwrap();
+        let data = backup
+            .store()
+            .read_verified(&receipt.id, receipt.size, &receipt.hash)
+            .unwrap();
+        let includes = |needle: &[u8]| {
+            !needle.is_empty() && data.windows(needle.len()).any(|part| part == needle)
+        };
+        // No assertion prints the secret values.
+        for secret in [
+            PASSWORD_A,
+            PASSWORD_B,
+            token.bearer(),
+            other.bearer(),
+            grant.token.bearer(),
+            b"$argon2id$",
+        ] {
+            assert!(!includes(secret));
+        }
+        use sha2::{Digest as _, Sha256};
+        for bearer in [token.bearer(), other.bearer(), grant.token.bearer()] {
+            let hash = Sha256::digest(bearer);
+            assert!(!includes(&hash));
+            let hex = crate::backup::digest(bearer).unwrap();
+            assert!(!includes(hex.as_str().as_bytes()));
+        }
+        // Secret non-inclusion is not archive encryption; private content remains.
+        assert!(includes(b"private.txt"));
+        let mut out = Vec::new();
+        assert_eq!(
+            original.shared_download(other.bearer(), &f, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert!(out.is_empty());
+    }
 }
