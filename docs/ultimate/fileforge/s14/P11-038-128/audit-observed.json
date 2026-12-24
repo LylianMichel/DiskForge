@@ -1,0 +1,23 @@
+{
+  "source_sha": "f424cd0b5a395766dba501d3bb0d720cf375f66a",
+  "scope": "static-config-only",
+  "checks": {
+    "same_product_id": true,
+    "single_nsis_current_user": true,
+    "no_visible_association_or_custom_hook_keys": true,
+    "no_custom_nsis_scripts_tracked": true,
+    "no_capability_permissions": true,
+    "no_shell_opener_fs_plugin_declared": true,
+    "windows_targets_and_same_packaging": true
+  },
+  "files_sha256": {
+    "src-tauri/tauri.conf.json": "423a8728a3e13b160d8a74f4fe34aa9b12466f2bcc99826148bd0535ae9009f5",
+    "src-tauri/tauri-installer.conf.json": "b993b12d7d1e8eec502f750b228ac7d5656b53cc4e9cb1e0c4bd40633889f552",
+    "src-tauri/capabilities/default.json": "9400082dd6247966ce7cf8e18763bb0ba4b4116e5a99781cdfcbfe5a2e273c3f",
+    "src-tauri/Cargo.toml": "b96d64575968fdc8ceda04213df8b1627a48b6bb78db38d6046bb845a99d9ed4",
+    ".github/workflows/package-windows.yml": "08fe9dcd26aa1b240b3602f1a4d7b3afc22e4c642374d6867df62eac7ff352a3"
+  },
+  "runtime_associations_verified": false,
+  "installation_executed": false,
+  "limitation": "No generated NSIS script, registry, Explorer default or actual installed machine verified; not release approval."
+}
