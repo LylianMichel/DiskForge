@@ -1,0 +1,9 @@
+//! FileForge preparation inside the existing pure DiskForge domain crate.
+//! No OS, filesystem, network, IPC, or mutation adapters are registered here.
+
+pub const MODULE_NAME: &str = "FileForge";
+pub const FIXTURE_NOTICE: &str = "Maquette locale : données fictives, aucune opération système.";
+
+pub fn module_banner() -> String {
+    format!("{MODULE_NAME} — {FIXTURE_NOTICE}")
+}

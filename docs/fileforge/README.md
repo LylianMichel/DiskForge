@@ -52,3 +52,17 @@ Le module ne remplace ni les associations de fichiers ni Windows Explorer ; inst
 ## Preuve de préparation cloud
 
 Le contrôle `git check-ignore -v --no-index` sur les trois chemins de fixture a retourné `.gitignore:23:data/` pour chacun, y compris le sidecar SQLite. `git ls-files -- README.md .gitignore LICENSE` a confirmé les trois fichiers suivis ; le contrôle de noms suivis pour `.env`, `.sqlite/.sqlite3/.db`, `.pem/.key/.pfx/.p12` n'a rien trouvé sur la copie consultée. Ce contrôle heuristique ne garantit pas l'absence de secrets dans le contenu et doit être rejoué sur le SHA final. Aucun fichier de données réelle n'a été ajouté ni lu.
+
+## Démarrage du squelette intégré (P11-005 / #91)
+
+Le module FileForge reste dans DiskForge Ultimate et réutilise le crate métier pur `diskforge-domain` ; aucune nouvelle application ni aucun dépôt, installateur, dépendance ou verrou de version autonome. Aucune commande IPC, capacité Tauri, interface ou flag existant(e) n'est modifié(e). La V2 n'est pas livrée.
+
+Depuis la racine du dépôt, démarrage de l'exemple isolé :
+
+```sh
+cargo run --locked --offline --manifest-path crates/diskforge-domain/Cargo.toml --example fileforge_fixture
+```
+
+L'exemple affiche `FileForge` et indique clairement que les données sont fictives. Il ne consulte pas le système de fichiers de la personne, ni le réseau. Cargo peut créer des artefacts de compilation dans le répertoire de développement. Le manifeste existant et son Cargo.lock restent inchangés (aucune dépendance ajoutée). Référence des commandes : [Cargo Book](https://doc.rust-lang.org/cargo/commands/cargo-run.html).
+
+Base de préparation locale : candidat DiskForge classique `1dcdf5b7`, en attente du socle S8 intégré. Le rattachement au contrat IPC et aux chemins autorisés #80–81 viendra avec les tickets suivants ; aucune route historique n'est remplacée.
