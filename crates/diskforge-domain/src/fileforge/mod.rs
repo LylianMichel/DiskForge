@@ -18,3 +18,6 @@ pub use navigation::*;
 pub use panes::*;
 
 pub mod open_policy;
+
+mod analysis_bridge;
+pub use analysis_bridge::*;
