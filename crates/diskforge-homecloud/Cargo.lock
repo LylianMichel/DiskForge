@@ -326,6 +326,7 @@ dependencies = [
  "sha2",
  "tokio",
  "tokio-rustls",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

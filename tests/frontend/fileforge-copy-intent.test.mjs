@@ -10,7 +10,7 @@ test("FileForge copy intent does not send source/destination paths or launch cop
  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
- let root,requests=0,listCalls=0;
+ let root,requests=0,listCalls=0,publish=false,current=null;
  const rootId="root-1";
  const entry=(id,path,kind,size)=>({entry_ref:{root_id:rootId,id},display_path:path,kind,size_bytes:size,modified_unix_seconds:null});
  const items=[entry("observed-only","D:\\fixture\\source.txt","file",8),entry("directory-only","D:\\fixture\\target","directory",null),entry("link-only","D:\\fixture\\link","symlink",null)];
@@ -22,8 +22,8 @@ test("FileForge copy intent does not send source/destination paths or launch cop
    inspect:async ref=>({entry_ref:ref,label:"source.txt",kind:"file",size_bytes:8,modified_unix_seconds:null}),
    breadcrumb:async()=>[{label:"Racine",entry_ref:null}],
   },
-  chooseTransfer:async(...args)=>{assert.deepEqual(args,[]);requests++;return null;},
-  transferStatus:async()=>null,
+  chooseTransfer:async(...args)=>{assert.deepEqual(args,[]);requests++;if(!publish)return null;current={id:117,source:"X:/fixture/native-source.txt",destination:"Y:/fixture/native-target.txt",total_bytes:8,copied_bytes:8,status:"published",sha256:"8".repeat(64),partial_name:null,error:null,updated_at:1700000000};return current;},
+  transferStatus:async()=>current,
  };
  const button=(label,inside=document)=>{const b=[...inside.querySelectorAll("button")].find(x=>x.textContent.includes(label));assert.ok(b,label);return b;};
  const click=async(label,inside=document)=>{const b=button(label,inside);assert.equal(b.disabled,false);await act(async()=>b.click());};
@@ -72,7 +72,7 @@ test("FileForge copy intent does not send source/destination paths or launch cop
   await send("drop",left,data);assert.doesNotMatch(intent().textContent,/Intention marquée/);
   await send("dragover",right,data);assert.equal(data.dropEffect,"copy");
   await send("drop",right,data);await send("dragend",source,data);
-  assert.match(intent().textContent,/Intention marquée. Aucune copie démarrée/);
+  assert.match(intent().textContent,/Intention marquée. Ce geste n’a lancé aucune copie/);
   assert.equal(listCalls,knownReads);assert.equal(requests,0);
   assert.equal(localStorage.length,storageCount);
   // Focus the existing independent picker; do not activate it automatically.
@@ -83,7 +83,13 @@ test("FileForge copy intent does not send source/destination paths or launch cop
   await click("Effacer l’intention",intent());await click("Intention de copie",left);
   assert.match(intent().textContent,/Choisissez l’autre panneau/);
   await click("Marquer ce panneau comme destination",right);
+  assert.equal(document.activeElement,button("Aller à la copie native",intent()),"focus follows the disappearing keyboard target without IPC");
   assert.match(intent().textContent,/Intention marquée/);assert.equal(requests,1);
+  // A later explicit native operation is independent of historical intent.
+  publish=true;await click("Copier un fichier",transfer());
+  assert.equal(requests,2);assert.match(transfer().textContent,/Copie vérifiée et publiée/);
+  assert.match(intent().textContent,/Ce geste n’a lancé aucune copie/);
+  assert.doesNotMatch(intent().textContent,/Aucune copie démarrée/);
   await click("Double panneau");assert.equal(intent(),null);
   await click("Double panneau");assert.doesNotMatch(intent().textContent,/Intention marquée/);
  }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}

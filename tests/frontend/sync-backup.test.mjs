@@ -26,6 +26,10 @@ test("Sauvegarde mono-fichier : propriétaire partagé, preuve liée à la nouve
  const button=t=>[...document.querySelectorAll("button")].find(b=>b.textContent===t);
  try{
   const {NativeSyncJournal}=await server.ssrLoadModule("/src/stitch/NativeSyncJournal.tsx");
+  const {errorText}=await server.ssrLoadModule("/src/stitch/nativeApi.ts");
+  assert.equal(errorText("Destination refusée : entity already exists"),"Destination refusée : un élément existe déjà à cet emplacement. Aucun remplacement.");
+  assert.equal(errorText(new Error("Destination refusée : entity already exists")),"Destination refusée : un élément existe déjà à cet emplacement. Aucun remplacement.");
+  assert.equal(errorText("Destination refusée : PRIVATE_DEST"),"Destination refusée : PRIVATE_DEST","other errors are not reclassified");
   const {TransferResolutionContext}=await server.ssrLoadModule("/src/stitch/transferResolutionContext.ts");
   const {useTransfer}=await server.ssrLoadModule("/src/stitch/useTransfer.ts");
   function Harness(){const t=useTransfer(native);return React.createElement(TransferResolutionContext.Provider,{value:t},React.createElement(NativeSyncJournal,{api,disabled:t.busy||t.active||t.syncBusy,onBusyChange:t.previewBusy}),React.createElement("span",{"data-testid":"owner-error"},t.error));}
@@ -34,6 +38,7 @@ test("Sauvegarde mono-fichier : propriétaire partagé, preuve liée à la nouve
   assert.equal(starts,0);assert.equal(reads,0);assert.deepEqual(restores,[]);
   assert.equal(button("Récupérer dans un nouveau dossier").disabled,true);
   const quota=document.querySelector('[aria-label="Quota par copie"]');
+  assert.ok(quota.classList.contains("syncforge-select"));
   assert.equal(quota.value,"1024");
   await act(async()=>{quota.value="64";quota.dispatchEvent(new window.Event("change",{bubbles:true}));});
   await act(async()=>button("Sauvegarder un fichier (sélection native)").click());
@@ -48,7 +53,10 @@ test("Sauvegarde mono-fichier : propriétaire partagé, preuve liée à la nouve
   mode="overproof";await act(async()=>button("Sauvegarder un fichier (sélection native)").click());assert.equal(starts,3);assert.ok(document.body.textContent.includes("Sauvegarde non confirmée"));
   await act(async()=>button("Consulter le journal SyncForge").click());assert.equal(reads,1);
   const select=document.querySelector('[aria-label="Copie publiée admissible"]');
+  assert.ok(select.classList.contains("syncforge-select"));
   assert.deepEqual([...select.options].map(o=>o.value),["","2"],"interrupted row unavailable");
+  assert.match(document.querySelector("tbody").textContent,/Interrompue.*Publiée/);
+  assert.doesNotMatch(document.querySelector("tbody").textContent,/published|interrupted/);
   await act(async()=>{select.value="2";select.dispatchEvent(new window.Event("change",{bubbles:true}));});
   mode="valid";await act(async()=>button("Récupérer dans un nouveau dossier").click());assert.deepEqual(restores,[2]);assert.ok(document.body.textContent.includes("récupération vérifiée #9"));
   mode="invalid_restore";await act(async()=>button("Récupérer dans un nouveau dossier").click());assert.ok(document.body.textContent.includes("Publication de récupération non confirmée"));

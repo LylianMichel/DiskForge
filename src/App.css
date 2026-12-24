@@ -20,12 +20,34 @@
   body { @apply bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased; }
   button, a, input, select, summary { @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent; }
 }
+/* The forms plugin supplies a white select by default. Scope the two-theme
+   palette and the OS popup colour scheme to the four SyncForge selectors. */
+.syncforge-select {
+  @apply rounded border-light-outline bg-light-surface-container-lowest text-light-on-surface px-gutter-sm pr-8 py-gutter-xs text-body-md max-w-full;
+  color-scheme: light;
+}
+.syncforge-select option {
+  @apply bg-light-surface-container-lowest text-light-on-surface;
+}
+:root.dark .syncforge-select, :root.dark .syncforge-select option {
+  @apply bg-dark-surface-container-high text-dark-on-surface;
+  color-scheme: dark;
+}
+:root.dark .syncforge-select {
+  @apply border-dark-outline;
+}
+.syncforge-select:disabled {
+  @apply cursor-not-allowed text-light-on-surface-variant;
+}
+:root.dark .syncforge-select:disabled {
+  @apply text-dark-on-surface-variant;
+}
 [hidden] { display: none !important; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }
 @media (max-width: 1000px) {
-  #root > div > div > header { height:auto; min-height:56px; padding-block:8px; flex-wrap:wrap; }
+  .app-workspace > div > header { height:auto; min-height:56px; padding-block:8px; flex-wrap:wrap; }
 }
 nav a[aria-current="page"] svg { color: rgb(var(--forge-accent)); }
 #app-sidebar.w-16 > div > div:first-child { padding-inline: 8px; }

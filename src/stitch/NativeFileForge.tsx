@@ -1,5 +1,5 @@
 import type { EditControls } from "./FileForgeEditControls";
-import { useRef, useState, type DragEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import { acceptsCopyDrag, markCopyDrag, type CopyPane } from "./fileForgeCopyIntent";
 import { FolderOpen, PanelLeft, Plus, X } from "lucide-react";
 import { FileForgePagination } from "./FileForgePagination";
@@ -18,8 +18,15 @@ export function FileForgeWorkspace({api,selection,edits,copyIntentAvailable=fals
   const [intention,setIntention]=useState(false);
   const [keyboardSource,setKeyboardSource]=useState<CopyPane|null>(null);
   const dragSource=useRef<CopyPane|null>(null);
+  const focusIntentNext=useRef(false);
+  const intentContinue=useRef<HTMLButtonElement|null>(null);
+  // The keyboard target disappears when accepted. Move focus only after
+  // explicit click/keyboard intent, never issue any native operation here.
+  useEffect(()=>{
+    if(intention&&focusIntentNext.current){focusIntentNext.current=false;intentContinue.current?.focus();}
+  },[intention]);
   const enabled=double&&copyIntentAvailable;
-  const clear=()=>{dragSource.current=null;setKeyboardSource(null);setIntention(false);};
+  const clear=()=>{dragSource.current=null;focusIntentNext.current=false;setKeyboardSource(null);setIntention(false);};
   const sourceControls=(pane:CopyPane)=>enabled?{
     start:(event:DragEvent<HTMLButtonElement>)=>{
       clear();
@@ -44,7 +51,7 @@ export function FileForgeWorkspace({api,selection,edits,copyIntentAvailable=fals
     },
   });
   const keyboardTarget=(pane:CopyPane)=>enabled&&keyboardSource!==null&&keyboardSource!==pane
-    ?<button className={button} type="button" onClick={()=>{clear();setIntention(true);}}>Marquer ce panneau comme destination</button>:null;
+    ?<button className={button} type="button" onClick={()=>{clear();focusIntentNext.current=true;setIntention(true);}}>Marquer ce panneau comme destination</button>:null;
   const focusCopy=()=>{
     const panel=document.getElementById("fileforge-native-copy");
     panel?.focus();panel?.scrollIntoView?.({block:"start"});
@@ -75,7 +82,7 @@ export function FileForgeWorkspace({api,selection,edits,copyIntentAvailable=fals
     {enabled&&<section aria-label="Intention de copie FileForge" className={surface+" p-gutter-md flex flex-col gap-gutter-xs"}>
       <p className={muted+" text-body-sm"}>Glissez le bouton Intention de copie d’un fichier ordinaire vers l’autre panneau, ou cliquez sur ce bouton puis sur Marquer ce panneau comme destination. Aucun chemin ou identifiant n’est transmis. Aucune opération ne démarre ici.</p>
       {keyboardSource!==null&&<p role="status">Choisissez l’autre panneau pour marquer l’intention.</p>}
-      {intention&&<><p role="status">Intention marquée. Aucune copie démarrée. Le fichier et le dossier cible doivent être choisis à nouveau dans les dialogues natifs, puis confirmés.</p><div className="flex flex-wrap gap-gutter-xs"><button className={button} type="button" aria-controls="fileforge-native-copy" onClick={focusCopy}>Aller à la copie native</button><button type="button" className={button} onClick={clear}>Effacer l’intention</button></div></>}
+      {intention&&<><p role="status">Intention marquée. Ce geste n’a lancé aucune copie. Le fichier et le dossier cible doivent être choisis à nouveau dans les dialogues natifs, puis confirmés.</p><div className="flex flex-wrap gap-gutter-xs"><button className={button} type="button" aria-controls="fileforge-native-copy" ref={intentContinue} onClick={focusCopy}>Aller à la copie native</button><button type="button" className={button} onClick={clear}>Effacer l’intention</button></div></>}
     </section>}
     <div className={"grid gap-gutter-md "+(double?"grid-cols-1 xl:grid-cols-2":"grid-cols-1")}>
       <section aria-label="Panneau gauche FileForge" className="min-w-0" {...targetControls("left")}>
