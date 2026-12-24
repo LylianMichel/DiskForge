@@ -1,10 +1,13 @@
 //! Direct-call HomeCloud read authority. No RPC, socket, OS files or download.
 use crate::{
     accounts::{AccountStore, AuthError},
-    metadata::{FileRow, FolderRow, MetadataError, MetadataStore},
+    metadata::{
+        FileObservation, FileRow, FolderObservation, FolderRow, MetadataError, MetadataStore,
+        OrganizationError,
+    },
     sessions::{SessionService, SessionToken},
 };
-use diskforge_domain::homecloud::contract::{AccountId, FolderId};
+use diskforge_domain::homecloud::contract::{AccountId, DisplayName, FileId, FolderId};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LocalError {
@@ -73,6 +76,79 @@ impl LocalService {
         }
     }
 
+    pub(crate) fn organization_owner(
+        &mut self,
+        bearer: &[u8],
+    ) -> Result<AccountId, OrganizationError> {
+        self.sessions.resolve(bearer).map_err(|e| match e {
+            AuthError::Refused => OrganizationError::Refused,
+            AuthError::Unavailable => OrganizationError::Unavailable,
+        })
+    }
+    pub fn observe_folder(
+        &mut self,
+        bearer: &[u8],
+        id: &FolderId,
+    ) -> Result<FolderObservation, OrganizationError> {
+        let owner = self.organization_owner(bearer)?;
+        self.metadata.observe_folder(&owner, id)
+    }
+    pub fn observe_file(
+        &mut self,
+        bearer: &[u8],
+        id: &FileId,
+    ) -> Result<FileObservation, OrganizationError> {
+        let owner = self.organization_owner(bearer)?;
+        self.metadata.observe_file(&owner, id)
+    }
+    pub fn create_folder(
+        &mut self,
+        bearer: &[u8],
+        parent: Option<&FolderId>,
+        label: &str,
+    ) -> Result<FolderObservation, OrganizationError> {
+        let owner = self.organization_owner(bearer)?;
+        self.metadata.create_folder(
+            &owner,
+            parent,
+            &DisplayName::new(label).map_err(|_| OrganizationError::Refused)?,
+        )
+    }
+    pub fn organize_folder(
+        &mut self,
+        bearer: &[u8],
+        id: &FolderId,
+        revision: u64,
+        parent: Option<&FolderId>,
+        label: &str,
+    ) -> Result<FolderObservation, OrganizationError> {
+        let owner = self.organization_owner(bearer)?;
+        self.metadata.organize_folder(
+            &owner,
+            id,
+            revision,
+            parent,
+            &DisplayName::new(label).map_err(|_| OrganizationError::Refused)?,
+        )
+    }
+    pub fn organize_file(
+        &mut self,
+        bearer: &[u8],
+        id: &FileId,
+        revision: u64,
+        parent: &FolderId,
+        label: &str,
+    ) -> Result<FileObservation, OrganizationError> {
+        let owner = self.organization_owner(bearer)?;
+        self.metadata.organize_file(
+            &owner,
+            id,
+            revision,
+            parent,
+            &DisplayName::new(label).map_err(|_| OrganizationError::Refused)?,
+        )
+    }
+
     pub fn logout(&mut self, bearer: &[u8]) -> Result<(), LocalError> {
         Ok(self.sessions.logout(bearer)?)
     }
@@ -81,7 +157,7 @@ impl LocalService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use diskforge_domain::homecloud::contract::{BlobId, DisplayName, FileId, VersionId};
+    use diskforge_domain::homecloud::contract::{BlobId, VersionId};
 
     const PASSWORD_A: &[u8] = b"fixture-service-password-a";
     const PASSWORD_B: &[u8] = b"fixture-service-password-b";
