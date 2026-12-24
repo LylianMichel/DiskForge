@@ -73,9 +73,9 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
   };
   return <article aria-label="Aperçu local SyncForge" className={surface+" p-gutter-lg flex flex-col gap-gutter-md"}>
     <header className="flex items-start gap-gutter-md"><FolderSync className="w-8 h-8 text-accent shrink-0"/><div>
-      <h2 className="font-headline text-headline-md">SyncForge — aperçu local de sauvegarde</h2>
+      <h2 className="font-headline text-headline-md">SyncForge — outils locaux de sauvegarde</h2>
       <p className={muted+" text-body-md"}>Sélectionnez deux dossiers locaux distincts (par exemple C: et D:), puis confirmez la lecture native. Les noms, types, dossiers vides, tailles et SHA-256 du flux principal sont observés. En aperçu simple, aucun chemin n’est conservé après cette session. L’indexation optionnelle conserve seulement des empreintes, types, tailles et révisions.</p>
-      <p className={muted+" text-body-sm"}>Intégration partielle, Windows NTFS local. Aucune copie, suppression, écrasement, planification, restauration ou connexion réseau : l’aperçu ne déclenche jamais une sauvegarde. Fermez les applications utilisant les deux dossiers. 256 Gio / 10 min par dossier au maximum hors appel système bloqué.</p>
+      <p className={muted+" text-body-sm"}>Intégration locale partielle, Windows NTFS. Aucune copie n’est déclenchée par l’aperçu : il compare seulement. Selon l’installation, l’observation planifiée et les copies mono-fichier vérifiées (sauvegarde ou récupération) requièrent une sélection et une confirmation natives. Aucun écrasement, aucune synchronisation automatique ni connexion réseau. Pour la comparaison, fermez les applications utilisant les deux dossiers : 256 Gio / 10 min par dossier au maximum hors appel système bloqué.</p>
     </div></header>
     <div className="flex gap-gutter-sm flex-wrap"><button type="button" className={button} disabled={!api||disabled||busy} onClick={()=>void start()}>Prévisualiser deux dossiers</button>
       {api?.chooseAndRecordLocalSync&&<button type="button" className={secondary} disabled={disabled||busy} onClick={()=>void start(true)}>Observer et enregistrer les versions</button>}
