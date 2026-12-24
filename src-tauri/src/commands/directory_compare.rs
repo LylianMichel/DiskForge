@@ -236,6 +236,69 @@ pub async fn choose_and_watch_local_sync(
     }
 }
 
+#[tauri::command]
+pub async fn choose_and_schedule_local_sync(
+    app: AppHandle,
+    state: State<'_, NativeDirectoryComparisonState>,
+    transfer: State<'_, NativeTransferState>,
+    scheduler: State<'_, diskforge_native::transfer::sync_schedule::NativeScheduleState>,
+    delay_seconds: u32,
+    rate_mib: u32,
+) -> Result<Option<diskforge_native::transfer::sync_schedule::ScheduleReport>, String> {
+    let options =
+        diskforge_native::transfer::sync_schedule::ScheduleOptions::new(delay_seconds, rate_mib)?;
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state, transfer, scheduler, options);
+        return Err("Planification réservée à Windows NTFS local.".into());
+    }
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        let transfer_permit = transfer.begin_selection()?;
+        let permit = state.begin()?;
+        let scheduler = scheduler.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _transfer_permit = transfer_permit;
+            let Some(plan) = select_local_sync_pair(&app, &permit)? else {
+                return Ok(None);
+            };
+            let text = plan.schedule_text(options);
+            if !app
+                .dialog()
+                .message(text)
+                .title("SyncForge — confirmer l’observation planifiée")
+                .buttons(MessageDialogButtons::OkCancel)
+                .blocking_show()
+            {
+                return Ok(None);
+            }
+            if permit.is_cancelled() {
+                return Ok(None);
+            }
+            let scheduled = scheduler.begin(options)?;
+            let db = app
+                .path()
+                .app_local_data_dir()
+                .map_err(|_| "Dossier des données locales indisponible.")?
+                .join("sync-versions.sqlite3");
+            permit
+                .schedule_sync(plan, &db, scheduled, options)
+                .map(Some)
+        })
+        .await
+        .map_err(|_| "Planification interrompue ; vérifier l’historique local.".to_owned())?
+    }
+}
+
+#[tauri::command]
+pub fn set_sync_schedule_paused(
+    paused: bool,
+    scheduler: State<'_, diskforge_native::transfer::sync_schedule::NativeScheduleState>,
+) -> Result<(), String> {
+    scheduler.set_paused(paused)
+}
+
 /// Read-only comparison against previous common observations. No renderer path,
 /// no filesystem or index write, no new authority.
 #[tauri::command]

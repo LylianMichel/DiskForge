@@ -27,6 +27,7 @@ pub struct ManifestLimits {
     pub max_depth: usize,
     pub max_bytes: u64,
     pub max_duration: Duration,
+    pub max_read_bytes_per_second: Option<u64>,
 }
 
 impl Default for ManifestLimits {
@@ -36,6 +37,7 @@ impl Default for ManifestLimits {
             max_depth: 64,
             max_bytes: 256 * 1024 * 1024 * 1024,
             max_duration: Duration::from_secs(600),
+            max_read_bytes_per_second: None,
         }
     }
 }
@@ -94,7 +96,13 @@ struct Budget<'a> {
 
 impl<'a> Budget<'a> {
     fn new(limits: ManifestLimits, cancel: &'a CancellationToken) -> io::Result<Self> {
-        if limits.max_entries == 0 || limits.max_depth == 0 || limits.max_duration.is_zero() {
+        if limits.max_entries == 0
+            || limits.max_depth == 0
+            || limits.max_duration.is_zero()
+            || limits
+                .max_read_bytes_per_second
+                .is_some_and(|v| v == 0 || v > 1024 * 1024 * 1024)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Limites nulles",
@@ -105,6 +113,7 @@ impl<'a> Budget<'a> {
             max_depth: limits.max_depth.min(MAX_DEPTH),
             max_bytes: limits.max_bytes.min(MAX_BYTES),
             max_duration: limits.max_duration.min(MAX_DURATION),
+            max_read_bytes_per_second: limits.max_read_bytes_per_second,
         };
         Ok(Self {
             limits,
@@ -421,6 +430,23 @@ fn hash_regular(
 fn read_block(file: &mut File, buffer: &mut [u8], budget: &Budget<'_>) -> io::Result<usize> {
     loop {
         budget.check()?;
+        // Pace every requested block before issuing the read. No credit
+        // accumulated across idle periods, cancellation/timeout rechecked
+        // every 50 ms; only content reads, not OS metadata or network I/O.
+        if let Some(rate) = budget.limits.max_read_bytes_per_second {
+            let wait = Duration::from_nanos(
+                ((buffer.len() as u128 * 1_000_000_000).div_ceil(rate as u128)) as u64,
+            );
+            let start = Instant::now();
+            while start.elapsed() < wait {
+                budget.check()?;
+                std::thread::sleep(
+                    wait.saturating_sub(start.elapsed())
+                        .min(Duration::from_millis(50)),
+                );
+            }
+            budget.check()?;
+        }
         match file.read(buffer) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             result => {
@@ -595,6 +621,41 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn real_content_rate_limit_paces_read_and_checks_cancel_timeout() {
+        let src = Fixture::new();
+        fs::write(src.0.join("paced.bin"), vec![7u8; BLOCK * 2]).unwrap();
+        let c = CancellationToken::default();
+        let start = Instant::now();
+        let limits = ManifestLimits {
+            max_read_bytes_per_second: Some(1024 * 1024),
+            ..Default::default()
+        };
+        let result = capture_manifest(&src.dir(), limits, &c).unwrap();
+        assert_eq!(result.total_bytes(), (BLOCK * 2) as u64);
+        assert!(start.elapsed() >= Duration::from_millis(120));
+        assert!(capture_manifest(
+            &src.dir(),
+            ManifestLimits {
+                max_duration: Duration::from_millis(10),
+                ..limits
+            },
+            &c
+        )
+        .is_err());
+        c.cancel();
+        assert!(capture_manifest(&src.dir(), limits, &c).is_err());
+        assert!(capture_manifest(
+            &src.dir(),
+            ManifestLimits {
+                max_read_bytes_per_second: Some(0),
+                ..limits
+            },
+            &CancellationToken::default()
+        )
+        .is_err());
     }
 
     #[test]
