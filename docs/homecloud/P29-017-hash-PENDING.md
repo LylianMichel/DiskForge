@@ -22,3 +22,10 @@ hash incorrect/même taille, partie modifiée ou taille courte, IDOR
 et traversal refusés, métadonnée visible uniquement par propriétaire
 après preuve. Aucun réseau ni compte réel ; Linux seulement,
 validation Windows/reparse et droits service exigée avant activation.
+
+Après restauration du cloud, premier test 17/19 : descriptor Dir O_PATH
+non synchronisable. Correction : ouvrir "." en lecture relative à la
+capacité, O_DIRECTORY/NOFOLLOW, comparer dev/inode puis fsync ce
+descriptor. Rejoué avec `CFLAGS=-O0 cargo test --release --offline --locked`
+(SQLite C non optimisé pour accélérer la compilation froide, Rust release) :
+résultats dans gate final #333.

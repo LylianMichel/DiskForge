@@ -248,6 +248,24 @@ impl BlobStore {
             .file
             .sync_all()
             .map_err(|_| BlobError::Unavailable)?;
+        // A cap-std directory may be O_PATH: obtain a readable descriptor
+        // relative to the already-authorized directory and verify identity.
+        let sync_dir = rustix::fs::openat(
+            &self.root,
+            ".",
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::NOFOLLOW
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|_| BlobError::Unavailable)?;
+        let sync_meta = rustix::fs::fstat(&sync_dir).map_err(|_| BlobError::Unavailable)?;
+        if sync_meta.st_dev as u64 != self.root_identity.device
+            || sync_meta.st_ino as u64 != self.root_identity.inode
+        {
+            return Err(BlobError::Refused);
+        }
         let part = Self::internal_name(&pending.id, "part")?;
         let final_name = Self::internal_name(&pending.id, "blob")?;
         rustix::fs::renameat_with(
@@ -286,12 +304,7 @@ impl BlobStore {
         {
             return Err(BlobError::Integrity);
         }
-        self.root
-            .try_clone()
-            .map_err(|_| BlobError::Unavailable)?
-            .into_std_file()
-            .sync_all()
-            .map_err(|_| BlobError::Unavailable)?;
+        rustix::fs::fsync(&sync_dir).map_err(|_| BlobError::Unavailable)?;
         Ok(VerifiedBlob {
             id: pending.id,
             bytes: size,

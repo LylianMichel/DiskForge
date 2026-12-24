@@ -86,7 +86,7 @@ impl StorageService {
         Ok(self.local.logout(bearer)?)
     }
 
-    /// Verified single upload. Quota reservation is durable within the isolated
+    /// Verified single upload. Quota reservation is transactional within the isolated
     /// metadata transaction, even if staging or publication later fails.
     /// No client-provided path, owner or blob ID.
     pub fn upload(
