@@ -4,3 +4,6 @@ pub mod accounts;
 pub mod local_service;
 pub mod metadata;
 pub mod sessions;
+
+#[cfg(target_os = "linux")]
+mod blob_store;
