@@ -228,7 +228,11 @@ impl NativeCatalog {
             .to_str()
             .ok_or(FileError::InvalidDisplay)?
             .to_owned();
-        if identity(&root)? != binding.identity() || !scope.permits_directory(binding.root(), &root)
+        if binding
+            .verify_held_root(&root)
+            .map_err(|_| FileError::Unavailable)?
+            != binding.identity()
+            || !scope.permits_directory(binding.root(), &root)
         {
             return Err(FileError::Unavailable);
         }
@@ -240,6 +244,14 @@ impl NativeCatalog {
         volume_scope: Option<diskforge_scanner::volume_scope::VolumeScope>,
         #[cfg(windows)] volume_binding: Option<crate::volume_browse::VolumeBinding>,
     ) -> Result<Self, FileError> {
+        #[cfg(windows)]
+        let root_identity = match &volume_binding {
+            Some(binding) => binding
+                .verify_held_root(&root)
+                .map_err(|_| FileError::Unavailable)?,
+            None => identity(&root)?,
+        };
+        #[cfg(not(windows))]
         let root_identity = identity(&root)?;
         let mut sequence = NEXT_ROOT.load(Ordering::Relaxed);
         loop {
@@ -283,7 +295,11 @@ impl NativeCatalog {
         #[cfg(windows)]
         if let Some(binding) = &self.volume_binding {
             let current = binding.reopen().map_err(|_| FileError::Unavailable)?;
-            if identity(&current)? != self.root_identity {
+            if binding
+                .verify_held_root(&current)
+                .map_err(|_| FileError::Unavailable)?
+                != self.root_identity
+            {
                 return Err(FileError::Unavailable);
             }
             return Ok(());
@@ -349,7 +365,16 @@ impl NativeCatalog {
             next = entry.parent.as_deref();
         }
         let mut current = self.root.try_clone().map_err(io_error)?;
-        if identity(&current)? != self.root_identity {
+        #[cfg(windows)]
+        let current_identity = match &self.volume_binding {
+            Some(binding) => binding
+                .verify_held_root(&current)
+                .map_err(|_| FileError::Unavailable)?,
+            None => identity(&current)?,
+        };
+        #[cfg(not(windows))]
+        let current_identity = identity(&current)?;
+        if current_identity != self.root_identity {
             return Err(FileError::Unavailable);
         }
         let mut display = PathBuf::from(&self.display);
@@ -677,6 +702,59 @@ mod tests {
         fs::rename(base.join("Users/Synthetic"), base.join("Users/Former")).unwrap();
         fs::create_dir_all(base.join("Users/Synthetic/Documents")).unwrap();
         assert!(c.list(&request(&c, Some(selected), 0, 20)).is_err());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn volume_scope_still_excludes_hidden_and_system_descendants() {
+        use diskforge_scanner::volume_scope::{directory_identity, VolumeScope};
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_SYSTEM,
+        };
+        fn set_attributes(path: &Path, attributes: u32) -> bool {
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            // SAFETY: NUL-terminated fixture path; no other directory is changed.
+            unsafe { SetFileAttributesW(wide.as_ptr(), attributes) != 0 }
+        }
+        let fixture = Fixture::new();
+        let base = &fixture.0;
+        struct ResetAttributes(Vec<PathBuf>);
+        impl Drop for ResetAttributes {
+            fn drop(&mut self) {
+                for path in &self.0 {
+                    let _ = set_attributes(path, FILE_ATTRIBUTE_NORMAL);
+                }
+            }
+        }
+        let mut reset = ResetAttributes(Vec::new());
+        for (name, attr, directory) in [
+            ("normal.txt", FILE_ATTRIBUTE_NORMAL, false),
+            ("hidden.txt", FILE_ATTRIBUTE_HIDDEN, false),
+            ("system.txt", FILE_ATTRIBUTE_SYSTEM, false),
+            ("hidden-dir", FILE_ATTRIBUTE_HIDDEN, true),
+            ("system-dir", FILE_ATTRIBUTE_SYSTEM, true),
+        ] {
+            let path = base.join(name);
+            if directory {
+                fs::create_dir(&path).unwrap();
+            } else {
+                fs::write(&path, b"fixture").unwrap();
+            }
+            reset.0.push(path.clone());
+            assert!(set_attributes(&path, attr), "Fixture attributes");
+        }
+        let root = diskforge_scanner::open_selected_root(base).unwrap();
+        let scope = VolumeScope::new(base.clone(), directory_identity(&root).unwrap(), None);
+        // Fixture scope has no VolumeBinding: no root-specific exception or write authority.
+        let catalog =
+            NativeCatalog::new_catalog(root, base.to_str().unwrap().into(), Some(scope), None)
+                .unwrap();
+        let page = catalog.list(&request(&catalog, None, 0, 20)).unwrap();
+        assert_eq!(page.total, 1);
+        assert!(page.items[0].display_path().ends_with("normal.txt"));
+        assert!(catalog.checked_root_path().is_err());
+        // Generic selected-folder root still refuses SYSTEM.
+        assert!(NativeCatalog::from_selected_root(&base.join("system-dir")).is_err());
     }
     #[test]
     fn bounded_pages_unicode_metadata_and_scope() {

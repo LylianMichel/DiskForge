@@ -1,6 +1,7 @@
 import {useEffect} from "react";
 import {HardDrive,RefreshCw,FolderOpen} from "lucide-react";
 import {FileForgePagination} from "./FileForgePagination";
+import {volumeUnavailableMessages} from "./volumeBrowseApi";
 import type {NativeVolumeBrowse} from "./useVolumeBrowse";
 const surface="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container dark:bg-dark-surface-container";
 const button="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-md border border-light-outline-variant dark:border-dark-outline-variant disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent";
@@ -21,7 +22,7 @@ export function NativeVolumeBrowser({session,choose,blocked,showCatalog}:{sessio
     {session.options?.length===0&&<p className={muted}>Aucun lecteur NTFS local confirmé. Utilisez le sélecteur de dossier natif.</p>}
     <div role="group" aria-label="Lecteurs disponibles" className="grid gap-gutter-sm grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
       {session.options?.map(option=><button key={option.id} type="button" aria-pressed={session.selection?.root===option.root} className={button+" justify-start text-left "+(session.selection?.root===option.root?"border-accent bg-light-primary-container dark:bg-dark-primary-container":"")} disabled={disabled||!option.selectable} onClick={()=>void choose(option.id)}>
-        <HardDrive className="w-6 h-6 text-accent shrink-0" aria-hidden="true"/><span><strong className="font-mono">{option.root}</strong> {option.name}<br/><span className={muted+" text-label-sm"}>{option.filesystem??"Inconnu"} • {option.selectable?"Ouvrir et analyser":"Non pris en charge"}</span></span>
+        <HardDrive className="w-6 h-6 text-accent shrink-0" aria-hidden="true"/><span><strong className="font-mono">{option.root}</strong> {option.name}<br/><span className={muted+" text-label-sm"}>{option.filesystem??"Inconnu"} • {option.selectable?"Ouvrir et analyser":option.unavailable_reason?volumeUnavailableMessages[option.unavailable_reason]:"Non pris en charge"}</span></span>
       </button>)}
     </div>
     {session.selection&&<div className="flex flex-col gap-gutter-md">

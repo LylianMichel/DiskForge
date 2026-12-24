@@ -16,6 +16,39 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeUnavailableReason {
+    InvalidRoot,
+    NotLocal,
+    MountGuid,
+    RootOpen,
+    FinalGuid,
+    RootInfo,
+    FilesystemInfo,
+    UnsupportedFormat,
+    RootAttributes,
+    RootIdentity,
+    VolumeChanged,
+}
+#[cfg(windows)]
+impl VolumeUnavailableReason {
+    fn message(self) -> &'static str {
+        match self {
+            Self::InvalidRoot => "Lecteur non pris en charge.",
+            Self::NotLocal => "Lecteur local non confirmé.",
+            Self::MountGuid => "Identité de montage indisponible.",
+            Self::RootOpen => "Racine inaccessible.",
+            Self::FinalGuid => "Identité du volume par handle non confirmée.",
+            Self::RootInfo => "Métadonnées de racine indisponibles.",
+            Self::FilesystemInfo => "Système de fichiers par handle non confirmé.",
+            Self::UnsupportedFormat => "Format NTFS local requis.",
+            Self::RootAttributes => "Attributs de racine non autorisés.",
+            Self::RootIdentity => "Identité de racine indisponible.",
+            Self::VolumeChanged => "Le lecteur a changé.",
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize)]
 pub struct VolumeOption {
     pub id: String,
@@ -24,6 +57,7 @@ pub struct VolumeOption {
     pub filesystem: Option<String>,
     pub removable: Option<bool>,
     pub selectable: bool,
+    pub unavailable_reason: Option<VolumeUnavailableReason>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct VolumeSelection {
@@ -41,96 +75,57 @@ pub(crate) struct VolumeBinding {
 }
 #[cfg(windows)]
 impl VolumeBinding {
-    fn observe(root: &Path) -> Result<(Self, Dir), String> {
-        use cap_std::ambient_authority;
-        use std::{os::windows::io::AsRawHandle, ptr::null_mut};
+    fn observe(root: &Path) -> Result<(Self, Dir), VolumeUnavailableReason> {
+        use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
         use windows_sys::Win32::Storage::FileSystem::{
-            GetFileInformationByHandle, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
-            BY_HANDLE_FILE_INFORMATION, VOLUME_NAME_GUID,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, SYNCHRONIZE,
         };
-        let raw = root.to_str().ok_or("Lecteur non pris en charge.")?;
+        use VolumeUnavailableReason as Reason;
+        let raw = root.to_str().ok_or(Reason::InvalidRoot)?;
         let bytes = raw.as_bytes();
         if bytes.len() != 3
             || !bytes[0].is_ascii_uppercase()
             || bytes[1] != b':'
             || bytes[2] != b'\\'
         {
-            return Err("Lecteur non pris en charge.".into());
+            return Err(Reason::InvalidRoot);
         }
-        crate::volume::validate_local_folder(root)?;
-        let guid = volume_guid(raw)?;
+        crate::volume::validate_local_folder(root).map_err(|_| Reason::NotLocal)?;
+        let guid = volume_guid(raw).map_err(|_| Reason::MountGuid)?;
         // A drive root has no ancestor. Checked DOS mapping + GUID + handle
         // final path reject SUBST/network mappings and replacement races.
-        let dir = Dir::open_ambient_dir(root, ambient_authority())
-            .map_err(|_| "Racine du volume indisponible.")?;
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        let mut filesystem = [0u16; 64];
-        let mut final_name = [0u16; 128];
-        // SAFETY: held read-only directory handle, initialized writable buffers.
-        let n = unsafe {
-            GetFinalPathNameByHandleW(
-                dir.as_raw_handle(),
-                final_name.as_mut_ptr(),
-                final_name.len() as u32,
-                VOLUME_NAME_GUID,
-            )
-        };
-        if n == 0
-            || n as usize >= final_name.len()
-            || !String::from_utf16(&final_name[..n as usize])
-                .ok()
-                .is_some_and(|s| {
-                    s.trim_end_matches('\\')
-                        .eq_ignore_ascii_case(guid.trim_end_matches('\\'))
-                })
+        // Request only the access needed for a read-only directory walk and
+        // metadata. Do not request GENERIC_READ's additional ACL/EA rights.
+        // Never follow a reparse point, and retain the existing no-delete share.
+        let file = OpenOptions::new()
+            .read(true)
+            .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(root)
+            .map_err(|_| Reason::RootOpen)?;
+        let dir = Dir::from_std_file(file);
+        let identity = root_handle_identity(&dir, &guid)?;
+        crate::volume::validate_local_folder(root).map_err(|_| Reason::VolumeChanged)?;
+        if !volume_guid(raw)
+            .map_err(|_| Reason::VolumeChanged)?
+            .eq_ignore_ascii_case(&guid)
         {
-            return Err("Identité du volume non confirmée.".into());
-        }
-        if unsafe { GetFileInformationByHandle(dir.as_raw_handle(), &mut info) } == 0
-            || unsafe {
-                GetVolumeInformationByHandleW(
-                    dir.as_raw_handle(),
-                    null_mut(),
-                    0,
-                    null_mut(),
-                    null_mut(),
-                    null_mut(),
-                    filesystem.as_mut_ptr(),
-                    filesystem.len() as u32,
-                )
-            } == 0
-        {
-            return Err("Identité du volume non confirmée.".into());
-        }
-        let end = filesystem
-            .iter()
-            .position(|v| *v == 0)
-            .ok_or("Système de fichiers inconnu.")?;
-        if String::from_utf16(&filesystem[..end]).ok().as_deref() != Some("NTFS")
-            || info.dwFileAttributes & 0x10 == 0
-            || crate::path_policy::forbidden_content_attributes(info.dwFileAttributes)
-        {
-            return Err("Volume NTFS local accessible requis.".into());
-        }
-        let file_id = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
-        if file_id == 0 {
-            return Err("Identité de racine indisponible.".into());
-        }
-        crate::volume::validate_local_folder(root)?;
-        if !volume_guid(raw)?.eq_ignore_ascii_case(&guid) {
-            return Err("Le volume a changé.".into());
+            return Err(Reason::VolumeChanged);
         }
         Ok((
             Self {
                 root: root.to_owned(),
                 guid,
-                identity: (info.dwVolumeSerialNumber as u64, file_id),
+                identity,
             },
             dir,
         ))
     }
     pub(crate) fn reopen(&self) -> Result<Dir, String> {
-        let (current, dir) = Self::observe(&self.root)?;
+        let (current, dir) =
+            Self::observe(&self.root).map_err(|reason| reason.message().to_owned())?;
         if current.root != self.root
             || current.identity != self.identity
             || !current.guid.eq_ignore_ascii_case(&self.guid)
@@ -139,12 +134,128 @@ impl VolumeBinding {
         }
         Ok(dir)
     }
+    /// Revalidate the held handle against this explicitly selected volume,
+    /// never grant this anchor policy to a descendant or generic folder.
+    pub(crate) fn verify_held_root(&self, dir: &Dir) -> Result<(u64, u64), String> {
+        use VolumeUnavailableReason as Reason;
+        let raw = self
+            .root
+            .to_str()
+            .ok_or_else(|| Reason::InvalidRoot.message().to_owned())?;
+        let verify_mapping = || {
+            crate::volume::validate_local_folder(&self.root)?;
+            if !volume_guid(raw)?.eq_ignore_ascii_case(&self.guid) {
+                return Err(Reason::VolumeChanged.message().to_owned());
+            }
+            Ok(())
+        };
+        verify_mapping()?;
+        let identity = root_handle_identity(dir, &self.guid).map_err(|r| r.message().to_owned())?;
+        if identity != self.identity {
+            return Err(Reason::RootIdentity.message().to_owned());
+        }
+        verify_mapping()?;
+        Ok(identity)
+    }
     pub(crate) fn root(&self) -> &Path {
         &self.root
     }
     pub(crate) fn identity(&self) -> (u64, u64) {
         self.identity
     }
+}
+#[cfg(windows)]
+fn root_handle_identity(dir: &Dir, guid: &str) -> Result<(u64, u64), VolumeUnavailableReason> {
+    use std::{os::windows::io::AsRawHandle, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
+        BY_HANDLE_FILE_INFORMATION, VOLUME_NAME_GUID,
+    };
+    use VolumeUnavailableReason as Reason;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    let mut filesystem = [0u16; 64];
+    let mut final_name = [0u16; 128];
+    // SAFETY: held read-only directory handle, initialized writable buffers.
+    let n = unsafe {
+        GetFinalPathNameByHandleW(
+            dir.as_raw_handle(),
+            final_name.as_mut_ptr(),
+            final_name.len() as u32,
+            VOLUME_NAME_GUID,
+        )
+    };
+    if n == 0
+        || n as usize >= final_name.len()
+        || !String::from_utf16(&final_name[..n as usize])
+            .ok()
+            .is_some_and(|s| root_guid_matches(&s, guid))
+    {
+        return Err(Reason::FinalGuid);
+    }
+    if unsafe { GetFileInformationByHandle(dir.as_raw_handle(), &mut info) } == 0 {
+        return Err(Reason::RootInfo);
+    }
+    if unsafe {
+        GetVolumeInformationByHandleW(
+            dir.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            filesystem.as_mut_ptr(),
+            filesystem.len() as u32,
+        )
+    } == 0
+    {
+        return Err(Reason::FilesystemInfo);
+    }
+    let end = filesystem
+        .iter()
+        .position(|v| *v == 0)
+        .ok_or(Reason::FilesystemInfo)?;
+    let filesystem = String::from_utf16(&filesystem[..end]).map_err(|_| Reason::FilesystemInfo)?;
+    let file_id = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
+    let identity = root_metadata_identity(
+        &filesystem,
+        info.dwFileAttributes,
+        info.dwVolumeSerialNumber,
+        file_id,
+    )?;
+    Ok(identity)
+}
+#[cfg(any(windows, test))]
+fn root_guid_matches(final_name: &str, guid: &str) -> bool {
+    final_name
+        .trim_end_matches('\\')
+        .eq_ignore_ascii_case(guid.trim_end_matches('\\'))
+}
+#[cfg(any(windows, test))]
+fn root_metadata_identity(
+    filesystem: &str,
+    attributes: u32,
+    serial: u32,
+    file_id: u64,
+) -> Result<(u64, u64), VolumeUnavailableReason> {
+    use VolumeUnavailableReason as Reason;
+    if filesystem != "NTFS" {
+        return Err(Reason::UnsupportedFormat);
+    }
+    // A real NTFS drive root is a directory anchor, not a catalog entry.
+    // ARM64 CI measured 0x16 (DIRECTORY | HIDDEN | SYSTEM). Only the
+    // GUID-verified local root handle may carry these flags. Descendants
+    // continue through the strict normal directory/content policies.
+    // Explicit allowlist also rejects devices, reparse, offline, encrypted,
+    // recall and unknown flags instead of interpreting them as ordinary.
+    const DIRECTORY: u32 = 0x10;
+    const ANCHOR_FLAGS: u32 = DIRECTORY | 0x1 | 0x2 | 0x4 | 0x20;
+    if attributes & DIRECTORY == 0 || attributes & !ANCHOR_FLAGS != 0 {
+        return Err(Reason::RootAttributes);
+    }
+    if file_id == 0 {
+        return Err(Reason::RootIdentity);
+    }
+    Ok((serial as u64, file_id))
 }
 #[cfg(windows)]
 fn volume_guid(root: &str) -> Result<String, String> {
@@ -287,14 +398,17 @@ impl NativeVolumeBrowseState {
                 .map(|(i, v)| {
                     let id = format!("volume-{generation}-{i}");
                     let binding = if v.filesystem.as_deref() == Some("NTFS") {
-                        VolumeBinding::observe(Path::new(&v.root)).ok()
+                        VolumeBinding::observe(Path::new(&v.root))
                     } else {
-                        None
+                        Err(VolumeUnavailableReason::UnsupportedFormat)
                     };
-                    let selectable = binding.is_some();
-                    if let Some((binding, _)) = binding {
-                        options.insert(id.clone(), binding);
-                    }
+                    let (selectable, unavailable_reason) = match binding {
+                        Ok((binding, _)) => {
+                            options.insert(id.clone(), binding);
+                            (true, None)
+                        }
+                        Err(reason) => (false, Some(reason)),
+                    };
                     VolumeOption {
                         id,
                         root: v.root,
@@ -302,6 +416,7 @@ impl NativeVolumeBrowseState {
                         filesystem: v.filesystem,
                         removable: v.removable,
                         selectable,
+                        unavailable_reason,
                     }
                 })
                 .collect();
@@ -511,6 +626,82 @@ impl Drop for VolumeSelectionPermit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn root_validation_reports_failure_without_accepting_unsafe_metadata() {
+        use VolumeUnavailableReason as Reason;
+        let guid = r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\";
+        assert!(root_guid_matches(guid, &guid.to_ascii_uppercase()));
+        assert!(root_guid_matches(guid.trim_end_matches('\\'), guid));
+        assert!(!root_guid_matches(&format!("{guid}folder"), guid));
+        assert!(!root_guid_matches(
+            r"\\?\Volume{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}\",
+            guid
+        ));
+        assert_eq!(root_metadata_identity("NTFS", 0x10, 4, 5), Ok((4, 5)));
+        assert_eq!(
+            root_metadata_identity("exFAT", 0x10, 4, 5),
+            Err(Reason::UnsupportedFormat)
+        );
+        assert_eq!(root_metadata_identity("NTFS", 0x16, 4, 5), Ok((4, 5)));
+        for flags in [0x11, 0x12, 0x14, 0x30, 0x36] {
+            assert_eq!(root_metadata_identity("NTFS", flags, 4, 5), Ok((4, 5)));
+        }
+        // Every other bit is rejected, including DEVICE, REPARSE and unknown.
+        for attr in [
+            0x40, 0x80, 0x100, 0x200, 0x400, 0x800, 0x1000, 0x2000, 0x4000, 0x8000, 0x10000,
+            0x40000, 0x400000, 0x80000000,
+        ] {
+            assert_eq!(
+                root_metadata_identity("NTFS", 0x10 | attr, 4, 5),
+                Err(Reason::RootAttributes)
+            );
+        }
+        assert_eq!(
+            root_metadata_identity("NTFS", 0, 4, 5),
+            Err(Reason::RootAttributes)
+        );
+        assert_eq!(
+            root_metadata_identity("NTFS", 0x10, 4, 0),
+            Err(Reason::RootIdentity)
+        );
+    }
+    #[cfg(windows)]
+    #[test]
+    fn native_ntfs_runner_root_binding_metadata_only() {
+        use std::path::{Component, Prefix};
+        let temp = std::env::temp_dir();
+        let letter = match temp.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => letter.to_ascii_uppercase(),
+                _ => panic!("Runner: un lecteur local est requis"),
+            },
+            _ => panic!("Runner: un lecteur local est requis"),
+        };
+        let root = PathBuf::from(format!("{}:\\", char::from(letter)));
+        // No listing, scan, profile discovery or content access.
+        let (binding, held) =
+            VolumeBinding::observe(&root).expect("Identité NTFS du lecteur de test");
+        assert!(binding.root() == root);
+        assert!(binding.identity().1 != 0);
+        let reopened = binding.reopen().expect("Réouverture de la même identité");
+        assert!(binding.verify_held_root(&held).unwrap() == binding.identity());
+        assert!(binding.verify_held_root(&reopened).unwrap() == binding.identity());
+        let mut wrong_id = binding.clone();
+        wrong_id.identity.1 ^= 1;
+        assert!(wrong_id.verify_held_root(&held).is_err());
+        let mut wrong_guid = binding.clone();
+        wrong_guid.guid = r"\\?\Volume{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}\".into();
+        assert!(wrong_guid.verify_held_root(&held).is_err());
+        let scope = VolumeScope::new(binding.root().to_owned(), binding.identity(), None);
+        let catalog = NativeCatalog::from_verified_volume(&binding, held, scope)
+            .expect("Catalogue de racine en lecture seule");
+        assert_eq!(catalog.breadcrumb(None).unwrap().len(), 1);
+        assert!(
+            catalog.checked_root_path().is_err(),
+            "Pas d'autorité d’écriture"
+        );
+        // Neither the real drive contents nor user profile are enumerated.
+    }
     #[test]
     fn forged_path_or_unissued_token_cannot_select_a_volume() {
         let state = NativeVolumeBrowseState::default();

@@ -76,14 +76,14 @@ function VolumeCard({volume}:{volume:NativeVolume}) {
     <header className="flex items-start justify-between gap-gutter-md">
       <div className="flex items-center gap-gutter-md">
         <span className="w-10 h-10 rounded bg-light-primary-container dark:bg-dark-primary-container text-accent flex items-center justify-center font-mono font-bold"><HardDrive className="w-5 h-5" aria-hidden="true"/></span>
-        <div className="min-w-0"><h2 className="font-title text-title-md break-all">{volume.name||volume.root}</h2><p className={mono+" "+muted+" break-all"}>{volume.root} • {volume.filesystem??"Système de fichiers inconnu"} • {volume.kind??"Type inconnu"}</p></div>
+        <div className="min-w-0"><h2 className="font-title text-title-md break-all">{volume.name||volume.root}</h2><p className={mono+" "+muted+" break-all"}>{volume.root} • {volume.filesystem??"Système de fichiers inconnu"} • {volume.kind??"Support SSD/HDD non identifié"}</p></div>
       </div>
       {percent!==null&&<span className={"px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-label-sm "+(percent>80?"text-light-warning dark:text-dark-warning":"text-light-success dark:text-dark-success")}>{percent.toLocaleString("fr-FR",{maximumFractionDigits:1})} %</span>}
     </header>
     <div className="flex flex-col gap-gutter-sm">
       <div className={"flex justify-between gap-gutter-md "+mono}><span>{used===null?"Utilisation indisponible":bytes(used)+" utilisés"}</span><span>{free===null?"Libre : indisponible":bytes(free)+" libres"} / {bytes(total)}</span></div>
       {percent!==null&&<div className="w-full h-2.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden" role="progressbar" aria-label="Occupation du volume" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}><div className="h-full bg-accent" style={{width:percent+"%"}}/></div>}
-      <p className={mono+" "+muted}>{volume.removable===null?"Type amovible inconnu":volume.removable?"Amovible":"Non amovible"}</p>
+      <p className={mono+" "+muted}>{volume.removable===null?"Type de lecteur inconnu":volume.removable?"Lecteur amovible":"Lecteur fixe (non amovible)"}</p>
     </div>
     <footer className={"flex items-center justify-between gap-gutter-md pt-gutter-md border-t border-light-outline-variant dark:border-dark-outline-variant text-label-sm "+muted}>SMART non disponible <a href="#/explorateur" className={secondary}>Ouvrir l’explorateur</a></footer>
   </article>;
@@ -91,7 +91,7 @@ function VolumeCard({volume}:{volume:NativeVolume}) {
 function DrivePanel({state}:{state:NativeState}) {
   const [filter,setFilter]=useState("all");
   const volumes=state.volumes??[];
-  const filters=[["all","Tous"],["fixed","Non amovibles"],["removable","Amovibles"],["unknown","Type inconnu"]] as const;
+  const filters=[["all","Tous"],["fixed","Non amovibles"],["removable","Amovibles"],["unknown","Amovibilité inconnue"]] as const;
   const matches=(volume:NativeVolume,key:string)=>key==="all"||(key==="fixed"&&volume.removable===false)||(key==="removable"&&volume.removable===true)||(key==="unknown"&&volume.removable===null);
   const shown=volumes.filter(volume=>matches(volume,filter));
   return <>

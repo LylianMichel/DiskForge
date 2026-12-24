@@ -11,12 +11,13 @@ test("FileForge volumes : inventaire seul, sélection confirmée, catalogue et s
   globalThis.IS_REACT_ACT_ENVIRONMENT=true;
   const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
   let root,options=0,selections=[],reads=[],fileReads=[],cancelled=0,hashes=0,snapshotCalls=[],statusD="running",cancelC=true;
-  const c={id:"volume-1-0",root:"C:\\",name:"Système",filesystem:"NTFS",removable:false,selectable:true};
-  const d={id:"volume-1-1",root:"D:\\",name:"Données",filesystem:"NTFS",removable:false,selectable:true};
-  const usb={id:"volume-1-2",root:"E:\\",name:"USB",filesystem:"exFAT",removable:true,selectable:false};
+  const c={id:"volume-1-0",root:"C:\\",name:"Système",filesystem:"NTFS",removable:false,selectable:true,unavailable_reason:null};
+  const d={id:"volume-1-1",root:"D:\\",name:"Données",filesystem:"NTFS",removable:false,selectable:true,unavailable_reason:null};
+  const usb={id:"volume-1-2",root:"E:\\",name:"USB",filesystem:"exFAT",removable:true,selectable:false,unavailable_reason:"unsupported_format"};
+  const blocked={id:"volume-1-3",root:"F:\\",name:"Racine bloquée",filesystem:"NTFS",removable:false,selectable:false,unavailable_reason:"final_guid"};
   const items=(id,letter)=>[{entry_ref:{root_id:id,id:"folder"},display_path:letter+"Documents",kind:"directory",size_bytes:null,modified_unix_seconds:null},{entry_ref:{root_id:id,id:"file"},display_path:letter+"asset.txt",kind:"file",size_bytes:3,modified_unix_seconds:null}];
   const nativeVolumes={
-    options:async()=>{options++;return [c,d,usb];},
+    options:async()=>{options++;return [c,d,usb,blocked];},
     select:async(...args)=>{
       assert.equal(args.length,1);selections.push(args[0]);
       if(args[0]===c.id){if(cancelC)return null;return {root_id:"root-91",root:c.root,scan:{scan_id:91,root:c.root},profile_included:true};}
@@ -41,12 +42,12 @@ test("FileForge volumes : inventaire seul, sélection confirmée, catalogue et s
   try{
     const {default:App}=await server.ssrLoadModule("/src/App.tsx");
     const {checkedOptions,checkedVolumeSelection}=await server.ssrLoadModule("/src/stitch/volumeBrowseApi.ts");
-    assert.throws(()=>checkedOptions([c,c]));assert.throws(()=>checkedOptions([{...usb,selectable:true}]));
+    assert.throws(()=>checkedOptions([c,c]));assert.throws(()=>checkedOptions([{...usb,selectable:true}]));assert.throws(()=>checkedOptions([{...c,unavailable_reason:"root_open"}]));assert.throws(()=>checkedOptions([{...blocked,unavailable_reason:null}]));assert.throws(()=>checkedOptions([{...blocked,unavailable_reason:"toString"}]));assert.throws(()=>checkedOptions([{...blocked,unavailable_reason:"raw internal error"}]));
     assert.throws(()=>checkedVolumeSelection({root_id:"root-1",root:c.root,scan:{scan_id:1,root:d.root},profile_included:false},c.root));
     root=createRoot(document.getElementById("root"));await act(async()=>root.render(React.createElement(App,{adapter:api})));
     assert.equal(options,0);assert.deepEqual(selections,[]);assert.deepEqual(snapshotCalls,[]);
     await navigate("disques");assert.equal(options,1);assert.deepEqual(selections,[]);assert.deepEqual(reads,[]);assert.deepEqual(snapshotCalls,[]);
-    assert.equal(button("USB",panel()).disabled,true);await click("Système",panel());assert.deepEqual(selections,[c.id]);assert.deepEqual(snapshotCalls,[]);
+    assert.equal(button("USB",panel()).disabled,true);assert.match(button("USB",panel()).textContent,/Format NTFS local requis/);assert.equal(button("Racine bloquée",panel()).disabled,true);assert.match(button("Racine bloquée",panel()).textContent,/Identité du volume par handle non confirmée/);await click("Système",panel());assert.deepEqual(selections,[c.id]);assert.deepEqual(snapshotCalls,[]);
     cancelC=false;await click("Système",panel());await act(async()=>window.dispatchEvent(new Event("hashchange")));
     assert.equal(location.hash,"#/explorateur");assert.ok(panel().textContent.includes("Dossiers personnels conventionnels"));assert.deepEqual(selections,[c.id,c.id]);
     assert.ok(snapshotCalls.every(id=>id===91)&&snapshotCalls.length>0);assert.ok(reads.some(r=>r.root_id==="root-91"));assert.ok(fileReads.some(([id])=>id===91));assert.match(document.body.textContent,/Rapport partiel/);
