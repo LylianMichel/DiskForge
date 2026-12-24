@@ -294,6 +294,54 @@ impl MetadataStore {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn download_info(
+        &self,
+        owner: &AccountId,
+        id: &FileId,
+    ) -> Result<
+        (
+            DisplayName,
+            BlobId,
+            u64,
+            diskforge_domain::syncforge::sync_contract::Digest,
+        ),
+        MetadataError,
+    > {
+        // Only a published, committed object of the exact owner. Missing,
+        // foreign, uncommitted and ambiguous versions all refuse.
+        let mut stmt=self.db.prepare("SELECT f.label, v.blob_id, f.size_bytes, v.hash_label FROM files f INNER JOIN folders d ON d.id=f.folder INNER JOIN versions v ON v.file_id=f.id INNER JOIN uploads u ON u.blob_id=v.blob_id AND u.owner=d.owner AND u.folder=d.id AND u.expected_bytes=f.size_bytes WHERE f.id=?1 AND d.owner=?2 AND u.state='committed' LIMIT 2").map_err(|_|MetadataError::Unavailable)?;
+        let mut rows = stmt
+            .query(params![id.as_str(), owner.as_str()])
+            .map_err(|_| MetadataError::Unavailable)?;
+        let row = rows
+            .next()
+            .map_err(|_| MetadataError::Unavailable)?
+            .ok_or(MetadataError::Refused)?;
+        let label: String = row.get(0).map_err(|_| MetadataError::Unavailable)?;
+        let blob: String = row.get(1).map_err(|_| MetadataError::Unavailable)?;
+        let bytes: i64 = row.get(2).map_err(|_| MetadataError::Unavailable)?;
+        let hash: String = row.get(3).map_err(|_| MetadataError::Unavailable)?;
+        if rows
+            .next()
+            .map_err(|_| MetadataError::Unavailable)?
+            .is_some()
+        {
+            return Err(MetadataError::Refused);
+        }
+        let bytes = u64::try_from(bytes).map_err(|_| MetadataError::Unavailable)?;
+        if bytes > MAX_BLOB_BYTES {
+            return Err(MetadataError::Unavailable);
+        }
+        Ok((
+            DisplayName::new(&label).map_err(|_| MetadataError::Unavailable)?,
+            BlobId::new(&blob).map_err(|_| MetadataError::Unavailable)?,
+            bytes,
+            diskforge_domain::syncforge::sync_contract::Digest::new(&hash)
+                .map_err(|_| MetadataError::Unavailable)?,
+        ))
+    }
+
     // Private SQL boundary. Request adapter must derive owner from valid session
     // and never accept owner IDs from the frontend as authority.
     pub(crate) fn roots(&self, owner: &AccountId) -> Result<Vec<FolderRow>, MetadataError> {
