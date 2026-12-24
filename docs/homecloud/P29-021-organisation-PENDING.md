@@ -13,4 +13,4 @@ suppression. #108/#109/#113 historiques.
 Recette isolée : dossiers imbriqués, rename/move, IDOR, traversal,
 cycle, collision cross-type, révision stale, déplacement et lecture
 du fichier inchangé. Pas de service/IPC/DA active, ni PostgreSQL ou
-Windows validés. Tests en cours, gate DEV PENDING.
+Windows validés. 25/25 tests crate réels réussis sous Linux (Rust release, SQLite CFLAGS=-O0 après reset cloud), fmt et diff-check propres. Gate DEV PENDING.
