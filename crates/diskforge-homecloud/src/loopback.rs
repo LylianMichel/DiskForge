@@ -2,6 +2,7 @@
 //! no desktop IPC, registration route, path access or request logging.
 use crate::{
     durable::{read_transport_material, DurableService},
+    rate_limit::{RateLimiter, RateRefusal, RequestClass},
     storage_service::{StorageError, StorageService},
 };
 use axum::{
@@ -11,7 +12,7 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use diskforge_domain::{
     homecloud::contract::{AccountId, DisplayName, FileId, FolderId},
@@ -33,7 +34,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
     path::Path,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::{
     net::TcpListener,
@@ -46,7 +47,6 @@ use zeroize::Zeroizing;
 
 const MAX_UPLOAD: usize = 1024 * 1024;
 const MAX_CONNECTIONS: usize = 4;
-const MAX_LOGIN_PER_MINUTE: usize = 12;
 const REQUEST_LIMIT: Duration = Duration::from_secs(15);
 const HEADER_LIMIT: Duration = Duration::from_secs(5);
 
@@ -60,7 +60,7 @@ pub enum LoopbackError {
 struct Api {
     store: Arc<Mutex<DurableService>>,
     worker: Arc<Semaphore>,
-    logins: Arc<Mutex<(Instant, usize)>>,
+    limiter: Arc<Mutex<RateLimiter>>,
     address: SocketAddr,
 }
 type ApiResult = Result<Response, StatusCode>;
@@ -85,20 +85,6 @@ impl Api {
         })
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-    }
-    fn login_budget(&self) -> Result<(), StatusCode> {
-        let mut budget = self
-            .logins
-            .lock()
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        if budget.0.elapsed() >= Duration::from_secs(60) {
-            *budget = (Instant::now(), 0);
-        }
-        if budget.1 >= MAX_LOGIN_PER_MINUTE {
-            return Err(StatusCode::TOO_MANY_REQUESTS);
-        }
-        budget.1 += 1;
-        Ok(())
     }
 }
 fn reject_storage(e: StorageError) -> StatusCode {
@@ -151,24 +137,36 @@ fn bearer(headers: &HeaderMap) -> Result<Zeroizing<[u8; 32]>, StatusCode> {
     }
     Ok(bytes)
 }
-async fn boundary(
-    State(api): State<Api>,
-    request: Request<axum::body::Body>,
-    next: Next,
-) -> Response {
-    // Reject DNS-rebinding/browser requests, query secrets, cookies, and any
-    // supplied Host other than the exact loopback address that was bound.
-    let headers = request.headers();
-    let expected = api.address.to_string();
-    if request.uri().query().is_some()
-        || request.uri().authority().is_some()
-        || headers.contains_key("origin")
-        || headers.contains_key("cookie")
-        || exactly_one(headers, "host").ok() != Some(expected.as_str())
-    {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let mut response = next.run(request).await;
+// Private extension populated only from the accepted TCP socket. An HTTP
+// header cannot create or change this value.
+#[derive(Clone, Copy)]
+struct AcceptedPeer(SocketAddr);
+
+fn admission(
+    limiter: &Mutex<RateLimiter>,
+    request: &Request<axum::body::Body>,
+) -> Result<(), StatusCode> {
+    let peer = request
+        .extensions()
+        .get::<AcceptedPeer>()
+        .filter(|peer| peer.0.ip().is_loopback())
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let class = if request.uri().path() == "/v1/login" {
+        RequestClass::Authentication
+    } else {
+        RequestClass::Content
+    };
+    limiter
+        .lock()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .admit(peer.0.ip(), class)
+        .map_err(|error| match error {
+            RateRefusal::Limited => StatusCode::TOO_MANY_REQUESTS,
+            RateRefusal::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        })
+}
+
+fn private_response(mut response: Response) -> Response {
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
@@ -180,6 +178,38 @@ async fn boundary(
     response
 }
 
+async fn boundary(
+    State(api): State<Api>,
+    request: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    // Admission precedes Host validation, body extraction, Argon2 and all
+    // storage operations. Malformed requests and unknown routes still count.
+    // Forwarded and X-Forwarded-For are deliberately never consulted.
+    if let Err(status) = admission(&api.limiter, &request) {
+        let mut response = status.into_response();
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, header::HeaderValue::from_static("60"));
+        }
+        return private_response(response);
+    }
+    // Reject DNS-rebinding/browser requests, query secrets, cookies, and any
+    // supplied Host other than the exact loopback address that was bound.
+    let headers = request.headers();
+    let expected = api.address.to_string();
+    if request.uri().query().is_some()
+        || request.uri().authority().is_some()
+        || headers.contains_key("origin")
+        || headers.contains_key("cookie")
+        || exactly_one(headers, "host").ok() != Some(expected.as_str())
+    {
+        return private_response(StatusCode::BAD_REQUEST.into_response());
+    }
+    private_response(next.run(request).await)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Login {
@@ -187,7 +217,6 @@ struct Login {
     password: String,
 }
 async fn login(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> ApiResult {
-    api.login_budget()?;
     if exactly_one(&headers, "content-type")? != "application/json" {
         return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
@@ -383,7 +412,7 @@ impl LoopbackServer {
         let api = Api {
             store: Arc::new(Mutex::new(store)),
             worker: Arc::new(Semaphore::new(1)),
-            logins: Arc::new(Mutex::new((Instant::now(), 0))),
+            limiter: Arc::new(Mutex::new(RateLimiter::default())),
             address,
         };
         Ok(Self {
@@ -410,7 +439,7 @@ impl LoopbackServer {
                     if !peer.ip().is_loopback(){continue;}
                     let Ok(permit)=permits.clone().try_acquire_owned() else{continue;};
                     let acceptor=self.acceptor.clone();
-                    let router=self.router.clone();
+                    let router=self.router.clone().layer(Extension(AcceptedPeer(peer)));
                     tasks.spawn(async move{
                         let _permit=permit;
                         if let Ok(Ok(stream))=timeout(HEADER_LIMIT,acceptor.accept(stream)).await{
@@ -426,5 +455,45 @@ impl LoopbackServer {
         // dropping the store; do not pretend cancellation rolls back commits.
         while tasks.join_next().await.is_some() {}
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    #[test]
+    fn rejects_missing_nonloopback_and_poisoned_peer_context() {
+        let limiter = Mutex::new(RateLimiter::default());
+        let mut request = Request::builder()
+            .uri("/v1/login")
+            .header("Forwarded", "for=127.0.0.1")
+            .header("X-Forwarded-For", "127.0.0.1")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(
+            admission(&limiter, &request),
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        );
+        request
+            .extensions_mut()
+            .insert(AcceptedPeer("192.0.2.1:1234".parse().unwrap()));
+        assert_eq!(
+            admission(&limiter, &request),
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        );
+        request
+            .extensions_mut()
+            .insert(AcceptedPeer("127.0.0.1:1234".parse().unwrap()));
+        assert_eq!(admission(&limiter, &request), Ok(()));
+        // A panic while holding the limiter must never silently reset it.
+        assert!(std::panic::catch_unwind(|| {
+            let _guard = limiter.lock().unwrap();
+            panic!("fixture poison");
+        })
+        .is_err());
+        assert_eq!(
+            admission(&limiter, &request),
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        );
     }
 }
