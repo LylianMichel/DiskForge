@@ -1,0 +1,4 @@
+//! Offline SyncForge wire projection. No transport, native access or effects.
+//! Integration waits for #151 and reviewed S15 contracts.
+mod wire;
+pub use wire::*;
