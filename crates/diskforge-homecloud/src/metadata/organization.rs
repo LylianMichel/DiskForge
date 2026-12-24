@@ -64,7 +64,7 @@ pub(super) fn file_observation(
     owner: &AccountId,
     id: &FileId,
 ) -> Result<FileObservation, OrganizationError> {
-    let row:Option<(String,String,i64)>=db.query_row("SELECT f.folder,f.label,f.revision FROM files f INNER JOIN folders d ON d.id=f.folder WHERE f.id=?1 AND d.owner=?2",params![id.as_str(),owner.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|OrganizationError::Unavailable)?;
+    let row:Option<(String,String,i64)>=db.query_row("SELECT f.folder,f.label,f.revision FROM files f INNER JOIN folders d ON d.id=f.folder WHERE f.id=?1 AND d.owner=?2 AND f.trashed=0",params![id.as_str(),owner.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|OrganizationError::Unavailable)?;
     let (folder, label, r) = row.ok_or(OrganizationError::Refused)?;
     Ok(FileObservation {
         id: id.clone(),
@@ -106,7 +106,7 @@ pub(super) fn check_collision(
         return Err(OrganizationError::Collision);
     }
     if let Some(parent) = parent {
-        let file:Option<u8>=db.query_row("SELECT 1 FROM files f INNER JOIN folders d ON d.id=f.folder WHERE d.owner=?1 AND f.folder=?2 AND f.label_key=?3 AND (?4 IS NULL OR f.id<>?4) LIMIT 1",params![owner.as_str(),parent.as_str(),key,except_file.map(FileId::as_str)],|r|r.get(0)).optional().map_err(|_|OrganizationError::Unavailable)?;
+        let file:Option<u8>=db.query_row("SELECT 1 FROM files f INNER JOIN folders d ON d.id=f.folder WHERE d.owner=?1 AND f.folder=?2 AND f.trashed=0 AND f.label_key=?3 AND (?4 IS NULL OR f.id<>?4) LIMIT 1",params![owner.as_str(),parent.as_str(),key,except_file.map(FileId::as_str)],|r|r.get(0)).optional().map_err(|_|OrganizationError::Unavailable)?;
         if file.is_some() {
             return Err(OrganizationError::Collision);
         }

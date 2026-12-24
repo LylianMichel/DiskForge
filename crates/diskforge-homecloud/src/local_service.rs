@@ -158,6 +158,32 @@ impl LocalService {
         self.metadata.browse(&owner, request)
     }
 
+    pub fn list_versions(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+    ) -> Result<Vec<crate::metadata::VersionObservation>, OrganizationError> {
+        let owner = self.organization_owner(bearer)?;
+        self.metadata.list_versions(&owner, file)
+    }
+    pub fn list_trash(
+        &mut self,
+        bearer: &[u8],
+    ) -> Result<Vec<crate::metadata::TrashObservation>, OrganizationError> {
+        let owner = self.organization_owner(bearer)?;
+        self.metadata.list_trash(&owner)
+    }
+    pub fn trash_file(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+        revision: u64,
+        confirmed: bool,
+    ) -> Result<crate::metadata::TrashObservation, OrganizationError> {
+        let owner = self.organization_owner(bearer)?;
+        self.metadata.trash_file(&owner, file, revision, confirmed)
+    }
+
     pub fn logout(&mut self, bearer: &[u8]) -> Result<(), LocalError> {
         Ok(self.sessions.logout(bearer)?)
     }

@@ -99,6 +99,7 @@ struct PendingTransfer {
     folder: FolderId,
     label: DisplayName,
     expected_hash: Digest,
+    version_target: Option<(FileId, u64)>,
     stage: PendingBlob,
 }
 
@@ -182,6 +183,81 @@ impl StorageService {
         self.local.browse_catalog(bearer, request)
     }
 
+    pub fn list_versions(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+    ) -> Result<Vec<crate::metadata::VersionObservation>, OrganizationError> {
+        self.local.list_versions(bearer, file)
+    }
+    pub fn list_trash(
+        &mut self,
+        bearer: &[u8],
+    ) -> Result<Vec<crate::metadata::TrashObservation>, OrganizationError> {
+        self.local.list_trash(bearer)
+    }
+    pub fn trash_file(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+        revision: u64,
+        confirmed: bool,
+    ) -> Result<crate::metadata::TrashObservation, OrganizationError> {
+        self.local.trash_file(bearer, file, revision, confirmed)
+    }
+
+    pub fn begin_version_upload(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+        revision: u64,
+        size: u64,
+        expected_hash: &str,
+    ) -> Result<UploadProgress, StorageError> {
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(LocalError::from)?;
+        let observed = self
+            .local
+            .metadata
+            .observe_file(&owner, file)
+            .map_err(|_| StorageError::Refused)?;
+        if observed.revision != revision {
+            return Err(StorageError::Refused);
+        }
+        self.local
+            .metadata
+            .list_versions(&owner, file)
+            .map_err(|_| StorageError::Refused)?;
+        let hash = Digest::new(expected_hash).map_err(|_| StorageError::Refused)?;
+        let id = BlobStore::fresh_id()?;
+        self.local
+            .metadata
+            .reserve_upload(&owner, &observed.folder, &id, size)?;
+        let mut stage = self.blobs.stage(id.clone(), size)?;
+        let prefix_sha256 = self.blobs.prefix_proof(&mut stage)?;
+        let progress = UploadProgress {
+            reference: UploadRef(id.clone()),
+            received: 0,
+            expected: size,
+            prefix_sha256,
+        };
+        self.pending.insert(
+            id,
+            PendingTransfer {
+                owner,
+                folder: observed.folder,
+                label: observed.label,
+                expected_hash: hash,
+                version_target: Some((file.clone(), revision)),
+                stage,
+            },
+        );
+        Ok(progress)
+    }
+
     pub fn logout(&mut self, bearer: &[u8]) -> Result<(), StorageError> {
         Ok(self.local.logout(bearer)?)
     }
@@ -261,6 +337,7 @@ impl StorageService {
                 folder: folder.clone(),
                 label,
                 expected_hash: hash,
+                version_target: None,
                 stage,
             },
         );
@@ -351,18 +428,31 @@ impl StorageService {
             return Err(StorageError::Refused);
         }
 
-        let file =
-            FileId::new(BlobStore::fresh_id()?.as_str()).map_err(|_| StorageError::Unavailable)?;
         let version = VersionId::new(BlobStore::fresh_id()?.as_str())
             .map_err(|_| StorageError::Unavailable)?;
-        self.local.metadata.commit_verified_upload(
-            &owner,
-            &folder,
-            &pending.label,
-            &file,
-            &version,
-            verified,
-        )?;
+        let file = if let Some((file, revision)) = pending.version_target {
+            self.local
+                .metadata
+                .commit_new_version(&owner, &file, revision, &version, verified)
+                .map_err(|error| match error {
+                    OrganizationError::Limit => StorageError::Limit,
+                    OrganizationError::Unavailable => StorageError::Unavailable,
+                    _ => StorageError::Refused,
+                })?;
+            file
+        } else {
+            let file = FileId::new(BlobStore::fresh_id()?.as_str())
+                .map_err(|_| StorageError::Unavailable)?;
+            self.local.metadata.commit_verified_upload(
+                &owner,
+                &folder,
+                &pending.label,
+                &file,
+                &version,
+                verified,
+            )?;
+            file
+        };
         Ok(UploadResult {
             file,
             size_bytes: size,
@@ -1007,5 +1097,112 @@ pub(crate) mod tests {
             .unwrap()
             .items
             .is_empty());
+    }
+    #[test]
+    fn version_upload_and_confirmed_trash_preserve_all_blobs_and_quota() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let initial = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "history.txt",
+                3,
+                proof(b"old").as_str(),
+                &mut &b"old"[..],
+            )
+            .unwrap();
+        let observed = service.observe_file(ta.bearer(), &initial.file).unwrap();
+        assert_eq!(
+            service.begin_version_upload(
+                tb.bearer(),
+                &initial.file,
+                observed.revision,
+                3,
+                proof(b"new").as_str()
+            ),
+            Err(StorageError::Refused)
+        );
+        let next = service
+            .begin_version_upload(
+                ta.bearer(),
+                &initial.file,
+                observed.revision,
+                3,
+                proof(b"new").as_str(),
+            )
+            .unwrap();
+        service
+            .append_upload(
+                ta.bearer(),
+                &next.reference,
+                0,
+                &next.prefix_sha256,
+                &mut &b"new"[..],
+            )
+            .unwrap();
+        assert_eq!(
+            service
+                .finish_upload(ta.bearer(), &next.reference)
+                .unwrap()
+                .file,
+            initial.file
+        );
+        let versions = service.list_versions(ta.bearer(), &initial.file).unwrap();
+        assert_eq!(versions.len(), 2);
+        assert!(!versions[0].current);
+        assert!(versions[1].current);
+        let mut out = Vec::new();
+        service
+            .download(ta.bearer(), &initial.file, &mut out)
+            .unwrap();
+        assert_eq!(out, b"new");
+        let obs = service.observe_file(ta.bearer(), &initial.file).unwrap();
+        assert_eq!(
+            service.trash_file(tb.bearer(), &initial.file, obs.revision, true),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.trash_file(ta.bearer(), &initial.file, obs.revision, false),
+            Err(OrganizationError::Refused)
+        );
+        assert_eq!(
+            service.trash_file(ta.bearer(), &initial.file, observed.revision, true),
+            Err(OrganizationError::Stale)
+        );
+        let trash = service
+            .trash_file(ta.bearer(), &initial.file, obs.revision, true)
+            .unwrap();
+        assert_eq!(trash.file.id, initial.file);
+        assert_eq!(service.files(ta.bearer(), &fa), Ok(FolderView::Empty));
+        assert_eq!(service.list_trash(ta.bearer()).unwrap().len(), 1);
+        assert!(service.list_trash(tb.bearer()).unwrap().is_empty());
+        assert_eq!(
+            service.list_versions(ta.bearer(), &initial.file).unwrap(),
+            versions
+        );
+        assert_eq!(
+            service.list_versions(tb.bearer(), &initial.file),
+            Err(OrganizationError::Refused)
+        );
+        let mut rejected = Vec::new();
+        assert_eq!(
+            service.download(ta.bearer(), &initial.file, &mut rejected),
+            Err(StorageError::Refused)
+        );
+        assert!(rejected.is_empty());
+        let mut blobs: Vec<_> = std::fs::read_dir(&root.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| std::fs::read(e.path()).unwrap())
+            .collect();
+        blobs.sort();
+        assert_eq!(blobs, vec![b"new".to_vec(), b"old".to_vec()]);
+        assert_eq!(
+            service.begin_upload(ta.bearer(), &fa, "quota.txt", 59, proof(b"x").as_str()),
+            Err(StorageError::Limit)
+        );
     }
 }

@@ -13,6 +13,9 @@ const MIGRATION: &str = include_str!("../migrations/001_metadata_sqlite.sql");
 const QUOTA_MIGRATION: &str = include_str!("../migrations/002_upload_quota_sqlite.sql");
 const ORG_MIGRATION: &str = include_str!("../migrations/003_organization_sqlite.sql");
 mod catalog;
+mod lifecycle;
+pub use lifecycle::{TrashObservation, VersionObservation};
+const LIFECYCLE_MIGRATION: &str = include_str!("../migrations/004_versions_trash_sqlite.sql");
 mod organization;
 pub use catalog::{CatalogItem, CatalogPage, CatalogRef, CatalogRequest};
 pub use organization::{FileObservation, FolderObservation, OrganizationError};
@@ -62,7 +65,7 @@ impl MetadataStore {
             tx.execute_batch(MIGRATION)
                 .map_err(|_| MetadataError::Unavailable)?;
             tx.commit().map_err(|_| MetadataError::Unavailable)?;
-        } else if !(1..=3).contains(&version) {
+        } else if !(1..=4).contains(&version) {
             return Err(MetadataError::Refused);
         }
         if version <= 1 {
@@ -74,6 +77,12 @@ impl MetadataStore {
         if version <= 2 {
             let tx = db.transaction().map_err(|_| MetadataError::Unavailable)?;
             tx.execute_batch(ORG_MIGRATION)
+                .map_err(|_| MetadataError::Unavailable)?;
+            tx.commit().map_err(|_| MetadataError::Unavailable)?;
+        }
+        if version <= 3 {
+            let tx = db.transaction().map_err(|_| MetadataError::Unavailable)?;
+            tx.execute_batch(LIFECYCLE_MIGRATION)
                 .map_err(|_| MetadataError::Unavailable)?;
             tx.commit().map_err(|_| MetadataError::Unavailable)?;
         }
@@ -137,13 +146,19 @@ impl MetadataStore {
             params![id.as_str(), folder.as_str(), label.as_str(), label.as_str().to_ascii_lowercase(), size_bytes.map(|size| size as i64)],
         ).map_err(|_| MetadataError::Refused)?;
         tx.execute(
-            "INSERT INTO versions(id, file_id, blob_id, hash_label) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO versions(id, file_id, blob_id, hash_label, size_bytes) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 version.as_str(),
                 id.as_str(),
                 blob.as_str(),
-                hash_label.map(Digest::as_str)
+                hash_label.map(Digest::as_str),
+                size_bytes.map(|n|n as i64)
             ],
+        )
+        .map_err(|_| MetadataError::Refused)?;
+        tx.execute(
+            "UPDATE files SET current_version=?1 WHERE id=?2",
+            params![version.as_str(), id.as_str()],
         )
         .map_err(|_| MetadataError::Refused)?;
         tx.commit().map_err(|_| MetadataError::Unavailable)?;
@@ -288,13 +303,19 @@ impl MetadataStore {
         )
         .map_err(|_| MetadataError::Refused)?;
         tx.execute(
-            "INSERT INTO versions(id,file_id,blob_id,hash_label) VALUES (?1,?2,?3,?4)",
+            "INSERT INTO versions(id,file_id,blob_id,hash_label,size_bytes) VALUES (?1,?2,?3,?4,?5)",
             params![
                 version.as_str(),
                 file_id.as_str(),
                 verified.id().as_str(),
-                verified.hash().as_str()
+                verified.hash().as_str(),
+                i64::try_from(verified.bytes()).map_err(|_|MetadataError::Unavailable)?
             ],
+        )
+        .map_err(|_| MetadataError::Refused)?;
+        tx.execute(
+            "UPDATE files SET current_version=?1 WHERE id=?2",
+            params![version.as_str(), file_id.as_str()],
         )
         .map_err(|_| MetadataError::Refused)?;
         let changed=tx.execute("UPDATE uploads SET state='committed' WHERE blob_id=?1 AND owner=?2 AND state='reserved'",params![verified.id().as_str(),owner.as_str()]).map_err(|_|MetadataError::Unavailable)?;
@@ -321,7 +342,7 @@ impl MetadataStore {
     > {
         // Only a published, committed object of the exact owner. Missing,
         // foreign, uncommitted and ambiguous versions all refuse.
-        let mut stmt=self.db.prepare("SELECT f.label, v.blob_id, f.size_bytes, v.hash_label FROM files f INNER JOIN folders d ON d.id=f.folder INNER JOIN versions v ON v.file_id=f.id INNER JOIN uploads u ON u.blob_id=v.blob_id AND u.owner=d.owner AND u.folder=d.id AND u.expected_bytes=f.size_bytes WHERE f.id=?1 AND d.owner=?2 AND u.state='committed' LIMIT 2").map_err(|_|MetadataError::Unavailable)?;
+        let mut stmt=self.db.prepare("SELECT f.label, v.blob_id, f.size_bytes, v.hash_label FROM files f INNER JOIN folders d ON d.id=f.folder INNER JOIN versions v ON v.file_id=f.id INNER JOIN uploads u ON u.blob_id=v.blob_id AND u.owner=d.owner AND u.folder=d.id AND u.expected_bytes=v.size_bytes WHERE f.id=?1 AND d.owner=?2 AND f.trashed=0 AND f.current_version=v.id AND f.size_bytes=v.size_bytes AND u.state='committed' LIMIT 2").map_err(|_|MetadataError::Unavailable)?;
         let mut rows = stmt
             .query(params![id.as_str(), owner.as_str()])
             .map_err(|_| MetadataError::Unavailable)?;
@@ -396,7 +417,7 @@ impl MetadataStore {
             return Err(MetadataError::Refused);
         }
         let mut stmt = self.db.prepare(
-            "SELECT f.id, f.label, f.size_bytes FROM files f INNER JOIN folders d ON d.id=f.folder WHERE f.folder=?1 AND d.owner=?2 ORDER BY f.id LIMIT 129"
+            "SELECT f.id, f.label, f.size_bytes FROM files f INNER JOIN folders d ON d.id=f.folder WHERE f.folder=?1 AND d.owner=?2 AND f.trashed=0 ORDER BY f.id LIMIT 129"
         ).map_err(|_| MetadataError::Unavailable)?;
         let mut rows = stmt
             .query(params![folder.as_str(), owner.as_str()])

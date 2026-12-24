@@ -11,7 +11,7 @@ const MAX_OFFSET: u64 = 4096;
 const ENTRIES:&str="WITH entries AS (
  SELECT 'folder' AS kind,id,label,label_key,revision,NULL AS size FROM folders WHERE owner=?1 AND parent IS ?2
  UNION ALL
- SELECT 'file',f.id,f.label,f.label_key,f.revision,f.size_bytes FROM files f INNER JOIN folders d ON d.id=f.folder WHERE d.owner=?1 AND f.folder IS ?2
+ SELECT 'file',f.id,f.label,f.label_key,f.revision,f.size_bytes FROM files f INNER JOIN folders d ON d.id=f.folder WHERE d.owner=?1 AND f.folder IS ?2 AND f.trashed=0
 )";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CatalogRef {
