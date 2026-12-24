@@ -18,3 +18,6 @@ pub mod shares;
 
 #[cfg(target_os = "linux")]
 pub mod share_audit;
+
+#[cfg(target_os = "linux")]
+mod backup;

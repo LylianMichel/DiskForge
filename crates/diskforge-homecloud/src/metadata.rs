@@ -95,6 +95,104 @@ impl MetadataStore {
         Ok(Self { db })
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn backup_inventory(&self) -> Result<Vec<crate::backup::BlobRecord>, MetadataError> {
+        use diskforge_domain::syncforge::sync_contract::Digest;
+        let integrity: String = self
+            .db
+            .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        if integrity != "ok" {
+            return Err(MetadataError::Refused);
+        }
+        let fk: Option<i64> = self
+            .db
+            .query_row("SELECT 1 FROM pragma_foreign_key_check LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|_| MetadataError::Unavailable)?;
+        if fk.is_some() {
+            return Err(MetadataError::Refused);
+        }
+        let bad:i64=self.db.query_row("SELECT count(*) FROM files f LEFT JOIN versions v ON v.id=f.current_version AND v.file_id=f.id WHERE v.id IS NULL OR v.size_bytes IS NULL OR v.size_bytes<>f.size_bytes OR f.size_bytes IS NULL",[],|r|r.get(0)).map_err(|_|MetadataError::Unavailable)?;
+        if bad != 0 {
+            return Err(MetadataError::Refused);
+        }
+        let count: i64 = self
+            .db
+            .query_row("SELECT count(*) FROM uploads", [], |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        if !(0..=MAX_UPLOAD_ROWS).contains(&count) {
+            return Err(MetadataError::Refused);
+        }
+        let versions: i64 = self
+            .db
+            .query_row("SELECT count(*) FROM versions", [], |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        if count != versions {
+            return Err(MetadataError::Refused);
+        }
+        let mut stmt=self.db.prepare("SELECT u.blob_id,u.expected_bytes,v.hash_label FROM uploads u JOIN versions v ON v.blob_id=u.blob_id JOIN files f ON f.id=v.file_id JOIN folders d ON d.id=f.folder WHERE u.state='committed' AND u.owner=d.owner AND u.folder=f.folder AND u.expected_bytes=v.size_bytes ORDER BY u.blob_id").map_err(|_|MetadataError::Unavailable)?;
+        let mut rows = stmt.query([]).map_err(|_| MetadataError::Unavailable)?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next().map_err(|_| MetadataError::Unavailable)? {
+            let raw: String = row.get(0).map_err(|_| MetadataError::Unavailable)?;
+            let bytes: i64 = row.get(1).map_err(|_| MetadataError::Unavailable)?;
+            let hash: String = row.get(2).map_err(|_| MetadataError::Unavailable)?;
+            let size = u64::try_from(bytes).map_err(|_| MetadataError::Refused)?;
+            if size > MAX_BLOB_BYTES
+                || raw.len() != 32
+                || !raw
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            {
+                return Err(MetadataError::Refused);
+            }
+            result.push(crate::backup::BlobRecord {
+                id: BlobId::new(&raw).map_err(|_| MetadataError::Refused)?,
+                size,
+                hash: Digest::new(&hash).map_err(|_| MetadataError::Refused)?,
+            });
+        }
+        if result.len() != count as usize {
+            return Err(MetadataError::Refused);
+        }
+        let over:i64=self.db.query_row("SELECT count(*) FROM account_quotas q WHERE q.limit_bytes < (SELECT coalesce(sum(expected_bytes),0) FROM uploads u WHERE u.owner=q.owner)",[],|r|r.get(0)).map_err(|_|MetadataError::Unavailable)?;
+        if over != 0 || result.iter().map(|r| r.size).sum::<u64>() > MAX_GLOBAL_BYTES {
+            return Err(MetadataError::Refused);
+        }
+        Ok(result)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn backup_db_bytes(&mut self) -> Result<Vec<u8>, MetadataError> {
+        let pages: i64 = self
+            .db
+            .pragma_query_value(None, "page_count", |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        let size: i64 = self
+            .db
+            .pragma_query_value(None, "page_size", |r| r.get(0))
+            .map_err(|_| MetadataError::Unavailable)?;
+        if pages <= 0
+            || size <= 0
+            || pages
+                .checked_mul(size)
+                .is_none_or(|n| n > crate::backup::MAX_DATABASE_BYTES as i64)
+        {
+            return Err(MetadataError::Refused);
+        }
+        let data = self
+            .db
+            .serialize(rusqlite::MAIN_DB)
+            .map_err(|_| MetadataError::Unavailable)?;
+        if data.len() > crate::backup::MAX_DATABASE_BYTES {
+            return Err(MetadataError::Refused);
+        }
+        Ok(data.to_vec())
+    }
+
     #[cfg(test)]
     pub(crate) fn seed_account(&mut self, owner: &AccountId) -> Result<(), MetadataError> {
         self.db

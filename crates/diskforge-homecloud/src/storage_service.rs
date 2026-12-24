@@ -123,6 +123,19 @@ impl StorageService {
             share_audit: ShareAudit::default(),
         })
     }
+    // Trusted local maintenance path only, intentionally not exposed through IPC.
+    pub(crate) fn capture_backup(
+        &mut self,
+        destination: Dir,
+        confirmed: bool,
+    ) -> Result<crate::backup::BackupReceipt, crate::backup::BackupError> {
+        if !self.pending.is_empty() {
+            return Err(crate::backup::BackupError::Refused);
+        }
+        let dest =
+            BlobStore::from_dir(destination).map_err(|_| crate::backup::BackupError::Refused)?;
+        crate::backup::capture(&mut self.local.metadata, &self.blobs, &dest, confirmed)
+    }
     pub fn login(
         &mut self,
         account: &AccountId,
@@ -2028,5 +2041,51 @@ pub(crate) mod tests {
         let mut own = Vec::new();
         service.download(ta.bearer(), &f, &mut own).unwrap();
         assert_eq!(own, b"s");
+    }
+    #[test]
+    fn backup_fixture_coherent_database_and_blobs_refuses_unconfirmed_or_pending() {
+        use crate::backup::BackupError;
+        let root = RootFixture::new();
+        let dest = RootFixture::new();
+        let (mut service, a, _b, fa, _fb) = setup(&root);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        service
+            .upload(
+                token.bearer(),
+                &fa,
+                "snap.txt",
+                3,
+                proof(b"abc").as_str(),
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        assert_eq!(
+            service.capture_backup(dest.dir(), false),
+            Err(BackupError::Refused)
+        );
+        assert_eq!(
+            service.capture_backup(root.dir(), true),
+            Err(BackupError::Refused)
+        );
+        let receipt = service.capture_backup(dest.dir(), true).unwrap();
+        let archive = dest
+            .store()
+            .read_verified(&receipt.id, receipt.size, &receipt.hash)
+            .unwrap();
+        assert!(archive.starts_with(b"DFHCBK01"));
+        assert!(archive.ends_with(b"abc"));
+        assert_eq!(
+            service.capture_backup(dest.dir(), true),
+            Err(BackupError::Refused)
+        );
+        let unfinished = RootFixture::new();
+        service
+            .begin_upload(token.bearer(), &fa, "pending.txt", 1, proof(b"x").as_str())
+            .unwrap();
+        assert_eq!(
+            service.capture_backup(unfinished.dir(), true),
+            Err(BackupError::Refused)
+        );
+        assert_eq!(std::fs::read_dir(&unfinished.0).unwrap().count(), 0);
     }
 }

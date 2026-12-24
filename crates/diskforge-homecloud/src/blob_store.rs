@@ -80,6 +80,22 @@ impl BlobStore {
         Ok(())
     }
 
+    pub(crate) fn same_root(&self, other: &Self) -> bool {
+        self.root_identity == other.root_identity
+    }
+    pub(crate) fn empty_root(&self) -> Result<bool, BlobError> {
+        self.check_root()?;
+        match self
+            .root
+            .entries()
+            .map_err(|_| BlobError::Unavailable)?
+            .next()
+        {
+            Some(Ok(_)) => Ok(false),
+            Some(Err(_)) => Err(BlobError::Unavailable),
+            None => Ok(true),
+        }
+    }
     // Server-generated opaque names, exact lower hex only; no supplied path.
     pub(crate) fn fresh_id() -> Result<BlobId, BlobError> {
         let mut bytes = [0u8; 16];

@@ -10,7 +10,7 @@ rand_core = { version = "=0.6.4", features = ["getrandom"] }
 diskforge-domain = { path = "../diskforge-domain" }
 sha2 = "=0.11.3"
 zeroize = "=1.9.2"
-rusqlite = { version = "=0.44.0", features = ["bundled"] }
+rusqlite = { version = "=0.44.0", features = ["bundled", "serialize"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cap-std = "=4.0.3"
