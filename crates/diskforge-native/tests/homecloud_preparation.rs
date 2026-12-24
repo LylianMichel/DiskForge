@@ -2,5 +2,7 @@
 #![allow(dead_code)]
 #[path = "support/homecloud/contract.rs"]
 mod contract;
+#[path = "support/homecloud/restore.rs"]
+mod restore;
 #[path = "support/homecloud/transport.rs"]
 mod transport;
