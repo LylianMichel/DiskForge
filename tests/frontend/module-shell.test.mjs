@@ -16,7 +16,7 @@ test("coque modulaire : seules les routes historiques sont actives",async()=>{
   const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
   let root;
   const calls=[];
-  const api=new Proxy({listVolumes:async()=>{calls.push("listVolumes");return [];}},{get(target,key){if(key in target)return target[key];if(key==="reportsApi")return undefined;return (...args)=>{calls.push([key,args]);return Promise.reject(Error("IPC inattendu"));};}});
+  const api=new Proxy({listVolumes:async()=>{calls.push("listVolumes");return [];}},{get(target,key){if(key in target)return target[key];if(key==="reportsApi"||key==="chooseLocalSyncPreview"||key==="cancelLocalSyncPreview")return undefined;return (...args)=>{calls.push([key,args]);return Promise.reject(Error("IPC inattendu"));};}});
   const navigate=async route=>await act(async()=>{location.hash="/"+route;window.dispatchEvent(new Event("hashchange"));});
   const navPaths=()=>Array.from(document.querySelectorAll("nav a[data-live-route]"),a=>a.getAttribute("href").slice(2));
   try{

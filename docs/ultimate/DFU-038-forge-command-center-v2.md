@@ -121,3 +121,20 @@ Tests des six routes, états et actions désactivés : aucun IPC supplémentaire
 L'aperçu natif SyncForge doit ensuite être raccordé au worker #368 sans
 dédoubler son état ou réservation. Le transport et les quatre vues non
 implémentées restent désactivés. Le thème/accent ne donne aucun droit.
+
+## Recombinaison native
+
+Recombinaison additive du train natif jeux (commit
+`2ace697ee0f547ef5c641e918b7fd6e1fb85f35d`) : sélection de volume, recherche
+FileForge, édition native, copie vérifiée, aperçu SyncForge et détection de
+jeux conservés. Une seule section réelle `NativeSyncForgePreview` est
+réutilisée entre les vues Synchronisation et Différences & conflits, et
+emploie le permis partagé du transfert. Le passage entre ces deux vues
+conserve le rapport en cours ; quitter ce parcours demande l'annulation
+du travail encore actif. Le même aperçu reste accessible dans Transferts
+pour ne pas supprimer un parcours existant. Les liens non exacts et les
+autres écrans futurs restent informatifs. Aucun accès sur deep-link à froid,
+ni sur modification de l'apparence. Un clic explicite ouvre toujours les
+deux dialogues natifs ; seules les différences observées sont affichées.
+Aucune permission donnée à une synchronisation, une résolution, une
+restauration ou une action distante.

@@ -1,0 +1,126 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Search, ShieldCheck } from "lucide-react";
+import { bytes, type FileFilters, type FileSort, type ScanSnapshot } from "./nativeApi";
+import { checkDirectories, checkSearchPage, sameScope, validScope, type DirectoryChoices, type FileForgeSearchApi, type SearchPage, type SearchScope } from "./fileForgeSearchApi";
+
+const surface="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container dark:bg-dark-surface-container";
+const button="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-md border border-light-outline-variant dark:border-dark-outline-variant disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent";
+const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
+const input="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm py-gutter-xs";
+type Applied={filters:FileFilters;sort:FileSort};
+
+function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:string;scanId:number}){
+  const [scope,setScope]=useState<SearchScope|null>(null);
+  const scopeRef=useRef<SearchScope|null>(null);
+  const alive=useRef(false);
+  const lock=useRef(false);
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState("");
+  const [result,setResult]=useState<SearchPage|null>(null);
+  const [directories,setDirectories]=useState<DirectoryChoices|null>(null);
+  const [applied,setApplied]=useState<Applied|null>(null);
+  useEffect(()=>{
+    alive.current=true;
+    return()=>{
+      alive.current=false;
+      const former=scopeRef.current;
+      scopeRef.current=null;
+      // Exact-revision clear only; does not affect a newer scope or shared scan.
+      if(former)void api.clear(former).catch(()=>{});
+    };
+  },[api]);
+  const activate=(next:SearchScope)=>{scopeRef.current=next;if(alive.current)setScope(next);else void api.clear(next).catch(()=>{});};
+  const run=async(task:()=>Promise<void>,failure:string)=>{
+    if(lock.current)return;
+    lock.current=true;setBusy(true);setMessage("");
+    try{await task();}
+    catch{if(alive.current)setMessage(failure);}
+    finally{lock.current=false;if(alive.current)setBusy(false);}
+  };
+  const enable=()=>run(async()=>{
+    const next=await api.enable(rootId,scanId);
+    if(!validScope(next,rootId,scanId))throw Error("Scope incohérent.");
+    activate(next);
+  },"Recherche refusée. Choisissez la même racine FileForge et lancez un scan natif complet.");
+  const search=(requested:Applied,page:number)=>run(async()=>{
+    const current=scopeRef.current;
+    if(!current)return;
+    setResult(null);
+    const response=checkSearchPage(await api.query({scope:current,...requested,page}),current,page);
+    if(alive.current&&sameScope(scopeRef.current,current)){setResult(response);setApplied(requested);}
+  },"Recherche indisponible ou scan obsolète. Réactivez-la après un nouveau scan explicite.");
+  const submit=(event:FormEvent<HTMLFormElement>)=>{
+    event.preventDefault();
+    const data=new window.FormData(event.currentTarget);
+    const term=String(data.get("term")??"").trim(),extension=String(data.get("extension")??"").trim();
+    const sort=String(data.get("sort")??"path-asc") as FileSort;
+    const filters:FileFilters={};
+    if(term)filters.path_contains=term;if(extension)filters.extension=extension;
+    void search({filters,sort},0);
+  };
+  const loadDirectories=(page:number)=>run(async()=>{
+    const current=scopeRef.current;if(!current)return;
+    setDirectories(null);
+    const response=checkDirectories(await api.directories(current,page),current,page);
+    if(alive.current&&sameScope(scopeRef.current,current))setDirectories(response);
+  },"Dossiers indisponibles pour ce scan.");
+  const toggleExclusion=(index:number,excluded:boolean)=>run(async()=>{
+    const current=scopeRef.current;if(!current)return;
+    // Hide old pages immediately; no automatic query after changing scope.
+    setResult(null);setApplied(null);
+    const next=await api.setExclusion(current,index,excluded);
+    if(!validScope(next,rootId,scanId)||next.revision<current.revision)throw Error("Révision incohérente.");
+    activate(next);
+    if(alive.current){setDirectories(previous=>previous&&sameScope(previous.scope,current)?{...previous,scope:next,items:previous.items.map(row=>row.index===index?{...row,excluded}:row)}:null);}
+  },"Exclusion refusée. Rafraîchissez les dossiers du scan.");
+  const clear=()=>run(async()=>{
+    const current=scopeRef.current;if(!current)return;
+    setResult(null);setApplied(null);setDirectories(null);
+    await api.clear(current);
+    if(sameScope(scopeRef.current,current)){scopeRef.current=null;if(alive.current)setScope(null);}
+  },"Effacement non confirmé. Réessayez ; aucun index persistant n’est créé.");
+
+  return <>
+    {!scope?<button className={button+" self-start"} type="button" disabled={busy} onClick={()=>void enable()}><ShieldCheck className="w-4 h-4"/>Activer la recherche FileForge</button>:<>
+      <div className="flex flex-wrap gap-gutter-sm justify-between items-center">
+        <p className={muted+" text-body-sm"}>Autorisée uniquement pour le scan n°{scope.scan_id}, révision {scope.revision}.</p>
+        <button className={button} type="button" disabled={busy} onClick={()=>void clear()}>Effacer et désactiver la recherche</button>
+      </div>
+      <form aria-label="Filtres FileForge" className="flex flex-wrap gap-gutter-sm items-end" onSubmit={submit}>
+        <label className="flex flex-col gap-gutter-xs">Nom ou chemin observé<input className={input} name="term" type="search" maxLength={256}/></label>
+        <label className="flex flex-col gap-gutter-xs">Extension<input className={input} name="extension" maxLength={128} placeholder="txt"/></label>
+        <label className="flex flex-col gap-gutter-xs">Trier<select className={input} name="sort">
+          <option value="path-asc">Chemin A–Z</option><option value="path-desc">Chemin Z–A</option><option value="size-desc">Taille décroissante</option><option value="size-asc">Taille croissante</option><option value="date-desc">Date décroissante</option><option value="date-asc">Date croissante</option>
+        </select></label>
+        <button type="submit" className={button} disabled={busy}><Search className="w-4 h-4"/>Rechercher dans le scan</button>
+      </form>
+      <div>
+        <button type="button" className={button} disabled={busy} onClick={()=>void loadDirectories(0)}>Afficher les dossiers à exclure</button>
+        {directories&&sameScope(directories.scope,scope)&&<div className="border rounded-md mt-gutter-sm p-gutter-md">
+          <p className={muted+" text-body-sm"}>Exclusions temporaires, jusqu’à 64 dossiers. Un dossier exclu retire aussi ses descendants des résultats FileForge.</p>
+          <ul>{directories.items.map(row=><li key={row.index} className="flex items-center justify-between gap-gutter-sm py-gutter-xs">
+            <span className="break-all font-mono text-mono-sm">{row.display_path}</span><button type="button" className={button} aria-pressed={row.excluded} disabled={busy} onClick={()=>void toggleExclusion(row.index,!row.excluded)}>{row.excluded?"Inclure":"Exclure"}</button>
+          </li>)}</ul>
+          {!directories.items.length&&<p>Aucun dossier observé sur cette page.</p>}
+          <div className="flex gap-gutter-xs items-center"><button type="button" className={button} disabled={busy||directories.page===0} onClick={()=>void loadDirectories(directories.page-1)}>Dossiers précédents</button><span>Page {directories.page+1}</span><button type="button" className={button} disabled={busy||(directories.page+1)*directories.page_size>=directories.total} onClick={()=>void loadDirectories(directories.page+1)}>Dossiers suivants</button></div>
+        </div>}
+      </div>
+      {result&&sameScope(result.scope,scope)&&<div className="overflow-auto border rounded-md p-gutter-md">
+        <p role="status">{result.page.total} fichier(s) observé(s) dans le scan.</p>
+        {!result.page.files.length?<p>Aucun résultat sur cette page.</p>:<table className="w-full text-left text-body-sm"><thead><tr><th>Chemin observé</th><th>Taille logique</th></tr></thead><tbody>{result.page.files.map((file,i)=><tr key={file.path+"-"+i} className="border-t"><td className="p-gutter-xs font-mono break-all">{file.path}</td><td className="p-gutter-xs whitespace-nowrap">{bytes(file.size)}</td></tr>)}</tbody></table>}
+        <div className="flex gap-gutter-xs items-center"><button type="button" className={button} disabled={busy||!applied||result.page.page===0} onClick={()=>applied&&void search(applied,result.page.page-1)}>Résultats précédents</button><span>Page {result.page.page+1}</span><button type="button" className={button} disabled={busy||!applied||(result.page.page+1)*result.page.page_size>=result.page.total} onClick={()=>applied&&void search(applied,result.page.page+1)}>Résultats suivants</button></div>
+      </div>}
+    </>}
+    {busy&&<p role="status">Traitement de la projection…</p>}
+    {message&&<p role="alert" className="text-light-error dark:text-dark-error">{message}</p>}
+  </>;
+}
+
+export function NativeFileForgeSearch({api,rootId,report}:{api:FileForgeSearchApi;rootId:string;report:ScanSnapshot|null}){
+  const ready=!!report&&report.complete&&report.status==="completed"&&!report.cached;
+  return <section aria-label="Recherche FileForge native" className={surface+" flex flex-col gap-gutter-md p-gutter-lg"}>
+    <h2 className="font-headline text-headline-md">FileForge — recherche dans le scan</h2>
+    <p className={muted+" text-body-sm"}>Lecture seule des métadonnées récursives déjà observées. Pas de nouvelle analyse, de base persistante ni d’accès au contenu des fichiers. Les résultats représentent l’état du scan, pas le disque en temps réel.</p>
+    {!ready?<p>Un scan natif complet de la même racine, non chargé depuis le cache, est nécessaire.</p>:<SearchWorkspace key={rootId+":"+report.scan_id} api={api} rootId={rootId} scanId={report.scan_id}/>}
+  </section>;
+}

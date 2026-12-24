@@ -1,3 +1,5 @@
+import {NativeSyncForgePreview} from "./stitch/NativeSyncForgePreview";
+import {localSyncPreviewApiFor} from "./stitch/localSyncPreviewApi";
 import {StorageModuleScreen,storageModuleRoute} from "./stitch/StorageModuleScreen";
 import {applyAppearance,readAppearance,saveAppearance,type Accent} from "./stitch/appearance";
 import { useEffect, useRef, useState } from "react";
@@ -59,9 +61,16 @@ export default function App({adapter}: {adapter?: NativeApi | null} = {}) {
   useEffect(()=>{applyAppearance(theme,accent);saveAppearance(theme,accent);},[theme,accent]);
   const toggleTheme=()=>setTheme(v=>v==="dark"?"light":"dark");
   const page=route.kind==="legacy"?route.page:null;
+  // Only an exact informational SyncForge route may offer the existing
+  // explicit two-picker preview. Cold deep links still do not start native
+  // volume inventory; the adapter has no effect until the user calls it.
+  const syncPreviewApi=localSyncPreviewApiFor(api);
+  const isSyncPreviewRoute=route.kind==="unavailable"&&["syncforge","synchronisation","conflits"].includes(route.entry.route)&&location.hash==="#/"+route.entry.route;
+  const transfer=nativeState.transfer;
+  const syncPreview=isSyncPreviewRoute&&syncPreviewApi?<NativeSyncForgePreview api={syncPreviewApi} disabled={transfer.busy||transfer.active||transfer.cancelling||transfer.directoryBusy||transfer.syncBusy} onBusyChange={transfer.previewBusy}/>:null;
   return <div className="min-h-screen flex w-full">
-    <Sidebar native={api!==null} page={page} expanded={expanded} toggleSidebar={()=>setExpanded(v=>!v)} appearance={{theme,accent,setTheme,setAccent}} layout="grouped" futureRoute={route.kind==="unavailable"?route.entry.route:null}/>
-    {route.kind==="unavailable" ? storageModuleRoute(route.entry.route)?<StorageModuleScreen route={route.entry.route}/>:<main className="flex-1 min-w-0 p-gutter-xl">
+    <Sidebar native={api!==null} page={page} expanded={expanded} toggleSidebar={()=>setExpanded(v=>!v)} appearance={{theme,accent,setTheme,setAccent}} layout="grouped" syncPreviewAvailable={syncPreviewApi!==null} futureRoute={route.kind==="unavailable"?route.entry.route:null}/>
+    {route.kind==="unavailable" ? storageModuleRoute(route.entry.route)?<StorageModuleScreen route={route.entry.route} preview={syncPreview}/>:<main className="flex-1 min-w-0 p-gutter-xl">
       <section className="rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-lg">
         <h1 className="font-headline text-headline-md">{route.entry.label}</h1>
         <p role="status" className="my-gutter-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Indisponible. {route.entry.reason} Aucune opération de ce module n’a été lancée.</p>
