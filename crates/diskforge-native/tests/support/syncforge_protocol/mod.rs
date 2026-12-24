@@ -6,4 +6,6 @@ mod exchange;
 pub use exchange::*;
 mod preview;
 pub use preview::*;
+#[cfg(test)]
+mod protocol_gate;
 mod scope;
