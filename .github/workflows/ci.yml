@@ -77,6 +77,14 @@ jobs:
           cargo +stable test --locked --manifest-path crates/diskforge-scanner/Cargo.toml -- --nocapture
           cargo +stable test --locked --manifest-path crates/diskforge-native/Cargo.toml
 
+      - name: Tester HomeCloud PostgreSQL + HTTPS + client (fixture)
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          cargo +stable fetch --locked --manifest-path crates/diskforge-homecloud/Cargo.toml
+          bash crates/diskforge-homecloud/scripts/test-postgres-docker-fixture.sh
+
       - name: Nettoyer les artefacts internes HomeCloud avant cache de confiance
         if: success() && github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
         shell: bash

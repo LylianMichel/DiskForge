@@ -28,9 +28,11 @@ cap-fs-ext = "=4.0.3"
 rustix = { version = "=1.1.7", features = ["fs", "process"] }
 axum = { version = "=0.8.9", default-features = false, features = ["http1","tokio","json"], optional = true }
 
+postgres = { version = "=0.19.15", optional = true }
 
 [features]
 default = []
+postgres-metadata = ["dep:postgres"]
 loopback-server = ["dep:axum","dep:tokio","dep:tokio-rustls","dep:rustls","dep:rustls-pemfile","dep:hyper","hyper/server","dep:hyper-util","dep:serde","dep:serde_json"]
 
 loopback-client = ["dep:tokio","dep:tokio-rustls","dep:rustls","dep:rustls-pemfile","dep:hyper","hyper/client","dep:hyper-util","dep:serde","dep:serde_json","dep:http-body-util"]
