@@ -750,3 +750,139 @@ async fn typed_client_real_tls_scope_quota_logout_offline_readonly() {
     ));
     assert!(!client_b.has_session());
 }
+
+#[cfg(feature = "loopback-client")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn explorer_bridge_real_tls_read_only_snapshot_scope() {
+    use diskforge_homecloud::{
+        explorer_bridge::{ExplorerAccess, ExplorerError, ExplorerKind, HomeCloudExplorer},
+        remote_client::HomeCloudClient,
+    };
+    let fixture = Fixture::new();
+    let root = fixture.dir("store");
+    let certificates = certs(&fixture);
+    let mut store = DurableService::initialize(&root).unwrap();
+    let a = AccountId::new("fixture-a").unwrap();
+    let b = AccountId::new("fixture-b").unwrap();
+    for (account, pw) in [(&a, PASSWORD_A), (&b, PASSWORD_B)] {
+        store
+            .provision_account(
+                account,
+                pw.as_bytes(),
+                &DisplayName::new(if account == &a {
+                    "Espace-A"
+                } else {
+                    "Espace-B"
+                })
+                .unwrap(),
+                10,
+            )
+            .unwrap();
+    }
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let ca = fs::read(certificates.join("ca.pem")).unwrap();
+    assert!(matches!(
+        HomeCloudExplorer::from_authenticated(HomeCloudClient::new(address, &ca, true).unwrap()),
+        Err(ExplorerError::Disconnected)
+    ));
+    let mut client = HomeCloudClient::new(address, &ca, true).unwrap();
+    client.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    let root_a = client.roots().await.unwrap()[0].id.clone();
+    let mut client_b = HomeCloudClient::new(address, &ca, true).unwrap();
+    client_b.login(&b, PASSWORD_B.as_bytes()).await.unwrap();
+    let root_b = client_b.roots().await.unwrap()[0].id.clone();
+    let trusted = connector(Some(&certificates.join("ca.pem")));
+    let auth = login(&trusted, address, a.as_str(), PASSWORD_A).await;
+    let data = b"abc";
+    let digest = hex(&Sha256::digest(data));
+    let result = request(
+        &trusted,
+        address,
+        "POST",
+        "/v1/upload",
+        &[
+            ("Authorization", auth.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("X-HomeCloud-Folder", root_a.as_str()),
+            ("X-HomeCloud-Label", "document.txt"),
+            ("X-HomeCloud-SHA256", &digest),
+        ],
+        data,
+    )
+    .await;
+    assert_eq!(result.status, 201);
+    let file_id = serde_json::from_slice::<serde_json::Value>(&result.body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let mut first = HomeCloudExplorer::from_authenticated(client).unwrap();
+    let mut second = HomeCloudExplorer::from_authenticated(client_b).unwrap();
+    let old = first.roots().await.unwrap();
+    let other = second.roots().await.unwrap();
+    assert_ne!(old.revision, other.revision);
+    assert_eq!(old.access, ExplorerAccess::ReadOnly);
+    assert_eq!(old.entries.len(), 1);
+    assert_eq!(old.entries[0].kind, ExplorerKind::Root);
+    let serialized = serde_json::to_string(&old).unwrap();
+    assert!(!serialized.contains(root_a.as_str()) && !serialized.contains(root_b.as_str()));
+    assert!(!serialized.contains("token") && !serialized.contains("password"));
+    assert_eq!(
+        second.open_root(&old.revision, 0).await,
+        Err(ExplorerError::Stale)
+    );
+    assert_eq!(
+        second.open_root(&other.revision, 0).await,
+        Err(ExplorerError::Stale)
+    );
+    let other = second.roots().await.unwrap();
+    assert!(second
+        .open_root(&other.revision, 0)
+        .await
+        .unwrap()
+        .entries
+        .is_empty());
+    let current = first.roots().await.unwrap();
+    assert_ne!(current.revision, old.revision);
+    assert_eq!(
+        first.open_root(&old.revision, 0).await,
+        Err(ExplorerError::Stale)
+    );
+    let current = first.roots().await.unwrap();
+    assert_eq!(
+        first.open_root(&current.revision, 128).await,
+        Err(ExplorerError::Refused)
+    );
+    let current = first.roots().await.unwrap();
+    let page = first.open_root(&current.revision, 0).await.unwrap();
+    assert_eq!(page.access, ExplorerAccess::ReadOnly);
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.entries[0].kind, ExplorerKind::File);
+    assert_eq!(page.entries[0].label, "document.txt");
+    assert_eq!(page.entries[0].size_bytes, Some(3));
+    assert!(!serde_json::to_string(&page).unwrap().contains(&file_id));
+    assert_eq!(
+        first.open_root(&current.revision, 0).await,
+        Err(ExplorerError::Stale)
+    );
+    second.disconnect().await.unwrap();
+    let current = first.roots().await.unwrap();
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        first.open_root(&current.revision, 0).await,
+        Err(ExplorerError::Offline)
+    );
+    assert!(!first.has_session());
+    assert_eq!(first.roots().await, Err(ExplorerError::Disconnected));
+    first.disconnect().await.unwrap();
+}

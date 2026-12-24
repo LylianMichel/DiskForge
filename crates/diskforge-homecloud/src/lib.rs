@@ -38,3 +38,6 @@ pub mod remote_client;
 // PostgreSQL is a distinct, optional foundation. No service selects it yet.
 #[cfg(all(target_os = "linux", feature = "postgres-metadata"))]
 mod postgres_metadata;
+
+#[cfg(feature = "loopback-client")]
+pub mod explorer_bridge;
