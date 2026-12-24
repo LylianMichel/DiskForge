@@ -7,3 +7,8 @@ pub const FIXTURE_NOTICE: &str = "Maquette locale : données fictives, aucune op
 pub fn module_banner() -> String {
     format!("{MODULE_NAME} — {FIXTURE_NOTICE}")
 }
+
+mod fixture;
+mod models;
+pub use fixture::FixtureCatalog;
+pub use models::*;
