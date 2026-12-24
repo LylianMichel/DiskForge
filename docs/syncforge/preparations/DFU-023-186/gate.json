@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "fixture_only": true,
+  "decision": "PENDING",
+  "candidate_sha": null,
+  "lan_two_pcs": "NOT_RUN",
+  "actual_transport": "NOT_RUN",
+  "confinement_real": "NOT_RUN",
+  "service_enabled": false,
+  "service_exclusion_approved": false,
+  "dev_approved": false,
+  "release_allowed": false,
+  "tag": null,
+  "issues": {
+    "176": "PENDING",
+    "177": "PENDING",
+    "178": "PENDING",
+    "179": "PENDING",
+    "180": "PENDING",
+    "181": "PENDING",
+    "182": "PENDING",
+    "183": "PENDING",
+    "184": "PENDING",
+    "185": "PENDING",
+    "186": "PENDING"
+  }
+}
