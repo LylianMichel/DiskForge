@@ -2,3 +2,5 @@
 //! Integration waits for #151 and reviewed S15 contracts.
 mod wire;
 pub use wire::*;
+mod exchange;
+pub use exchange::*;
