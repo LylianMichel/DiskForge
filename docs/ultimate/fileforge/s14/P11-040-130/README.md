@@ -1,0 +1,2 @@
+# #130 parcours final
+Dépend #129/#119. 3 tests synthétiques deux onglets, copy vérifiée même job simulée, rename simulé et restauration par nouvelle copie simulée, source conservée. Refus cache, ref, collision, non vérifié, annulation et replay. Pas E2E natif. Futur VM fichiers fictifs autorisés : #108–113 réellement disponibles + copie P07 moteur commun, rename seulement si validé, restauration vérifiée #37 distincte de corbeille #122. Lylian joue le scénario; aucun effet actuel.

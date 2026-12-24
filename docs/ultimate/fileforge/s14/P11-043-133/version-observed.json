@@ -1,0 +1,17 @@
+{
+  "source_sha": "f424cd0b5a395766dba501d3bb0d720cf375f66a",
+  "scope": "historical_preparatory_S10_branch_not_final_S14",
+  "package_version": "0.1.0",
+  "tauri_version": "0.1.0",
+  "cargo_version": "0.1.0",
+  "identifier": "com.diskforge.app",
+  "license_bytes": 0,
+  "release_status": "draft-not-publishable",
+  "approved_version": null,
+  "tag": null,
+  "candidate_s14": null,
+  "fileforge_activated": false,
+  "build_S10_frontend_tests": 14,
+  "S10_native_tests": 102,
+  "note": "S10 exact preparation branch tests reported; not S14 release proof. No version/lock changes."
+}
