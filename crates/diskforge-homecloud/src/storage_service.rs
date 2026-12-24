@@ -2088,4 +2088,62 @@ pub(crate) mod tests {
         );
         assert_eq!(std::fs::read_dir(&unfinished.0).unwrap().count(), 0);
     }
+    #[test]
+    fn backup_manifest_verified_reimport_and_tamper_refusal() {
+        use crate::backup::{BackupError, BackupReceipt};
+        let root = RootFixture::new();
+        let backup = RootFixture::new();
+        let (mut service, a, _b, fa, _fb) = setup(&root);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        service
+            .upload(
+                token.bearer(),
+                &fa,
+                "snap.txt",
+                3,
+                proof(b"abc").as_str(),
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        let receipt = service.capture_backup(backup.dir(), true).unwrap();
+        let reopened = backup.store();
+        assert!(matches!(
+            crate::backup::verify(&reopened, &receipt, false),
+            Err(BackupError::Refused)
+        ));
+        let checked = crate::backup::verify(&reopened, &receipt, true).unwrap();
+        assert_eq!(checked.blobs.len(), 1);
+        assert_eq!(checked.blobs[0].1, b"abc");
+        assert_eq!(checked.metadata.files_owned(&a, &fa).unwrap().len(), 1);
+        let path = std::fs::read_dir(&backup.0)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut data = std::fs::read(&path).unwrap();
+        *data.last_mut().unwrap() = b'Z';
+        std::fs::write(&path, &data).unwrap();
+        assert!(matches!(
+            crate::backup::verify(&reopened, &receipt, true),
+            Err(BackupError::Integrity)
+        ));
+        let forged = BackupReceipt {
+            id: receipt.id.clone(),
+            size: receipt.size,
+            hash: crate::backup::digest(&data).unwrap(),
+        };
+        // Even a new outer hash cannot make the mismatched inner blob valid.
+        assert!(matches!(
+            crate::backup::verify(&reopened, &forged, true),
+            Err(BackupError::Integrity)
+        ));
+        let dest = RootFixture::new();
+        std::fs::write(root.0.join("unexpected.fixture"), b"x").unwrap();
+        assert_eq!(
+            service.capture_backup(dest.dir(), true),
+            Err(BackupError::Refused)
+        );
+        assert_eq!(std::fs::read_dir(&dest.0).unwrap().count(), 0);
+    }
 }
