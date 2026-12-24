@@ -5,7 +5,7 @@ import { errorText, type NativeApi, type NativeVolume, type ScanSnapshot, type S
 
 export function useNative(api: NativeApi | null) {
   const transfer=useTransfer(api);
-  const fileForge=useFileForge(api?.fileForgeApi && typeof api.fileForgeApi==="object"?api.fileForgeApi:null);
+  const fileForge=useFileForge(api?.fileForgeApi && typeof api.fileForgeApi==="object"?api.fileForgeApi:null,api?.fileForgeEditApi&&typeof api.fileForgeEditApi==="object"?api.fileForgeEditApi:null);
   const [volumes,setVolumes] = useState<NativeVolume[] | null>(null);
   const [volumeLoading,setVolumeLoading] = useState(false);
   const [volumeError,setVolumeError] = useState("");

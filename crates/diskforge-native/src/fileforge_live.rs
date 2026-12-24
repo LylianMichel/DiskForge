@@ -475,3 +475,68 @@ fn resolve_in_catalog(
     )?)?;
     Ok(parent)
 }
+
+impl NativeFileForgeState {
+    /// Confirm only a plan prepared inside the current chosen catalog. The
+    /// caller is the native dialog, never a renderer-supplied confirmation.
+    pub fn edit(
+        &self,
+        request: crate::fileforge_edits::NativeEditRequest,
+        confirm: impl FnOnce(&crate::fileforge_edits::EditPreview) -> bool,
+    ) -> Result<crate::fileforge_edits::NativeEditResult, String> {
+        let name = request.validated_name()?;
+        #[cfg(not(windows))]
+        {
+            let _ = (name, confirm);
+            return Err("Création et renommage natifs réservés à Windows NTFS local.".into());
+        }
+        #[cfg(windows)]
+        {
+            use crate::fileforge_edits::NativeEditResult;
+            // Reuse the catalog reservation: no other root can replace this
+            // selection or expose stale observations while confirmation waits.
+            let permit = self.begin_selection()?;
+            let root_id = request.root_id().to_owned();
+            let plan = {
+                let session = self.lock()?;
+                let catalog = session
+                    .catalog
+                    .as_ref()
+                    .filter(|c| c.root_id().as_str() == root_id)
+                    .ok_or("Sélection FileForge absente ou obsolète.")?;
+                catalog.prepare_edit(&request, &name)?
+            };
+            if !confirm(plan.preview()) {
+                return Ok(NativeEditResult {
+                    root_id,
+                    status: "cancelled",
+                    selection_revoked: false,
+                    message: "Action annulée avant toute écriture.",
+                });
+            }
+            let mut session = self.lock()?;
+            let catalog = session
+                .catalog
+                .as_ref()
+                .filter(|c| c.root_id().as_str() == root_id)
+                .ok_or("Sélection FileForge absente ou obsolète.")?;
+            plan.revalidate(catalog)?;
+            // After any attempted kernel mutation, invalidate the entire
+            // catalog, including when publication cannot be verified.
+            let success = plan.apply().is_ok();
+            session.catalog = None;
+            drop(session);
+            drop(permit);
+            Ok(NativeEditResult {
+                root_id,
+                status: if success { "applied" } else { "uncertain" },
+                selection_revoked: true,
+                message: if success {
+                    "Action vérifiée. Sélectionnez de nouveau la racine."
+                } else {
+                    "Résultat non confirmé ou action refusée. Resélectionnez la racine et vérifiez les noms ; aucun second essai automatique."
+                },
+            })
+        }
+    }
+}
