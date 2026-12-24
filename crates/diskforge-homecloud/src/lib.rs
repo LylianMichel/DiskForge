@@ -12,3 +12,6 @@ mod storage_limits;
 
 #[cfg(target_os = "linux")]
 pub mod storage_service;
+
+#[cfg(target_os = "linux")]
+pub mod shares;
