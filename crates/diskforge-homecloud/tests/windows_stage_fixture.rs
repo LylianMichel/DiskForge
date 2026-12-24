@@ -629,8 +629,8 @@ fn invalid_ids_size_unsafe_acl_and_hardlink_refused() {
     drop(root);
     let alias = fixture.0.join("hardlink-fixture");
     fs::hard_link(&path, &alias).unwrap();
-    let root = PrivateRoot::from_handle(fixture.open().unwrap(), FixtureSid::current().unwrap())
-        .unwrap();
+    let root =
+        PrivateRoot::from_handle(fixture.open().unwrap(), FixtureSid::current().unwrap()).unwrap();
     assert_eq!(root.identity, root_identity);
     let named = root.open_relative(&opaque_name(B).unwrap(), false).unwrap();
     assert!(inspect(&named, &root.sid, false, Some(0)).is_err());
