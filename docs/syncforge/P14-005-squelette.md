@@ -1,0 +1,2 @@
+# #140 P14-005 — squelette SyncForge
+Démo CLI pure, compilée avec rustc stable déjà disponible dans cloud : rustc --edition 2021 fixture_cli.rs -o fixture-cli ; sortie dans banner-observed.txt. Pas une app Tauri lancée. Intégrer futur module au crate diskforge-domain existant uniquement après #135/#139/gates, conserver dépendances et lockfiles; aucune modification Tauri, plugin, IPC, flags, réseau, transport, scan ou synchronisation. La bannière dit dry-run/données fictives.
