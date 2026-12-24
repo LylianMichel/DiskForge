@@ -1,3 +1,5 @@
+import {StorageTypeLibrary} from "./StorageTypeLibrary";
+import {StorageDashboardPanels} from "./StorageDashboardPanels";
 import { NativeFileForge } from "./NativeFileForge";
 import { NativeGames } from "./NativeGames";
 import { NativeTransfer, NativeTransferCopyPanel, NativeTransferHistory } from "./NativeTransfer";
@@ -105,8 +107,9 @@ function Capacity({state}:{state:NativeState}) {
   const vols=state.volumes;
   const sum=(field:"total_bytes"|"free_bytes")=>vols?.length&&vols.every(v=>v[field]!==null)?vols.reduce((n,v)=>n+v[field]!,0):null;
   const total=sum("total_bytes"),free=sum("free_bytes");
-  const cards=[["Capacité totale",bytes(total)],["Espace libre",bytes(free)],["Volumes détectés",vols===null?"Indisponible":String(vols.length)],["Fichiers analysés",state.report===null?"Indisponible":state.report.file_count.toLocaleString("fr-FR")]];
-  return <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-gutter-lg">{cards.map(([label,value])=><article key={label} className={surface+" p-gutter-lg flex flex-col gap-gutter-md"}><div className="flex items-center justify-between"><span className={"uppercase text-label-sm "+muted}>{label}</span><Database className="w-4 h-4 text-accent" aria-hidden="true"/></div><p className="font-display text-display-lg tabular-nums">{value}</p></article>)}</section>;
+  const occupied=total!==null&&free!==null&&Number.isSafeInteger(total)&&Number.isSafeInteger(free)&&total>=free?total-free:null;
+  const cards=[["Capacité totale",bytes(total)],["Espace occupé",bytes(occupied)],["Espace libre",bytes(free)],["Volumes détectés",vols===null?"Indisponible":String(vols.length)],["Fichiers analysés",state.report===null?"Indisponible":state.report.file_count.toLocaleString("fr-FR")],["Groupes de doublons",state.duplicate?.complete&&state.duplicate.scan_id===state.report?.scan_id&&state.duplicate.status==="completed"?state.duplicate.group_count.toLocaleString("fr-FR"):"Non mesuré"]];
+  return <section className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-gutter-md">{cards.map(([label,value])=><article key={label} className={surface+" p-gutter-md flex flex-col gap-gutter-sm"}><div className="flex items-center justify-between gap-gutter-xs"><span className={"uppercase text-label-sm "+muted}>{label}</span><Database className="w-4 h-4 text-accent" aria-hidden="true"/></div><p className="font-display text-headline-lg tabular-nums break-words">{value}</p></article>)}</section>;
 }
 export function scanAge(timestamp:number|null|undefined,now:number):string {
   if(timestamp===null||timestamp===undefined||!Number.isFinite(timestamp))return "Date inconnue";
@@ -159,9 +162,9 @@ export function NativeScreen({page,theme,toggleTheme,state}:{page:Page;theme:The
       {(page==="treemap"||page==="fichiers-volumineux")&&state.pollError&&<button type="button" className={secondary+" self-start"} onClick={state.retryScan}>Actualiser le rapport</button>}
       {(page==="treemap"||page==="fichiers-volumineux")&&state.active&&!state.report&&<p role="status" className={muted}>Analyse démarrée…</p>}
       {page!=="explorateur"&&state.fileForge.error&&<p role="alert" className="text-light-error dark:text-dark-error">{state.fileForge.error}</p>}
-      {page==="dashboard"&&<><Capacity state={state}/>{state.volumeError&&<StatusError message={state.volumeError}/>}<ScanPanel state={state} explorer={false}/></>}
+      {page==="dashboard"&&<><Capacity state={state}/>{state.volumeError&&<StatusError message={state.volumeError}/>}<StorageDashboardPanels state={state} volumeCards={(state.volumes??[]).slice(0,6).map(volume=><VolumeCard key={volume.id} volume={volume}/>)}/><ScanPanel state={state} explorer={false}/></>}
       {page==="disques"&&<DrivePanel state={state}/>}
-      {page==="explorateur"&&<><NativeFileForge session={state.fileForge}/>{state.fileForge.api&&state.transfer.available&&<NativeTransferCopyPanel transfer={state.transfer} origin="fileforge" blocked={state.fileForge.busy||state.choosing}/>}<ScanPanel state={state} explorer/><NativeFileTable key={state.report?.scan_id??0} state={state}/></>}
+      {page==="explorateur"&&<><NativeFileForge session={state.fileForge}/>{state.fileForge.api&&state.transfer.available&&<NativeTransferCopyPanel transfer={state.transfer} origin="fileforge" blocked={state.fileForge.busy||state.choosing}/>}<StorageTypeLibrary report={state.report}/><ScanPanel state={state} explorer/><NativeFileTable key={state.report?.scan_id??0} state={state}/></>}
       {page==="treemap"&&<NativeTreemap key={state.report?.scan_id??0} report={state.report} fileForge={state.fileForge}/>}
       {page==="fichiers-volumineux"&&<NativeFileTable key={state.report?.scan_id??0} state={state} largeOnly/>}
       {page==="doublons"&&<NativeDuplicates key={state.report?.scan_id??0} state={state}/>}
@@ -171,5 +174,8 @@ export function NativeScreen({page,theme,toggleTheme,state}:{page:Page;theme:The
       {page==="rapports"&&<NativeReports api={state.reportsApi}/>}
       {!supported&&<section className={surface+" p-gutter-xl flex flex-col gap-gutter-md items-center text-center"}><HardDrive className="w-10 h-10 text-accent" aria-hidden="true"/><h2 className="font-headline text-headline-md">Fonctionnalité native non disponible</h2><p className={"text-body-md "+muted}>Ce module est une maquette dans la version web. Aucun résultat fictif n’est affiché dans l’application native.</p><a className={button} href="#/explorateur">Revenir à l’explorateur</a></section>}
     </main>
+    <footer className="sticky bottom-0 flex flex-wrap items-center justify-between gap-gutter-sm px-gutter-lg py-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-label="État local Storage Suite">
+      <span>Mode natif • {state.active?"Analyse en cours":state.report?.cached?"Cache non actualisé":state.report?"Rapport observé":"Aucune analyse sélectionnée"}</span><span>DiskForge Ultimate • actions locales confirmées séparément</span>
+    </footer>
   </div>;
 }

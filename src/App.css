@@ -36,3 +36,25 @@ nav a[aria-current="page"] svg { color: rgb(var(--forge-accent)); }
 .appearance-panel[open] summary { border-bottom:1px solid; border-color:inherit; }
 #app-sidebar { position:sticky; top:0; max-height:100vh; min-height:100vh; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; }
 #app-sidebar nav a[aria-current="page"] { box-shadow:inset 2px 0 rgb(var(--forge-accent)); }
+
+/* V2 inspector follows the existing live catalog; no new query is mounted.
+   Narrow/double-pane workspaces keep their original stacked fallback. */
+section[aria-label="Panneau gauche FileForge"],
+section[aria-label="Panneau droit FileForge"] { container-type:inline-size; }
+@container (min-width:780px) {
+  section[aria-label="FileForge navigation"]:has(> div.overflow-auto) {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) minmax(210px,30%);
+    align-items:start;
+  }
+  section[aria-label="FileForge navigation"]:has(> div.overflow-auto) > header,
+  section[aria-label="FileForge navigation"]:has(> div.overflow-auto) > footer,
+  section[aria-label="FileForge navigation"]:has(> div.overflow-auto) > section[aria-label="Métadonnées et fil d’Ariane"] > nav { grid-column:1/-1; }
+  section[aria-label="FileForge navigation"]:has(> div.overflow-auto) > section[aria-label="Métadonnées et fil d’Ariane"] { display:contents; }
+  section[aria-label="FileForge navigation"]:has(> div.overflow-auto) > section[aria-label="Métadonnées et fil d’Ariane"] > aside { grid-column:2; grid-row:3; min-width:0; overflow-wrap:anywhere; }
+  section[aria-label="FileForge navigation"]:has(> div.overflow-auto) > div.overflow-auto { grid-column:1; grid-row:3; min-width:0; }
+}
+@container (min-width:780px) {
+  section[aria-label="FileForge navigation"]:has(> div.overflow-auto) > :not(header):not(footer):not(div.overflow-auto):not(section[aria-label="Métadonnées et fil d’Ariane"]) { grid-column:1/-1; }
+}
+#app-sidebar.w-16 > div > div:first-child { padding-inline:4px; gap:2px; }
