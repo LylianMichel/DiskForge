@@ -6,7 +6,7 @@ use crate::{
     local_service::{FolderView, LocalError, LocalService},
     metadata::{FileObservation, FolderObservation, FolderRow, MetadataError, OrganizationError},
     sessions::SessionToken,
-    shares::{CreatedShare, ShareError, ShareStore},
+    shares::{CreatedShare, ShareError, SharePermission, ShareStore},
 };
 use cap_std::fs::Dir;
 use diskforge_domain::{
@@ -335,6 +335,68 @@ impl StorageService {
             ttl,
             std::time::Instant::now(),
         )
+    }
+
+    /// One exact file only; shared writes are deliberately outside V0.4.
+    /// No grant can authorize enumeration, upload, rename, delete or a path.
+    pub fn shared_download(
+        &mut self,
+        token: &[u8],
+        file: &FileId,
+        permission: SharePermission,
+        output: &mut impl Write,
+    ) -> Result<DownloadResult, ShareError> {
+        if permission != SharePermission::Read {
+            return Err(ShareError::Refused);
+        }
+        let grant = self.shares.resolve(token, std::time::Instant::now())?;
+        if &grant.file != file {
+            return Err(ShareError::Refused);
+        }
+        let observed = self
+            .local
+            .metadata
+            .observe_file(&grant.owner, file)
+            .map_err(|_| ShareError::Refused)?;
+        if observed.revision != grant.revision {
+            return Err(ShareError::Refused);
+        }
+        let (label, id, bytes, hash) = self
+            .local
+            .metadata
+            .download_info(&grant.owner, file)
+            .map_err(|_| ShareError::Refused)?;
+        let data = self
+            .blobs
+            .read_verified(&id, bytes, &hash)
+            .map_err(|_| ShareError::Refused)?;
+        if self.shares.resolve(token, std::time::Instant::now())? != grant {
+            return Err(ShareError::Refused);
+        }
+        let current = self
+            .local
+            .metadata
+            .observe_file(&grant.owner, file)
+            .map_err(|_| ShareError::Refused)?;
+        if current != observed
+            || self
+                .local
+                .metadata
+                .download_info(&grant.owner, file)
+                .map_err(|_| ShareError::Refused)?
+                != (label.clone(), id, bytes, hash)
+        {
+            return Err(ShareError::Refused);
+        }
+        for chunk in data.chunks(64 * 1024) {
+            output
+                .write_all(chunk)
+                .map_err(|_| ShareError::Unavailable)?;
+        }
+        Ok(DownloadResult {
+            label,
+            size_bytes: bytes,
+        })
     }
 
     pub fn logout(&mut self, bearer: &[u8]) -> Result<(), StorageError> {
@@ -1538,5 +1600,74 @@ pub(crate) mod tests {
         assert_eq!(observed.file, file);
         assert_eq!(observed.revision, rev);
         assert_eq!(observed.owner, a);
+    }
+    #[test]
+    fn shared_download_only_exact_current_file_read_permission() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let f = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "share.txt",
+                3,
+                proof(b"yes").as_str(),
+                &mut &b"yes"[..],
+            )
+            .unwrap()
+            .file;
+        let g = service
+            .upload(
+                tb.bearer(),
+                &fb,
+                "other.txt",
+                2,
+                proof(b"no").as_str(),
+                &mut &b"no"[..],
+            )
+            .unwrap()
+            .file;
+        let rev = service.observe_file(ta.bearer(), &f).unwrap().revision;
+        let grant = service
+            .create_share(
+                ta.bearer(),
+                &f,
+                rev,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let mut out = Vec::new();
+        let token = grant.token.bearer();
+        assert_eq!(
+            service.shared_download(token, &f, SharePermission::Write, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert_eq!(
+            service.shared_download(token, &g, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert_eq!(
+            service.shared_download(&[0; 32], &f, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert!(out.is_empty());
+        assert_eq!(
+            service
+                .shared_download(token, &f, SharePermission::Read, &mut out)
+                .unwrap()
+                .size_bytes,
+            3
+        );
+        assert_eq!(out, b"yes");
+        service.trash_file(ta.bearer(), &f, rev, true).unwrap();
+        out.clear();
+        assert_eq!(
+            service.shared_download(token, &f, SharePermission::Read, &mut out),
+            Err(ShareError::Refused)
+        );
+        assert!(out.is_empty());
     }
 }
