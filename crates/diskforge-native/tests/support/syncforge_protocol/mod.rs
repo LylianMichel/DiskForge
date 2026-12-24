@@ -6,3 +6,4 @@ mod exchange;
 pub use exchange::*;
 mod preview;
 pub use preview::*;
+mod scope;

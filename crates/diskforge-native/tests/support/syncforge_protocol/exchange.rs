@@ -179,6 +179,7 @@ impl FixtureExchange {
     pub fn finish(self) -> Result<ExchangeResult, ProtocolError> {
         let left = self.left.ok_or(ProtocolError::Incomplete)?;
         let right = self.right.ok_or(ProtocolError::Incomplete)?;
+        super::scope::validate_shared_paths(&left, &right)?;
         let pair = FixturePair::new(
             left.manifest().clone(),
             right.manifest().clone(),
