@@ -7,6 +7,9 @@ pub mod games;
 pub mod migration_policy;
 pub mod path_policy;
 mod scan_index;
+// Option santé : compilée uniquement par les tests, jamais par le runtime.
+#[cfg(test)]
+mod storage_health_probe;
 pub mod transfer;
 pub use duplicates::{DuplicatePage, DuplicatePaths, DuplicateSummary, GroupDecision};
 mod visualization;
