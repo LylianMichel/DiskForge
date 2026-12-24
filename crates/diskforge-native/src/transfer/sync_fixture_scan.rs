@@ -269,4 +269,195 @@ mod tests {
             Err(IndexError::Limit)
         );
     }
+
+    #[test]
+    fn dfu018_real_fixture_hash_rename_modify_overflow_reconciliation() {
+        use diskforge_domain::syncforge::{
+            index_session::FixtureIndexSession,
+            watcher::{FixtureEvent, FixtureEventKind, RescanReason},
+        };
+        let scope = scope();
+        let obs = scope.observation_for(Side::A);
+        let mut session = FixtureIndexSession::new(scope.clone(), Side::A);
+        let initial_ticket = session.request_rescan().unwrap().unwrap();
+        let initial = observe_fixture(
+            &scope,
+            Side::A,
+            obs.clone(),
+            1,
+            &[sample("old", b"abc", 3)],
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        session.reconcile(&initial_ticket, &initial).unwrap();
+        let old_version = session.reconciled_manifest().unwrap().entries()[0]
+            .version_id()
+            .clone();
+        assert_eq!(session.history().len(), 1);
+
+        session
+            .observe(&FixtureEvent {
+                observation: obs.clone(),
+                sequence: 1,
+                kind: FixtureEventKind::Renamed {
+                    from: RelativeName::new(&["old"]).unwrap(),
+                    to: RelativeName::new(&["new"]).unwrap(),
+                },
+            })
+            .unwrap();
+        assert_eq!(session.reconciled_manifest(), Err(IndexError::Stale));
+        let stale_ticket = session.request_rescan().unwrap().unwrap();
+        let mut renamed = sample("new", b"abc", 3);
+        renamed.before.object_id = id("old");
+        renamed.after = renamed.before.clone();
+        let renamed_snapshot = observe_fixture(
+            &scope,
+            Side::A,
+            obs.clone(),
+            2,
+            &[renamed],
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        session
+            .observe(&FixtureEvent {
+                observation: obs.clone(),
+                sequence: 2,
+                kind: FixtureEventKind::Overflow,
+            })
+            .unwrap();
+        assert_eq!(session.dirty_reason(), Some(RescanReason::OverflowOrGap));
+        let previous = session.clone();
+        assert_eq!(
+            session.reconcile(&stale_ticket, &renamed_snapshot),
+            Err(IndexError::Stale)
+        );
+        assert_eq!(session, previous);
+        let fresh_ticket = session.request_rescan().unwrap().unwrap();
+        let mut renamed = sample("new", b"abc", 3);
+        renamed.before.object_id = id("old");
+        renamed.after = renamed.before.clone();
+        let renamed_snapshot = observe_fixture(
+            &scope,
+            Side::A,
+            obs.clone(),
+            3,
+            &[renamed],
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        session.reconcile(&fresh_ticket, &renamed_snapshot).unwrap();
+        let entry = &session.reconciled_manifest().unwrap().entries()[0];
+        assert_eq!(entry.name().segments(), &["new"]);
+        assert_eq!(
+            entry.hash().unwrap().as_str(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(entry.base_revision(), None); // rename observation does not infer a transferable lineage.
+        let renamed_version = entry.version_id().clone();
+        assert_eq!(session.history().len(), 2);
+        assert!(session
+            .history()
+            .iter()
+            .any(|r| r.version.version_id() == &old_version));
+
+        session
+            .observe(&FixtureEvent {
+                observation: obs.clone(),
+                sequence: 3,
+                kind: FixtureEventKind::Modified(RelativeName::new(&["new"]).unwrap()),
+            })
+            .unwrap();
+        let t = session.request_rescan().unwrap().unwrap();
+        let mut modified = sample("new", b"", 0);
+        modified.before.object_id = id("old");
+        modified.before.modified_utc = Some(6);
+        modified.after = modified.before.clone();
+        let modified_snapshot = observe_fixture(
+            &scope,
+            Side::A,
+            obs,
+            4,
+            &[modified],
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        session.reconcile(&t, &modified_snapshot).unwrap();
+        let entry = &session.reconciled_manifest().unwrap().entries()[0];
+        assert_eq!(entry.base_revision(), Some(&renamed_version));
+        assert_eq!(entry.size_bytes(), Some(0));
+        assert_eq!(
+            entry.hash().unwrap().as_str(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(session.history().len(), 3);
+        assert_eq!(session.dirty_reason(), None);
+        assert!(!session.can_apply());
+    }
+
+    #[test]
+    fn dfu018_link_and_cancelled_rescan_leave_previous_index_stale() {
+        use diskforge_domain::syncforge::index_session::FixtureIndexSession;
+        let scope = scope();
+        let obs = scope.observation_for(Side::A);
+        let mut session = FixtureIndexSession::new(scope.clone(), Side::A);
+        let ticket = session.request_rescan().unwrap().unwrap();
+        let good = observe_fixture(
+            &scope,
+            Side::A,
+            obs.clone(),
+            1,
+            &[sample("keep", b"abc", 3)],
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        session.reconcile(&ticket, &good).unwrap();
+        session.periodic_tick().unwrap();
+        let pending = session.request_rescan().unwrap().unwrap();
+        let prior = session.clone();
+        let mut link = sample("outside", b"abc", 3);
+        link.before.boundary.link = LinkObservation::Junction(TargetScope::Outside);
+        link.after = link.before.clone();
+        assert_eq!(
+            observe_fixture(
+                &scope,
+                Side::A,
+                obs.clone(),
+                2,
+                &[link],
+                &CancellationToken::default()
+            ),
+            Err(IndexError::Boundary)
+        );
+        let cancelled = CancellationToken::default();
+        cancelled.cancel();
+        assert_eq!(
+            observe_fixture(
+                &scope,
+                Side::A,
+                obs.clone(),
+                2,
+                &[sample("keep", b"abc", 3)],
+                &cancelled
+            ),
+            Err(IndexError::Cancelled)
+        );
+        assert_eq!(session, prior);
+        assert_eq!(session.reconciled_manifest(), Err(IndexError::Stale));
+        assert_eq!(session.last_observed_manifest().unwrap().generation(), 1);
+        assert_eq!(session.history().len(), 1);
+        let fresh = observe_fixture(
+            &scope,
+            Side::A,
+            obs,
+            2,
+            &[sample("keep", b"abc", 3)],
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        session.reconcile(&pending, &fresh).unwrap();
+        assert_eq!(session.reconciled_manifest().unwrap().generation(), 2);
+        assert_eq!(session.history().len(), 1);
+        assert!(!session.can_apply());
+    }
 }
