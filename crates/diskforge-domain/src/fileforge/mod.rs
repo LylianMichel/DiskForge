@@ -12,3 +12,5 @@ mod fixture;
 mod models;
 pub use fixture::FixtureCatalog;
 pub use models::*;
+
+pub mod open_policy;
