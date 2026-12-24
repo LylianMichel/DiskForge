@@ -404,6 +404,152 @@ impl MetadataStore {
         Ok(result)
     }
 
+    /// Logical projection of a validated v5 server database into a *new*
+    /// in-memory v4 metadata schema. Do not copy, serialize, VACUUM, attach or
+    /// redact the server database: even deleted pages may hold credentials.
+    /// The fixed column allowlist excludes the credential table entirely.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn credential_free_backup_projection(&mut self) -> Result<Vec<u8>, MetadataError> {
+        use rusqlite::{params_from_iter, types::Value};
+        const MAX_FOLDERS: usize = 4096;
+        const MAX_FIELD_BYTES: usize = 512;
+
+        fn copy_rows(
+            source: &Connection,
+            target: &Connection,
+            select: &str,
+            insert: &str,
+            maximum: usize,
+        ) -> Result<usize, MetadataError> {
+            // Call sites below are fixed SQL literals, never supplied by a
+            // client, table contents or archive.
+            let mut query = source.prepare(select).map_err(|_| MetadataError::Refused)?;
+            let columns = query.column_count();
+            let mut rows = query.query([]).map_err(|_| MetadataError::Refused)?;
+            let mut count = 0usize;
+            while let Some(row) = rows.next().map_err(|_| MetadataError::Refused)? {
+                count = count.checked_add(1).ok_or(MetadataError::Refused)?;
+                if count > maximum {
+                    return Err(MetadataError::Refused);
+                }
+                let mut values = Vec::with_capacity(columns);
+                for index in 0..columns {
+                    let value: Value = row.get(index).map_err(|_| MetadataError::Refused)?;
+                    match &value {
+                        Value::Text(text) if text.len() <= MAX_FIELD_BYTES => (),
+                        Value::Integer(_) | Value::Null => (),
+                        _ => return Err(MetadataError::Refused),
+                    }
+                    values.push(value);
+                }
+                if target
+                    .execute(insert, params_from_iter(values))
+                    .map_err(|_| MetadataError::Refused)?
+                    != 1
+                {
+                    return Err(MetadataError::Refused);
+                }
+            }
+            Ok(count)
+        }
+
+        let version: i64 = self
+            .db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(|_| MetadataError::Refused)?;
+        if version != 5 {
+            return Err(MetadataError::Refused);
+        }
+        let pages: i64 = self
+            .db
+            .pragma_query_value(None, "page_count", |r| r.get(0))
+            .map_err(|_| MetadataError::Refused)?;
+        let size: i64 = self
+            .db
+            .pragma_query_value(None, "page_size", |r| r.get(0))
+            .map_err(|_| MetadataError::Refused)?;
+        if pages <= 0
+            || size <= 0
+            || pages
+                .checked_mul(size)
+                .is_none_or(|n| n > crate::backup::MAX_DATABASE_BYTES as i64)
+        {
+            return Err(MetadataError::Refused);
+        }
+        // The direct service holds its exclusive durable lease; nevertheless
+        // read all selected rows from one SQLite transaction. Refuse any
+        // pending reservation or inconsistent committed version inventory.
+        let expected = self.backup_inventory()?;
+        let accounts = self.backup_accounts()?;
+        let source = self
+            .db
+            .transaction()
+            .map_err(|_| MetadataError::Unavailable)?;
+        let mut projected = Self::isolated()?;
+        {
+            let tx = projected
+                .db
+                .transaction()
+                .map_err(|_| MetadataError::Unavailable)?;
+            // Folders may have children lexically before parents; files and
+            // versions refer to one another. Keep foreign_keys ON and require
+            // deferred constraints to pass at commit.
+            tx.pragma_update(None, "defer_foreign_keys", "ON")
+                .map_err(|_| MetadataError::Refused)?;
+            let account_count = copy_rows(
+                &source,
+                &tx,
+                "SELECT id FROM metadata_accounts ORDER BY id",
+                "INSERT INTO metadata_accounts(id) VALUES(?1)",
+                64,
+            )?;
+            // The account INSERT trigger creates catalog revision rows.
+            if copy_rows(
+                &source,
+                &tx,
+                "SELECT owner,limit_bytes FROM account_quotas ORDER BY owner",
+                "INSERT INTO account_quotas(owner,limit_bytes) VALUES(?1,?2)",
+                64,
+            )? != account_count
+            {
+                return Err(MetadataError::Refused);
+            }
+            copy_rows(&source, &tx,
+                "SELECT id,owner,parent,label,label_key,revision FROM folders ORDER BY id",
+                "INSERT INTO folders(id,owner,parent,label,label_key,revision) VALUES(?1,?2,?3,?4,?5,?6)", MAX_FOLDERS)?;
+            copy_rows(&source, &tx,
+                "SELECT id,folder,label,label_key,size_bytes,revision,trashed,current_version FROM files ORDER BY id",
+                "INSERT INTO files(id,folder,label,label_key,size_bytes,revision,trashed,current_version) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", MAX_UPLOAD_ROWS as usize)?;
+            copy_rows(&source, &tx,
+                "SELECT id,file_id,blob_id,hash_label,size_bytes,ordinal FROM versions ORDER BY id",
+                "INSERT INTO versions(id,file_id,blob_id,hash_label,size_bytes,ordinal) VALUES(?1,?2,?3,?4,?5,?6)", MAX_UPLOAD_ROWS as usize)?;
+            copy_rows(&source, &tx,
+                "SELECT blob_id,owner,folder,expected_bytes,state FROM uploads ORDER BY blob_id",
+                "INSERT INTO uploads(blob_id,owner,folder,expected_bytes,state) VALUES(?1,?2,?3,?4,?5)", MAX_UPLOAD_ROWS as usize)?;
+            if copy_rows(
+                &source,
+                &tx,
+                "SELECT owner,revision FROM catalog_revisions ORDER BY owner",
+                "UPDATE catalog_revisions SET revision=?2 WHERE owner=?1",
+                64,
+            )? != account_count
+            {
+                return Err(MetadataError::Refused);
+            }
+            tx.commit().map_err(|_| MetadataError::Refused)?;
+        }
+        // Check the fresh database according to the same backup constraints,
+        // and reconfirm that the source inventory/account set did not change.
+        if projected.backup_accounts()? != accounts || projected.backup_inventory()? != expected {
+            return Err(MetadataError::Refused);
+        }
+        source.commit().map_err(|_| MetadataError::Unavailable)?;
+        if self.backup_accounts()? != accounts || self.backup_inventory()? != expected {
+            return Err(MetadataError::Refused);
+        }
+        projected.backup_db_bytes()
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn backup_db_bytes(&mut self) -> Result<Vec<u8>, MetadataError> {
         // This legacy fixture format cannot carry private credential material.

@@ -2130,6 +2130,124 @@ pub(crate) mod tests {
         assert_eq!(own, b"s");
     }
     #[test]
+    fn durable_v5_projection_excludes_credentials_and_preserves_logical_rows() {
+        use crate::durable::DurableService;
+        let root = RootFixture::new();
+        let mut durable = DurableService::initialize(&root.0).unwrap();
+        let a = AccountId::new("projection-a").unwrap();
+        let b = AccountId::new("projection-b").unwrap();
+        let fa = durable
+            .provision_account(&a, PASSWORD_A, &DisplayName::new("Root-A").unwrap(), 64)
+            .unwrap();
+        let fb = durable
+            .provision_account(&b, PASSWORD_B, &DisplayName::new("Root-B").unwrap(), 64)
+            .unwrap();
+        let service = durable.service();
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let file = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "projected.txt",
+                3,
+                proof(b"old").as_str(),
+                &mut &b"old"[..],
+            )
+            .unwrap()
+            .file;
+        let foreign_file = service
+            .upload(
+                tb.bearer(),
+                &fb,
+                "other.txt",
+                3,
+                proof(b"xyz").as_str(),
+                &mut &b"xyz"[..],
+            )
+            .unwrap()
+            .file;
+        let observed = service.observe_file(ta.bearer(), &file).unwrap();
+        let stage = service
+            .begin_version_upload(
+                ta.bearer(),
+                &file,
+                observed.revision,
+                3,
+                proof(b"new").as_str(),
+            )
+            .unwrap();
+        service
+            .append_upload(
+                ta.bearer(),
+                &stage.reference,
+                0,
+                &stage.prefix_sha256,
+                &mut &b"new"[..],
+            )
+            .unwrap();
+        service
+            .finish_upload(ta.bearer(), &stage.reference)
+            .unwrap();
+        let observed = service.observe_file(ta.bearer(), &file).unwrap();
+        service
+            .trash_file(ta.bearer(), &file, observed.revision, true)
+            .unwrap();
+        let before = service.local.metadata.backup_inventory().unwrap();
+        let versions = service.list_versions(ta.bearer(), &file).unwrap();
+        let credential = service.local.metadata.credential(&a).unwrap().unwrap();
+        // Direct old method remains refused. Only a fresh allowlist projection
+        // may serialize; no credential column or password appears in it.
+        assert!(service.local.metadata.backup_db_bytes().is_err());
+        let data = service
+            .local
+            .metadata
+            .credential_free_backup_projection()
+            .unwrap();
+        assert_eq!(
+            service
+                .local
+                .metadata
+                .credential_free_backup_projection()
+                .unwrap(),
+            data
+        );
+        for forbidden in [
+            b"account_credentials".as_slice(),
+            b"password_hash".as_slice(),
+            b"$argon2id$".as_slice(),
+            PASSWORD_A,
+            PASSWORD_B,
+            credential.as_bytes(),
+        ] {
+            assert!(!data.windows(forbidden.len()).any(|part| part == forbidden));
+        }
+        let projected = crate::metadata::MetadataStore::from_backup_bytes(&data).unwrap();
+        assert_eq!(
+            projected.backup_accounts().unwrap(),
+            vec![a.clone(), b.clone()]
+        );
+        assert_eq!(projected.backup_inventory().unwrap(), before);
+        assert!(projected.files_owned(&a, &fa).unwrap().is_empty()); // logical trash preserved
+        assert_eq!(projected.files_owned(&b, &fb).unwrap()[0].id, foreign_file);
+        assert!(projected.files_owned(&b, &fa).is_err());
+        assert_eq!(projected.list_versions(&a, &file).unwrap(), versions);
+        assert!(projected.list_versions(&b, &file).is_err());
+        // A pending reservation prevents projection and does not mutate the source.
+        service
+            .begin_upload(ta.bearer(), &fa, "pending.txt", 1, proof(b"x").as_str())
+            .unwrap();
+        assert!(service
+            .local
+            .metadata
+            .credential_free_backup_projection()
+            .is_err());
+        assert!(service.local.metadata.credential(&a).unwrap().is_some());
+        let mut isolated = crate::metadata::MetadataStore::isolated().unwrap();
+        assert!(isolated.credential_free_backup_projection().is_err());
+    }
+
+    #[test]
     fn backup_fixture_coherent_database_and_blobs_refuses_unconfirmed_or_pending() {
         use crate::backup::BackupError;
         let root = RootFixture::new();
