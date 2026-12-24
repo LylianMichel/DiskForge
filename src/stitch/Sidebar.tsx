@@ -1,3 +1,4 @@
+import type {ReactNode} from "react";
 import {storageModuleRoute} from "./StorageModuleScreen";
 import {storageNavigation} from "./storageNavigation";
 import {AppearanceControls,type AppearanceSettings} from "./AppearanceControls";
@@ -6,7 +7,7 @@ import type { Page } from "./viewState";
 import { navigationSections, NAVIGATION_LAYOUT, type NavigationLayout } from "./moduleRegistry";
 const previewIcons={synchronisation:FolderSync,conflits:ShieldAlert,sauvegardes:Archive,homecloud:Cloud,"partages-cloud":LockKeyhole,"restauration-cloud":RotateCcw};
 const icons = { dashboard:LayoutDashboard, disques:HardDrive, treemap:LayoutGrid, explorateur:FolderTree, "fichiers-volumineux":FileWarning, doublons:Copy, transfert:ArrowLeftRight, historique:History, jeux:Gamepad2, rapports:FileSpreadsheet } satisfies Record<Page,typeof LayoutDashboard>;
-export function Sidebar({page,expanded,toggleSidebar,native=false,layout=NAVIGATION_LAYOUT,appearance,futureRoute,syncPreviewAvailable=false}: {syncPreviewAvailable?:boolean;futureRoute?:string|null;page: Page | null;expanded:boolean;toggleSidebar:()=>void;native?:boolean;layout?:NavigationLayout;appearance?:AppearanceSettings}) {
+export function Sidebar({page,expanded,toggleSidebar,native=false,layout=NAVIGATION_LAYOUT,appearance,futureRoute,syncPreviewAvailable=false,operationNotifications}: {operationNotifications?:ReactNode;syncPreviewAvailable?:boolean;futureRoute?:string|null;page: Page | null;expanded:boolean;toggleSidebar:()=>void;native?:boolean;layout?:NavigationLayout;appearance?:AppearanceSettings}) {
 return (
 <aside id="app-sidebar" className={"min-h-screen  shrink-0 bg-light-surface-container-low dark:bg-dark-surface-container-low border-r border-light-outline-variant dark:border-dark-outline-variant flex flex-col justify-between transition-colors duration-panel-slide ease-panel-slide" + (expanded ? " w-[232px]" : " w-16")}>
 <div className="flex flex-col">
@@ -49,6 +50,7 @@ return <a data-live-route="" key={entry.page} href={"#/"+entry.page} aria-label=
 </nav>
 </div>
 <div className="p-gutter-md border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-xs">
+{operationNotifications}
 {appearance&&<AppearanceControls settings={appearance} expanded={expanded}/>}
 <div className="flex items-center gap-gutter-sm"><span className="w-2 h-2 rounded-full bg-light-success dark:bg-dark-success shrink-0" aria-hidden="true"/><span data-sidebar-label="" hidden={!expanded} className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{native?"Mode natif • choix explicites":"Mode démonstration • local"}</span></div>
 <span className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" data-sidebar-label="" hidden={!expanded}>{native?"Storage Suite • Tauri":"DiskForge • aperçu Stitch"}</span>
