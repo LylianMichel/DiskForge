@@ -39,6 +39,10 @@ pub enum SourceStatus {
     AccessDenied,
     Unsupported,
     NotRequested,
+    /// Fixed source key absent, not a failed enumeration.
+    NotPresent,
+    /// Known shared HKCU view, represented once by the native view.
+    SharedWithNative,
 }
 
 /// Pas d'URL, chemin d'installation, SID ou chaîne de désinstallation.
@@ -132,10 +136,14 @@ impl ApplicationInventory {
     pub fn partial(&self) -> bool {
         self.rejected_observations != 0
             || self.conflicting_identities != 0
-            || self
-                .sources
-                .values()
-                .any(|status| *status != SourceStatus::Observed)
+            || self.sources.values().any(|status| {
+                !matches!(
+                    status,
+                    SourceStatus::Observed
+                        | SourceStatus::NotPresent
+                        | SourceStatus::SharedWithNative
+                )
+            })
     }
 }
 
@@ -268,6 +276,12 @@ pub fn normalize_inventory(
             .ok_or(InventoryError::ObservationLimit)?;
         if !matches!(batch.status, SourceStatus::Observed | SourceStatus::Partial)
             && !batch.observations.is_empty()
+        {
+            return Err(InventoryError::UnexpectedRecords);
+        }
+        if batch.status == SourceStatus::SharedWithNative
+            && batch.source
+                != InventorySource::UninstallRegistry(RegistryScope::CurrentUser, RegistryView::X86)
         {
             return Err(InventoryError::UnexpectedRecords);
         }

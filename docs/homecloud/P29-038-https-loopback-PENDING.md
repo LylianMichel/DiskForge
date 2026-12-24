@@ -1,0 +1,104 @@
+# P29-038 (#351) — HTTPS loopback protégé, LAN PENDING
+
+## Tranche effectivement implémentée
+
+Feature Cargo optionnelle `loopback-server` Linux seulement dans le service
+séparé `homecloud-service`. Aucun changement desktop/IPC, aucun lancement
+automatique, aucun port permanent/public. La seule adresse possible est
+`127.0.0.1:0` (port choisi par l'OS et annoncé au démarrage). Le service
+ne peut pas recevoir une adresse d'écoute depuis un argument, variable,
+requête ou fichier. Un seul binaire serveur facultatif, pas de duplication
+du moteur ACL/quotas/stockage. Ni LAN, ni PostgreSQL, ni NAS de production.
+
+Le sous-programme explicitement compilé avec la feature :
+
+```sh
+cargo build --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features loopback-server --bin homecloud-service
+homecloud-service serve ROOT CERT_PEM KEY_PEM
+```
+
+ROOT est le store privé déjà initialisé par l'opérateur. Les fichiers de
+certificat et clé doivent être des fichiers réguliers 0600 dans des dossiers
+privés 0700 sous des ancêtres vérifiés (UID dédié, aucun lien, nlink=1).
+Aucune génération de certificat ni installation de CA implicite en service.
+Le serveur affiche seulement l'adresse loopback (sans secret) et s'arrête
+sur Ctrl+C. TLS 1.3, suite cryptographique classical ring/rustls ; **pas**
+de promesse de post-quantique. Le client doit vérifier chaîne et SAN/IP
+127.0.0.1 contre sa CA choisie explicitement ; pas de désactivation de
+validation et pas de fallback HTTP clair. Le test génère une CA et une
+paire clé/certificat valides éphémères avec OpenSSL dans un dossier
+synthétique privé, ne les commite jamais et ne modifie aucun trust store.
+
+## API expérimentale versionnée
+
+| Méthode | Route | Accès |
+|---|---|---|
+| GET | /v1/health | uniquement status minimal |
+| POST | /v1/login | JSON compte/mot de passe dans TLS, renvoie bearer aléatoire |
+| POST | /v1/logout | bearer, révocation |
+| GET | /v1/roots | bearer, owner déduit en Rust |
+| GET | /v1/folders/{id} | bearer, contrôle owner existant |
+| GET | /v1/files/{id} | bearer, octets vérifiés SHA-256, aucune extension de chemin |
+| POST | /v1/upload | bearer et octets bornés + headers x-homecloud-folder/label/sha256 |
+
+Le transport ne reçoit jamais de racine ou de chemin OS du client. L'ID
+opaque ne confère pas d'accès : le service revalide le token et les droits
+avant chaque opération. Auth header strict, un seul bearer hex 64 chars,
+pas de cookie, pas de query, aucun Origin navigateur/CORS, Host exact
+loopback:port ; réponses `no-store`, `nosniff`. Aucun log de requête,
+champ secret, URL d'auth, identifiant, token, mot de passe ou clé privée.
+Les seules réponses contenant un bearer sont les login HTTPS réussis ;
+elles doivent rester en mémoire du client, jamais dans URL ou logs.
+
+4 connexions maximum, 1 worker blocking de stockage (pas de file de
+mutations illimitée), budget login global 12/minute ; 5 s handshake et
+headers, 15 s durée de la connexion, 32 headers / 16 Kio buffer, login
+512 octets, upload expérimental **1 Mio max** (taille exacte et hash
+prévalidés, puis moteur natif revalide quota/hash) ; téléchargement
+borné aux 16 Mio du store. Les données sont encore traitées en buffers
+bornés, pas de streaming NAS haute capacité. Toute requête interrompue
+peut avoir déjà engagé une opération native : la réponse réseau ne vaut
+pas preuve de rollback, ne pas réessayer automatiquement. La fermeture
+arrête l'écoute et attend les connexions bornées. Les mutations natifs
+restent sous les garanties du store, verrou maintenu par l'opération.
+Restauration, versions complexes/partages distants, audit durable et
+gestion du restart après orphelin : pas exposés par ces routes.
+
+## Dépendances et contrôle exact
+
+Versions directes non-yank épinglées à partir de l'index officiel crates.io :
+Axum 0.8.9, Tokio 1.55.0, Tokio-rustls 0.26.6, Rustls 0.23.49 (ring),
+rustls-pemfile 2.2.0, Hyper 1.13.1, Hyper-util 0.1.22, Serde 1.0.230,
+Serde-json 1.0.157. Documentation officielle :
+https://docs.rs/axum/latest/axum/extract/struct.DefaultBodyLimit.html
+https://docs.rs/tokio-rustls/latest/tokio_rustls/server/struct.TlsAcceptor.html
+https://docs.rs/rustls/latest/rustls/struct.ConfigBuilder.html
+https://docs.rs/hyper-util/latest/hyper_util/service/struct.TowerToHyperService.html
+Le Cargo.lock inclut 53 nouvelles entrées registry avec checksums ;
+les 69 anciennes versions et checksums sont identiques. Cargo-audit
+non disponible dans cette recette : audit de vulnérabilités à faire
+avant toute diffusion. Feature désactivée par défaut, code réseau
+compilé uniquement sous Linux avec choix explicite.
+
+```sh
+cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features loopback-server
+cargo fmt --manifest-path crates/diskforge-homecloud/Cargo.toml -- --check
+```
+
+Linux isolé : test réel sur le socket éphémère avec deux comptes,
+certificat/CA éphémères, SAN/IP exact, mauvais SAN/CA refusés,
+plaintext sans réponse HTTP, contrôle Host/Origin/query, login incorrect,
+ACL intercomptes, hash incorrect, upload/download exact, logout/reopen
+durable. Test du binaire lui-même et clé world-readable/symlink refusée.
+Recette LAN, certificat de déploiement, tests de charge/DoS, navigateur,
+TLS réseau distant, PostgreSQL, audit, sauvegarde durable, véritable
+service système et GO DEV restent PENDING (#352–360).
+
+**Résultats réellement observés sur Rust 1.100.1/Linux isolé :** release
+verrouillée/offline avec feature : **47/47** (43 noyau, 2 CLI réel, 2
+HTTPS réel dont binaire et shutdown SIGINT) ; sans feature : **45/45**
+(43 noyau + 2 CLI), aucune écoute dans ce build. Helper de crash marqué
+ignored pour le runner direct mais exécuté par son test parent. Formatage
+et diff check réussis. CLI provision exige désormais UTF-8 valide 12–128
+octets (transport login JSON). Cette preuve est de loopback, pas de LAN
+ou d'installation Windows/VPN/Docker.

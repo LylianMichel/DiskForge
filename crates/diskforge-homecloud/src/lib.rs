@@ -1,0 +1,48 @@
+//! Optional HomeCloud service substrate. No network or desktop entry point.
+
+pub mod accounts;
+pub mod local_service;
+pub mod metadata;
+pub mod sessions;
+
+#[cfg(target_os = "linux")]
+mod blob_store;
+
+mod storage_limits;
+
+#[cfg(target_os = "linux")]
+pub mod storage_service;
+
+#[cfg(target_os = "linux")]
+pub mod shares;
+
+#[cfg(target_os = "linux")]
+pub mod share_audit;
+
+#[cfg(target_os = "linux")]
+mod backup;
+
+pub mod transport_policy;
+
+pub mod rate_limit;
+
+#[cfg(target_os = "linux")]
+pub mod durable;
+
+#[cfg(all(target_os = "linux", feature = "loopback-server"))]
+pub mod loopback;
+
+#[cfg(feature = "loopback-client")]
+pub mod remote_client;
+
+// PostgreSQL is a distinct, optional foundation. No service selects it yet.
+#[cfg(all(target_os = "linux", feature = "postgres-metadata"))]
+mod postgres_metadata;
+
+#[cfg(feature = "loopback-client")]
+pub mod explorer_bridge;
+
+#[cfg(feature = "loopback-client")]
+pub mod desktop_session;
+#[cfg(all(windows, feature = "native-windows-login"))]
+pub mod windows_login;

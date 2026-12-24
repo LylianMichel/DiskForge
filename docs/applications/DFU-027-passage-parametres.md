@@ -59,3 +59,40 @@ permissions ou des associations d'applications n'a été effectuée.
 - Recette Windows et interface finale : non vérifiées, option désactivée.
 
 - Build TypeScript/Vite 8.4.5 : réussi (2 274 modules), sur les dépendances du lockfile installées hors ligne.
+
+## Tranche supplémentaire : contrat Rust et projection inactive
+
+Cette tranche conserve intégralement le contrôle de simulation historique.
+Elle dépend du vrai adaptateur de lecture DFU-026 (#189), toujours OFF,
+sans permissions supplémentaires ; PCForge reste une suite séparée.
+`ApplicationInventoryPreview` est une présentation non montée dans
+l'application qui accepte uniquement une projection de contrat : valeurs
+déclarées/estimations par ligne, provenance scope/vue, alias HKCU partagé,
+absence et couverture partielle, doublons et conflits. Pas d'ID de clé,
+chemin, lien, action par ligne, total ou espace récupérable calculé.
+Mode désactivé : aucune donnée antérieure affichée, même si des props
+périmées sont présentes. Le mode preview n'est pas une connexion native.
+
+Le contrat Rust optionnel `SettingsReview` est **one-shot**, non
+désérialisable, mode Disabled ou ContractOnly. Seule l'intention générale
+d'ouvrir ultérieurement les Paramètres des applications installées est
+admissible : aucun ID d'application, URL, exécutable, argument ou chemin
+et pas de sélection d'une désinstallation réelle. Décision Cancel →
+Cancelled ; Confirm → ConfirmedNotExecuted. Aucun lancement même
+après confirmation. Aucune commande IPC, API Shell/WinRT d'ouverture,
+suppression de répertoire, réparation MSI, modification de registre,
+désinstallation ou installation. Le futur hôte devra obtenir une
+confirmation native de confiance distincte, afficher la limitation,
+et la recette DEV avec une application factice/non essentielle avant
+toute activation. Aucune promesse de résultat Windows ni GO.
+
+### Preuves de la tranche contractuelle
+
+Linux cloud : 4/4 tests natifs ciblés (3 régressions inventaire, 1
+contrat Rust disabled/cancel/confirm sans lancement), Cargo locked/offline
+avec CFLAGS=-O0, aucun accès registre utilisateur. npm ci offline et
+TypeScript/Vite (2 311 modules), puis 3/3 tests frontend (contrat et DOM
+historiques + projection inactive, provenance et tailles inconnues)
+réussis. Aucun lockfile modifié. Pas de test de lancement réel ni de
+validation Windows interactive, par conception : la fonctionnalité reste
+inactivée et l'ouverture native n'existe pas encore.
