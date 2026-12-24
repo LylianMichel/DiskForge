@@ -1,0 +1,52 @@
+import {useEffect,useState} from "react";
+import {ChevronRight,Info} from "lucide-react";
+import {isEntryRef,validateBreadcrumb,validateMetadata,type EntryRef,type FileDetailsCatalog,type BreadcrumbItem,type DisplayMetadata} from "./fileForgeCatalog";
+
+const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
+const button="text-accent rounded-sm px-gutter-xs focus-visible:ring-2 focus-visible:ring-accent";
+type ReadResult<T>={adapter:FileDetailsCatalog;key:string;value:T;error?:never}|{adapter:FileDetailsCatalog;key:string;error:true;value?:never};
+export function FileForgeMetadata({catalog,rootId,parent,selected,onNavigate,revision=0}:{catalog?:FileDetailsCatalog;rootId:string;parent:EntryRef|null;selected:EntryRef|null;onNavigate:(ref:EntryRef|null)=>void;revision?:number}) {
+  const parentKey=JSON.stringify([rootId,parent?.root_id,parent?.id,revision]);
+  const selectedKey=JSON.stringify([rootId,selected?.root_id,selected?.id,revision]);
+  const [trail,setTrail]=useState<ReadResult<BreadcrumbItem[]>|null>(null);
+  const [metadata,setMetadata]=useState<ReadResult<DisplayMetadata>|null>(null);
+  const latestTrail=trail&&trail.adapter===catalog&&trail.key===parentKey?trail:null;
+  const latestMetadata=metadata&&metadata.adapter===catalog&&metadata.key===selectedKey?metadata:null;
+  useEffect(()=>{
+    if(!catalog)return;
+    let active=true;
+    const adapter=catalog;
+    void Promise.resolve().then(()=>adapter.breadcrumb(rootId,parent)).then(value=>{
+      const checked=validateBreadcrumb(value,rootId,parent);
+      if(active)setTrail({adapter,key:parentKey,value:checked});
+    }).catch(()=>{if(active)setTrail({adapter,key:parentKey,error:true});});
+    return()=>{active=false;};
+  },[catalog,rootId,parent,parentKey]);
+  useEffect(()=>{
+    if(!catalog||selected===null||!isEntryRef(selected,rootId))return;
+    let active=true;
+    const adapter=catalog,ref=selected;
+    void Promise.resolve().then(()=>adapter.inspect(ref)).then(value=>{
+      const checked=validateMetadata(value,ref);
+      if(active)setMetadata({adapter,key:selectedKey,value:checked});
+    }).catch(()=>{if(active)setMetadata({adapter,key:selectedKey,error:true});});
+    return()=>{active=false;};
+  },[catalog,rootId,selected,selectedKey]);
+  const m=selected!==null?latestMetadata?.value:undefined;
+  const typeName=m?.kind==="directory"?"Dossier":m?.kind==="file"?"Fichier":m?.kind==="symlink"?"Lien non suivi":"Autre";
+  const date=m?.modified_unix_seconds===null||m?.modified_unix_seconds===undefined?null:new Date(m.modified_unix_seconds*1000);
+  return <section aria-label="Métadonnées et fil d’Ariane" className="flex flex-col gap-gutter-sm">
+    <nav aria-label="Fil d’Ariane FileForge" className="rounded-md border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm">
+      {!catalog?<p className={muted}>Fil d’Ariane indisponible.</p>:!latestTrail?<p role="status">Chargement du fil d’Ariane…</p>:latestTrail.error?<p role="alert">Fil d’Ariane indisponible.</p>:<ol className="flex flex-wrap items-center gap-gutter-xs">{latestTrail.value.map((crumb,i)=><li className="flex items-center gap-gutter-xs" key={crumb.entry_ref?.id??"root"}>{i>0&&<ChevronRight aria-hidden="true" className="w-4 h-4"/>}{i===latestTrail.value.length-1?<span aria-current="location">{crumb.label}</span>:<button type="button" className={button} onClick={()=>onNavigate(crumb.entry_ref)}>{crumb.label}</button>}</li>)}</ol>}
+    </nav>
+    <aside aria-label="Détails de l’entrée" className="rounded-md border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md">
+      <h3 className="font-title text-title-md flex items-center gap-gutter-xs"><Info aria-hidden="true" className="w-4 h-4 text-accent"/>Métadonnées</h3>
+      {!catalog?<p className={muted}>Métadonnées indisponibles.</p>:selected===null?<p className={muted}>Sélectionnez une entrée pour consulter ses métadonnées.</p>:!isEntryRef(selected,rootId)||latestMetadata?.error?<p role="alert">Métadonnées indisponibles.</p>:!m?<p role="status">Chargement des métadonnées…</p>:<dl className="grid grid-cols-2 gap-gutter-xs text-body-sm">
+        <dt className={muted}>Nom</dt><dd className="break-all">{m.label}</dd>
+        <dt className={muted}>Type</dt><dd>{typeName}</dd>
+        <dt className={muted}>Taille logique</dt><dd>{m.size_bytes===null?"Indisponible":m.size_bytes.toLocaleString("fr-FR")+" octets"}</dd>
+        <dt className={muted}>Modification (UTC)</dt><dd>{date?<time dateTime={date.toISOString()}>{date.toISOString()}</time>:"Indisponible"}</dd>
+      </dl>}
+    </aside>
+  </section>;
+}
