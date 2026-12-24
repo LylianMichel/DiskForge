@@ -138,6 +138,8 @@ pub struct LibraryReport {
     pub clients: Vec<GameClient>,
     pub source: String,
     pub complete: bool,
+    /// Native observation time after bounded manifest inspection; unavailable on clock failure.
+    pub observed_unix_seconds: Option<u64>,
 }
 impl LibraryReport {
     fn notice(&mut self, client: GameClient, manifest: Option<String>, message: &str) {
@@ -463,7 +465,7 @@ struct EpicManifest {
     #[serde(rename = "InstallLocation")]
     location: String,
     #[serde(rename = "InstallSize", default)]
-    size: Option<u64>,
+    size: Option<serde_json::Value>,
 }
 fn parse_epic(name: &str, text: &str) -> Result<GameEntry, &'static str> {
     let m: EpicManifest = serde_json::from_str(text).map_err(|_| "manifeste Epic JSON invalide")?;
@@ -476,7 +478,7 @@ fn parse_epic(name: &str, text: &str) -> Result<GameEntry, &'static str> {
         title: m.display_name,
         client: GameClient::EpicGames,
         installation_path: Some(location),
-        size_bytes: m.size.and_then(crate::js_number),
+        size_bytes: m.size.and_then(|v| v.as_u64()).and_then(crate::js_number),
         provenance: format!("Epic Games • {name}"),
         installed: false,
         migration_plan: migration_plan_from_detection(GameClient::EpicGames, false),
@@ -492,6 +494,7 @@ fn inspect(dir: &Dir, root: &Path, client: GameClient) -> Result<LibraryReport, 
         clients: vec![],
         source,
         complete: true,
+        observed_unix_seconds: None,
     };
     let mut budget = MAX_TOTAL;
     let mut ids = BTreeSet::new();
@@ -565,6 +568,10 @@ fn inspect(dir: &Dir, root: &Path, client: GameClient) -> Result<LibraryReport, 
             .cmp(&b.title.to_lowercase())
             .then(a.id.cmp(&b.id))
     });
+    report.observed_unix_seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| crate::js_number(duration.as_secs()));
     Ok(report)
 }
 
@@ -695,3 +702,6 @@ pub fn inspect_selected_library(
 
 #[cfg(test)]
 mod tests;
+
+// DFU-028: optional inventory projection; no IPC is registered for this module.
+pub mod ultimate_inventory;

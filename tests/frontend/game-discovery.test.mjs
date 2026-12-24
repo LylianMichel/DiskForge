@@ -18,7 +18,7 @@ test("détection locale seulement sur clic, résultats partiels et sélection de
     if(mode==="error")throw Error("Détection inaccessible");
     if(mode==="bad")return {reports:[],clients:[],issues:[]};
     if(mode==="badrow")return {reports:[{...report,games:[null]}],clients:[{client:"steam",status:"detected"},{client:"epic_games",status:"not_detected"}],issues:[]};
-    return {reports:mode==="empty"?[]:[report],clients:[{client:"steam",status:mode==="empty"?"not_detected":"detected"},{client:"epic_games",status:"partial"}],issues:[{client:"epic_games",code:"known_folder_unavailable"}]};
+    return {reports:mode==="empty"?[]:mode==="known"?[{...report,games:[{...game,size_bytes:0}]}]:mode==="mixed"?[{...report,games:[game,{...game,id:"steam:43",title:"Autre jeu",size_bytes:123}]},{...report,source:"C:\\Fixture\\steamapps",games:[{...game,id:"steam:43",title:"Autre jeu",size_bytes:123}]}]:[report],clients:[{client:"steam",status:mode==="empty"?"not_detected":"detected"},{client:"epic_games",status:mode==="mixed"||mode==="known"?"not_detected":"partial"}],issues:mode==="mixed"||mode==="known"?[]:[{client:"epic_games",code:"known_folder_unavailable"}]};
   },chooseGameLibrary:async()=>{manualCalls++; return {...report,games:[{...game,id:"steam:43",title:"Jeu manuel"}],source:"E:\\Secours\\steamapps"};}};
   const button=text=>[...document.querySelectorAll("button")].find(el=>el.textContent.includes(text));
   const click=async text=>{const el=button(text);assert.ok(el);assert.equal(el.disabled,false);await act(async()=>el.click());};
@@ -31,8 +31,16 @@ test("détection locale seulement sur clic, résultats partiels et sélection de
     assert.ok(document.body.textContent.includes("Jeu de test détection"));
     assert.equal(document.querySelector('[data-discovery-client="epic_games"]').dataset.discoveryStatus,"partial");
     assert.equal(button("Migration assistée indisponible").disabled,true);
+    assert.ok(document.querySelector("[data-game-size-source]").textContent.includes("Taille inconnue"));
+    mode="mixed";await click("Détecter mes bibliothèques");
+    assert.ok(document.querySelector('[aria-label="Résumé des bibliothèques"]').textContent.includes("Indisponible"));
+    assert.ok(document.body.textContent.includes("Résultats partiels"));
+    mode="known";await click("Détecter mes bibliothèques");
+    assert.ok(document.querySelector("[data-game-size-source]").textContent.includes("Steam SizeOnDisk"));
+    assert.ok(!document.querySelector('[aria-label="Résumé des bibliothèques"]').textContent.includes("Indisponible"));
+    mode="normal";
     await click("Steam : steamapps");assert.equal(manualCalls,1);assert.ok(document.body.textContent.includes("Jeu manuel"));
-    mode="empty";await click("Détecter mes bibliothèques");assert.equal(discoverCalls,2);
+    mode="empty";await click("Détecter mes bibliothèques");assert.equal(discoverCalls,4);
     assert.ok(!document.body.textContent.includes("Jeu de test détection"));assert.ok(document.body.textContent.includes("Jeu manuel"));
     assert.equal(document.querySelector('[data-discovery-client="steam"]').dataset.discoveryStatus,"not_detected");
     mode="error";await click("Détecter mes bibliothèques");assert.ok(document.body.textContent.includes("Détection inaccessible"));assert.ok(document.body.textContent.includes("Jeu manuel"));
