@@ -55,6 +55,17 @@ impl LocalService {
         })
     }
 
+    /// Reimported v4 fixture metadata only. Never creates a durable lease
+    /// or reuses the v5 server password hash table.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn restored_isolated(accounts: AccountStore, metadata: MetadataStore) -> Self {
+        Self {
+            sessions: SessionService::new(accounts),
+            metadata,
+            durable: false,
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn durable(metadata: MetadataStore) -> Result<Self, LocalError> {
         Ok(Self {

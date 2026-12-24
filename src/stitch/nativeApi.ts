@@ -1,6 +1,9 @@
+import {volumeBrowseApi,type VolumeBrowseApi} from "./volumeBrowseApi";
+import { fileForgeEditApi, type FileForgeEditApi } from "./fileForgeEditApi";
 import { fileForgeNativeApi, type FileForgeNativeApi } from "./fileForgeNativeApi";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { reportsApi, type ReportsApi } from "./reportsApi";
+import { fileForgeSearchApi, type FileForgeSearchApi } from "./fileForgeSearchApi";
 
 export interface NativeVolume {
   id: string;
@@ -42,6 +45,7 @@ export interface TransferRecord {
   id:number; source:string; destination:string; total_bytes:number; copied_bytes:number;
   status:"planned"|"copying"|"verified"|"published"|"interrupted"|"failed"|"verified_unpublished";
   partial_name:string|null; sha256:string|null; error:string|null; updated_at:number;
+  origin?:"unknown"|"sync_forge_distinct";
 }
 export type GameClient = "steam"|"epic_games"|"battle_net"|"xbox"|"riot"|"unknown";
 export type GameMigrationDecision = "official_client_guide"|"unsupported_client"|"unknown_client"|"installation_unverified"|"installation_absent"|"permission_denied"|"protected_system"|"link_or_remote"|"source_unverified"|"protection_restricted"|"protection_unverified";
@@ -50,11 +54,20 @@ export type GameDirectoryClassificationCode = "ordinary_folder_candidate"|"insta
 export interface GameDirectoryClassification { code:GameDirectoryClassificationCode; explanation:string }
 export interface GameEntry { id:string; title:string; client:GameClient; installation_path:string|null; size_bytes:number|null; provenance:string; installed:boolean; migration_plan:GameMigrationPlan; directory_classification:GameDirectoryClassification }
 export interface GameLibraryReport { games:GameEntry[]; clients:GameClient[]; diagnostics:Array<{client:GameClient;manifest:string|null;message:string}>;source:string;complete:boolean }
+export type GameDiscoveryStatus = "detected"|"no_games_observed"|"not_detected"|"partial"|"unavailable";
+export interface GameDiscoveryReport { reports:GameLibraryReport[]; clients:Array<{client:"steam"|"epic_games";status:GameDiscoveryStatus}>; issues:Array<{client:"steam"|"epic_games";code:string}> }
+export type BackupQuotaMiB=64|256|1024;
 export interface NativeApi {
+  volumeBrowseApi?:VolumeBrowseApi;
+  fileForgeSearchApi?: FileForgeSearchApi;
   reportsApi?: ReportsApi;
   fileForgeApi?: FileForgeNativeApi;
+  fileForgeEditApi?: FileForgeEditApi;
+  discoverGameLibraries?():Promise<GameDiscoveryReport>;
   chooseGameLibrary(client:GameClient):Promise<GameLibraryReport|null>;
   chooseTransfer():Promise<TransferRecord|null>;
+  chooseDistinctCopy?():Promise<TransferRecord|null>;
+  chooseSyncBackup?(quotaMib:BackupQuotaMiB):Promise<TransferRecord|null>;
   transferStatus():Promise<TransferRecord|null>;
   cancelTransfer(id:number):Promise<void>;
   transferHistory():Promise<TransferRecord[]>;
@@ -74,10 +87,16 @@ export interface NativeApi {
   files(scanId: number, sort: FileSort, page: number, largeOnly: boolean, filters?: FileFilters): Promise<FilePage>;
 }
 export const nativeApi: NativeApi = {
+  volumeBrowseApi,
+  fileForgeSearchApi,
   reportsApi,
   fileForgeApi:fileForgeNativeApi,
+  fileForgeEditApi,
+  discoverGameLibraries:()=>invoke("discover_game_libraries"),
   chooseGameLibrary:client=>invoke("choose_game_library",{client}),
   chooseTransfer:()=>invoke("choose_and_start_transfer"),
+  chooseDistinctCopy:()=>invoke("choose_and_start_distinct_copy"),
+  chooseSyncBackup:quotaMib=>invoke("choose_and_start_sync_backup",{quotaMib}),
   transferStatus:()=>invoke("transfer_status"),
   cancelTransfer:id=>invoke("cancel_transfer",{id}),
   transferHistory:()=>invoke("transfer_history"),
