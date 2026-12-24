@@ -1,0 +1,12 @@
+{
+  "app": {
+    "windows": [
+      {
+        "title": "DiskForge",
+        "width": 800,
+        "height": 600,
+        "dragDropEnabled": false
+      }
+    ]
+  }
+}

@@ -10,7 +10,7 @@ test("FileForge copy intent does not send source/destination paths or launch cop
  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
- let root,requests=0,listCalls=0,publish=false,current=null;
+ let root,removeDropGuard,requests=0,listCalls=0,publish=false,current=null;
  const rootId="root-1";
  const entry=(id,path,kind,size)=>({entry_ref:{root_id:rootId,id},display_path:path,kind,size_bytes:size,modified_unix_seconds:null});
  const items=[entry("observed-only","D:\\fixture\\source.txt","file",8),entry("directory-only","D:\\fixture\\target","directory",null),entry("link-only","D:\\fixture\\link","symlink",null)];
@@ -48,9 +48,17 @@ test("FileForge copy intent does not send source/destination paths or launch cop
  };
  try{
   const {default:App}=await server.ssrLoadModule("/src/App.tsx");
+  const {installDropNavigationGuard}=await server.ssrLoadModule("/src/stitch/dropNavigationGuard.ts");
+  removeDropGuard=installDropNavigationGuard(document);
   const {COPY_INTENT_TYPE,COPY_INTENT_VALUE}=await server.ssrLoadModule("/src/stitch/fileForgeCopyIntent.ts");
   root=createRoot(document.getElementById("root"));
   await act(async()=>root.render(React.createElement(App,{adapter:api})));
+  // Even outside FileForge, browser navigation on a drop is refused
+  // without reading any data from an external transfer.
+  const opaque=new Proxy({}, {get(){throw Error("external payload must not be read");}});
+  assert.equal((await send("dragover",document.body,opaque)).defaultPrevented,true);
+  assert.equal((await send("drop",document.body,opaque)).defaultPrevented,true);
+  assert.equal(requests,0);
   await click("Choisir la racine FileForge");
   assert.equal(intent(),null,"single pane cannot accept drag intent");
   await click("Double panneau");
@@ -92,5 +100,5 @@ test("FileForge copy intent does not send source/destination paths or launch cop
   assert.doesNotMatch(intent().textContent,/Aucune copie démarrée/);
   await click("Double panneau");assert.equal(intent(),null);
   await click("Double panneau");assert.doesNotMatch(intent().textContent,/Intention marquée/);
- }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
+ }finally{removeDropGuard?.();if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
 });
