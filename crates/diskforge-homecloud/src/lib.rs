@@ -27,3 +27,7 @@ pub mod durable;
 
 #[cfg(all(target_os = "linux", feature = "loopback-server"))]
 pub mod loopback;
+
+// PostgreSQL is a distinct, optional foundation. No service selects it yet.
+#[cfg(all(target_os = "linux", feature = "postgres-metadata"))]
+mod postgres_metadata;

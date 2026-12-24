@@ -26,6 +26,9 @@ hyper-util = { version = "=0.1.22", features = ["tokio","service"], optional = t
 serde = { version = "=1.0.230", features = ["derive"], optional = true }
 serde_json = { version = "=1.0.157", optional = true }
 
+postgres = { version = "=0.19.15", optional = true }
+
 [features]
 default = []
+postgres-metadata = ["dep:postgres"]
 loopback-server = ["dep:axum","dep:tokio","dep:tokio-rustls","dep:rustls","dep:rustls-pemfile","dep:hyper","dep:hyper-util","dep:serde","dep:serde_json"]
