@@ -244,6 +244,20 @@ pub(super) fn page_files(
     large_only: bool,
     filters: &FileFilters,
 ) -> Result<FilePage, String> {
+    page_files_scoped(id, files, sort, page, large_only, filters, |_| true)
+}
+
+/// Reuse exactly the same filter, sort and pagination engine for native
+/// metadata scopes without building a second index.
+pub(super) fn page_files_scoped(
+    id: u64,
+    files: &[IndexedFile],
+    sort: &str,
+    page: usize,
+    large_only: bool,
+    filters: &FileFilters,
+    include: impl Fn(&IndexedFile) -> bool,
+) -> Result<FilePage, String> {
     if !matches!(
         sort,
         "size-desc" | "size-asc" | "path-asc" | "path-desc" | "date-asc" | "date-desc"
@@ -254,7 +268,11 @@ pub(super) fn page_files(
     let start = page.checked_mul(PAGE_SIZE).ok_or("Page invalide.")?;
     let mut matches: Vec<_> = files
         .iter()
-        .filter(|f| (!large_only || f.size.is_some_and(|s| s > LARGE_BYTES)) && filters.matches(f))
+        .filter(|f| {
+            include(f)
+                && (!large_only || f.size.is_some_and(|s| s > LARGE_BYTES))
+                && filters.matches(f)
+        })
         .collect();
     matches.sort_unstable_by(|a, b| {
         let primary = match sort {
