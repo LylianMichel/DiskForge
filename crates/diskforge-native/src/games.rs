@@ -1,5 +1,6 @@
 //! Read-only, bounded inspection of explicitly selected client manifest folders.
-//! No file paths from the renderer, no registry, no recursion, no launch or move.
+//! No file paths from the renderer, no recursion, no launch or move.
+//! Automatic discovery is a separate, explicitly requested read-only adapter.
 use crate::directory_classification::{
     classify_directory, DirectoryCheck, DirectoryEvidence, EvidenceState,
 };
@@ -370,8 +371,9 @@ fn steam_fields(text: &str) -> Result<BTreeMap<String, String>, &'static str> {
                 i += 1;
                 match value {
                     Token::String(v) => {
-                        if fields.insert(k.to_ascii_lowercase(), v.clone()).is_some() {
-                            return Err("clé VDF dupliquée");
+                        let key = k.to_ascii_lowercase();
+                        if matches!(key.as_str(), "appid" | "name" | "installdir" | "sizeondisk") {
+                            fields.insert(key, v.clone());
                         }
                     }
                     Token::Open => skip_vdf_object(&tokens, &mut i)?,
@@ -570,10 +572,15 @@ fn inspect(dir: &Dir, root: &Path, client: GameClient) -> Result<LibraryReport, 
 /// just the selected Steam metadata directory or the exact Epic manifest folder
 /// under ProgramData, without enumerating any intervening directory.
 #[cfg(windows)]
-fn open_library_root(path: &Path, client: GameClient) -> Result<Dir, String> {
+enum LibraryOpenError {
+    Missing,
+    Refused(String),
+}
+#[cfg(windows)]
+fn open_library_root_detailed(path: &Path, client: GameClient) -> Result<Dir, LibraryOpenError> {
     use cap_std::ambient_authority;
     use std::path::{Component, Prefix};
-    crate::volume::validate_local_folder(path)?;
+    crate::volume::validate_local_folder(path).map_err(LibraryOpenError::Refused)?;
     let mut base = PathBuf::new();
     let mut names = vec![];
     for part in path.components() {
@@ -585,13 +592,21 @@ fn open_library_root(path: &Path, client: GameClient) -> Result<Dir, String> {
             }
             Component::RootDir => base.push(part.as_os_str()),
             Component::Normal(name) => {
-                let name = name.to_str().ok_or("Nom non Unicode.")?;
+                let name = name
+                    .to_str()
+                    .ok_or_else(|| LibraryOpenError::Refused("Nom non Unicode.".into()))?;
                 if !safe_component(name) {
-                    return Err("Composant de chemin refusé.".into());
+                    return Err(LibraryOpenError::Refused(
+                        "Composant de chemin refusé.".into(),
+                    ));
                 }
                 names.push(name);
             }
-            _ => return Err("Chemin non local ou ambigu.".into()),
+            _ => {
+                return Err(LibraryOpenError::Refused(
+                    "Chemin non local ou ambigu.".into(),
+                ))
+            }
         }
     }
     if !path.is_absolute()
@@ -601,7 +616,9 @@ fn open_library_root(path: &Path, client: GameClient) -> Result<Dir, String> {
             .last()
             .is_some_and(|n| n.eq_ignore_ascii_case(client.folder().unwrap_or("")))
     {
-        return Err("Choisissez le dossier de manifestes du client.".into());
+        return Err(LibraryOpenError::Refused(
+            "Choisissez le dossier de manifestes du client.".into(),
+        ));
     }
     let lower: Vec<_> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
     let first = lower[0].as_str();
@@ -611,7 +628,9 @@ fn open_library_root(path: &Path, client: GameClient) -> Result<Dir, String> {
             || lower[1] != "steam"
             || lower[2] != "steamapps"
         {
-            return Err("Dossier système refusé (sauf métadonnées Steam explicites).".into());
+            return Err(LibraryOpenError::Refused(
+                "Dossier système refusé (sauf métadonnées Steam explicites).".into(),
+            ));
         }
     } else if first == "programdata" {
         if client != GameClient::EpicGames
@@ -624,22 +643,38 @@ fn open_library_root(path: &Path, client: GameClient) -> Result<Dir, String> {
                     "manifests",
                 ]
         {
-            return Err("Dossier système refusé (sauf manifests Epic explicites).".into());
+            return Err(LibraryOpenError::Refused(
+                "Dossier système refusé (sauf manifests Epic explicites).".into(),
+            ));
         }
     } else if matches!(
         first,
         "windows" | "$recycle.bin" | "system volume information" | "recovery" | "perflogs"
     ) {
-        return Err("Dossier système refusé.".into());
+        return Err(LibraryOpenError::Refused("Dossier système refusé.".into()));
     }
-    let mut dir =
-        Dir::open_ambient_dir(base, ambient_authority()).map_err(|_| "Volume inaccessible.")?;
+    let mut dir = Dir::open_ambient_dir(base, ambient_authority())
+        .map_err(|_| LibraryOpenError::Refused("Volume inaccessible.".into()))?;
     for name in names {
-        dir = child_dir(&dir, name)
-            .map_err(|_| "Dossier inaccessible, lien ou attribut interdit.")?;
+        dir = child_dir(&dir, name).map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                LibraryOpenError::Missing
+            } else {
+                LibraryOpenError::Refused("Dossier inaccessible, lien ou attribut interdit.".into())
+            }
+        })?;
     }
     Ok(dir)
 }
+#[cfg(windows)]
+fn open_library_root(path: &Path, client: GameClient) -> Result<Dir, String> {
+    open_library_root_detailed(path, client).map_err(|e| match e {
+        LibraryOpenError::Missing => "Dossier de manifestes introuvable.".into(),
+        LibraryOpenError::Refused(message) => message,
+    })
+}
+pub mod discovery;
+
 /// Native dialog must supply path; never expose this parameter through the renderer.
 pub fn inspect_selected_library(
     path: PathBuf,
