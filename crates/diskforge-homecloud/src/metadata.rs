@@ -550,6 +550,113 @@ impl MetadataStore {
         projected.backup_db_bytes()
     }
 
+    /// Additional semantic checks for a v5-derived recovery projection.
+    /// Invoked only after reconstruction in the trusted v4 schema; never
+    /// execute DDL, paths or instructions from a supplied archive.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn validate_credential_free_projection(&self) -> Result<(), MetadataError> {
+        use diskforge_domain::homecloud::contract::VersionId;
+        self.backup_inventory()?;
+        let accounts = self.backup_accounts()?;
+        let mismatched: i64 = self.db.query_row(
+            "SELECT count(*) FROM metadata_accounts a LEFT JOIN account_quotas q ON q.owner=a.id LEFT JOIN catalog_revisions c ON c.owner=a.id WHERE q.owner IS NULL OR q.limit_bytes<=0 OR c.owner IS NULL OR NOT EXISTS(SELECT 1 FROM folders f WHERE f.owner=a.id AND f.parent IS NULL)",
+            [], |r|r.get(0)
+        ).map_err(|_| MetadataError::Refused)?;
+        if mismatched != 0 || accounts.len() > 64 {
+            return Err(MetadataError::Refused);
+        }
+        let mut query = self.db.prepare("SELECT id,owner,parent,label,label_key,revision FROM folders ORDER BY id LIMIT 4097")
+            .map_err(|_| MetadataError::Refused)?;
+        let mut rows = query.query([]).map_err(|_| MetadataError::Refused)?;
+        let mut folders = 0usize;
+        while let Some(row) = rows.next().map_err(|_| MetadataError::Refused)? {
+            folders += 1;
+            if folders > 4096 {
+                return Err(MetadataError::Refused);
+            }
+            let id = FolderId::new(
+                &row.get::<_, String>(0)
+                    .map_err(|_| MetadataError::Refused)?,
+            )
+            .map_err(|_| MetadataError::Refused)?;
+            let owner = AccountId::new(
+                &row.get::<_, String>(1)
+                    .map_err(|_| MetadataError::Refused)?,
+            )
+            .map_err(|_| MetadataError::Refused)?;
+            let parent = row
+                .get::<_, Option<String>>(2)
+                .map_err(|_| MetadataError::Refused)?
+                .map(|s| FolderId::new(&s))
+                .transpose()
+                .map_err(|_| MetadataError::Refused)?;
+            let label = DisplayName::new(
+                &row.get::<_, String>(3)
+                    .map_err(|_| MetadataError::Refused)?,
+            )
+            .map_err(|_| MetadataError::Refused)?;
+            let key: String = row.get(4).map_err(|_| MetadataError::Refused)?;
+            if key != label.as_str().to_ascii_lowercase() {
+                return Err(MetadataError::Refused);
+            }
+            organization::revision(row.get(5).map_err(|_| MetadataError::Refused)?)
+                .map_err(|_| MetadataError::Refused)?;
+            organization::confirm_parent(&self.db, &owner, parent.as_ref(), Some(&id))
+                .map_err(|_| MetadataError::Refused)?;
+        }
+        let mut query = self
+            .db
+            .prepare("SELECT id,label,label_key,revision,trashed FROM files ORDER BY id")
+            .map_err(|_| MetadataError::Refused)?;
+        let mut rows = query.query([]).map_err(|_| MetadataError::Refused)?;
+        while let Some(row) = rows.next().map_err(|_| MetadataError::Refused)? {
+            let id = FileId::new(
+                &row.get::<_, String>(0)
+                    .map_err(|_| MetadataError::Refused)?,
+            )
+            .map_err(|_| MetadataError::Refused)?;
+            let label = DisplayName::new(
+                &row.get::<_, String>(1)
+                    .map_err(|_| MetadataError::Refused)?,
+            )
+            .map_err(|_| MetadataError::Refused)?;
+            let key: String = row.get(2).map_err(|_| MetadataError::Refused)?;
+            let trashed: i64 = row.get(4).map_err(|_| MetadataError::Refused)?;
+            let expected_key = match trashed {
+                0 => label.as_str().to_ascii_lowercase(),
+                // Logical trash uses a distinct tombstone outside DisplayName
+                // alphabet; require the exact canonical key for this file ID.
+                1 => format!("@trash-{}", id.as_str()),
+                _ => return Err(MetadataError::Refused),
+            };
+            if key != expected_key {
+                return Err(MetadataError::Refused);
+            }
+            organization::revision(row.get(3).map_err(|_| MetadataError::Refused)?)
+                .map_err(|_| MetadataError::Refused)?;
+        }
+        let mut query = self
+            .db
+            .prepare("SELECT id FROM versions ORDER BY id")
+            .map_err(|_| MetadataError::Refused)?;
+        let mut rows = query.query([]).map_err(|_| MetadataError::Refused)?;
+        while let Some(row) = rows.next().map_err(|_| MetadataError::Refused)? {
+            VersionId::new(
+                &row.get::<_, String>(0)
+                    .map_err(|_| MetadataError::Refused)?,
+            )
+            .map_err(|_| MetadataError::Refused)?;
+        }
+        let invalid_ordinals: i64 = self.db.query_row(
+            "SELECT count(*) FROM (SELECT file_id FROM versions GROUP BY file_id HAVING min(ordinal)<>1 OR max(ordinal)<>count(*))",
+            [], |r|r.get(0)
+        ).map_err(|_| MetadataError::Refused)?;
+        if invalid_ordinals != 0 {
+            return Err(MetadataError::Refused);
+        }
+        Ok(())
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn backup_db_bytes(&mut self) -> Result<Vec<u8>, MetadataError> {
         // This legacy fixture format cannot carry private credential material.
@@ -1036,6 +1143,107 @@ mod tests {
             .seed_folder(&b, &folder_b, None, &DisplayName::new("fixture-B").unwrap())
             .unwrap();
         (a, b, folder_a, folder_b)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn v5_projection_semantic_validation_rejects_reimported_folder_cycle_and_key() {
+        let mut store = MetadataStore::isolated().unwrap();
+        let (a, b, fa, _fb) = seed(&mut store);
+        for owner in [&a, &b] {
+            store
+                .db
+                .execute(
+                    "INSERT INTO account_quotas(owner,limit_bytes) VALUES(?1,64)",
+                    [owner.as_str()],
+                )
+                .unwrap();
+        }
+        let c1 = FolderId::new("fixture-child1").unwrap();
+        let c2 = FolderId::new("fixture-child2").unwrap();
+        store
+            .seed_folder(&a, &c1, Some(&fa), &DisplayName::new("child1").unwrap())
+            .unwrap();
+        store
+            .seed_folder(&a, &c2, Some(&c1), &DisplayName::new("child2").unwrap())
+            .unwrap();
+        assert!(store.validate_credential_free_projection().is_ok());
+        // Correct schema/FKs, no blob mismatch, but an invalid logical key
+        // or a disconnected ownership cycle can be crafted in DB bytes.
+        store
+            .db
+            .execute(
+                "UPDATE folders SET label_key='wrong' WHERE id=?1",
+                [c1.as_str()],
+            )
+            .unwrap();
+        let bytes = store.backup_db_bytes().unwrap();
+        assert!(MetadataStore::from_backup_bytes(&bytes)
+            .unwrap()
+            .validate_credential_free_projection()
+            .is_err());
+        store
+            .db
+            .execute(
+                "UPDATE folders SET label_key='child1',parent=?2 WHERE id=?1",
+                params![c1.as_str(), c2.as_str()],
+            )
+            .unwrap();
+        let bytes = store.backup_db_bytes().unwrap();
+        assert!(MetadataStore::from_backup_bytes(&bytes)
+            .unwrap()
+            .validate_credential_free_projection()
+            .is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn v5_projection_semantic_validation_accepts_only_exact_trash_tombstone() {
+        let mut store = MetadataStore::isolated().unwrap();
+        let (a, b, fa, _fb) = seed(&mut store);
+        for owner in [&a, &b] {
+            store
+                .db
+                .execute(
+                    "INSERT INTO account_quotas(owner,limit_bytes) VALUES(?1,64)",
+                    [owner.as_str()],
+                )
+                .unwrap();
+        }
+        let file = FileId::new("fixture-file").unwrap();
+        let blob = BlobId::new("0123456789abcdef0123456789abcdef").unwrap();
+        store
+            .seed_file(
+                &fa,
+                &file,
+                &DisplayName::new("test.txt").unwrap(),
+                Some(1),
+                &VersionId::new("fixture-v1").unwrap(),
+                &blob,
+                Some(&Digest::new(&"a".repeat(64)).unwrap()),
+            )
+            .unwrap();
+        store.db.execute("INSERT INTO uploads(blob_id,owner,folder,expected_bytes,state) VALUES(?1,?2,?3,1,'committed')", params![blob.as_str(), a.as_str(), fa.as_str()]).unwrap();
+        assert!(store.validate_credential_free_projection().is_ok());
+        let revision = store.observe_file(&a, &file).unwrap().revision;
+        store.trash_file(&a, &file, revision, true).unwrap();
+        let bytes = store.backup_db_bytes().unwrap();
+        assert!(MetadataStore::from_backup_bytes(&bytes)
+            .unwrap()
+            .validate_credential_free_projection()
+            .is_ok());
+        store
+            .db
+            .execute(
+                "UPDATE files SET label_key='@trash-foreign' WHERE id=?1",
+                [file.as_str()],
+            )
+            .unwrap();
+        let bytes = store.backup_db_bytes().unwrap();
+        assert!(MetadataStore::from_backup_bytes(&bytes)
+            .unwrap()
+            .validate_credential_free_projection()
+            .is_err());
     }
 
     #[test]

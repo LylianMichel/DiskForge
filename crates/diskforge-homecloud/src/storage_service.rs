@@ -200,6 +200,21 @@ impl StorageService {
             BlobStore::from_dir(destination).map_err(|_| crate::backup::BackupError::Refused)?;
         crate::backup::capture(&mut self.local.metadata, &self.blobs, &dest, confirmed)
     }
+    /// Distinct credential-free recovery archive; never exports the durable
+    /// v5 database file. Dormant maintenance method, no IPC/CLI/route.
+    pub(crate) fn capture_credential_free_backup(
+        &mut self,
+        destination: Dir,
+        confirmed: bool,
+    ) -> Result<crate::backup::BackupReceipt, crate::backup::BackupError> {
+        use crate::backup::BackupError;
+        if !self.local.is_durable() || !self.pending.is_empty() || !confirmed {
+            return Err(BackupError::Refused);
+        }
+        let dest = BlobStore::from_dir(destination).map_err(|_| BackupError::Refused)?;
+        crate::backup::capture_projection(&mut self.local.metadata, &self.blobs, &dest, confirmed)
+    }
+
     /// Trusted local recovery only: re-provisioned identities explicitly
     /// provided by trusted maintenance caller; no secrets restored.
     pub(crate) fn restore_backup(
@@ -2245,6 +2260,124 @@ pub(crate) mod tests {
         assert!(service.local.metadata.credential(&a).unwrap().is_some());
         let mut isolated = crate::metadata::MetadataStore::isolated().unwrap();
         assert!(isolated.credential_free_backup_projection().is_err());
+    }
+
+    #[test]
+    fn v5_credential_free_manifest_is_versioned_exact_and_refuses_tampering() {
+        use crate::backup::{BackupError, BackupReceipt};
+        use crate::durable::DurableService;
+        let root = RootFixture::new();
+        let backup = RootFixture::new();
+        let mut durable = DurableService::initialize(&root.0).unwrap();
+        let a = AccountId::new("manifest-a").unwrap();
+        let folder = durable
+            .provision_account(&a, PASSWORD_A, &DisplayName::new("Root-A").unwrap(), 64)
+            .unwrap();
+        let service = durable.service();
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        service
+            .upload(
+                token.bearer(),
+                &folder,
+                "snapshot.txt",
+                3,
+                proof(b"abc").as_str(),
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        assert_eq!(
+            service.capture_credential_free_backup(backup.dir(), false),
+            Err(BackupError::Refused)
+        );
+        assert_eq!(
+            service.capture_backup(backup.dir(), true),
+            Err(BackupError::Refused)
+        );
+        let receipt = service
+            .capture_credential_free_backup(backup.dir(), true)
+            .unwrap();
+        let archive_store = backup.store();
+        let bytes = archive_store
+            .read_verified(&receipt.id, receipt.size, &receipt.hash)
+            .unwrap();
+        assert!(bytes.starts_with(b"DFHCBK02"));
+        assert!(!bytes
+            .windows(b"account_credentials".len())
+            .any(|w| w == b"account_credentials"));
+        assert!(!bytes
+            .windows(b"$argon2id$".len())
+            .any(|w| w == b"$argon2id$"));
+        let checked = crate::backup::verify_projection(&archive_store, &receipt, true).unwrap();
+        assert_eq!(checked.blobs.len(), 1);
+        assert_eq!(checked.blobs[0].1, b"abc");
+        assert!(matches!(
+            crate::backup::verify(&archive_store, &receipt, true),
+            Err(BackupError::Integrity)
+        ));
+        assert!(matches!(
+            crate::backup::verify_projection(&archive_store, &receipt, false),
+            Err(BackupError::Refused)
+        ));
+        assert_eq!(
+            service.capture_credential_free_backup(backup.dir(), true),
+            Err(BackupError::Refused)
+        );
+        let path = std::fs::read_dir(&backup.0)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut corrupted = bytes.clone();
+        *corrupted.last_mut().unwrap() = b'Z';
+        std::fs::write(&path, &corrupted).unwrap();
+        assert!(matches!(
+            crate::backup::verify_projection(&archive_store, &receipt, true),
+            Err(BackupError::Integrity)
+        ));
+        let forged = BackupReceipt {
+            id: receipt.id.clone(),
+            size: receipt.size,
+            hash: crate::backup::digest(&corrupted).unwrap(),
+        };
+        assert!(matches!(
+            crate::backup::verify_projection(&archive_store, &forged, true),
+            Err(BackupError::Integrity)
+        ));
+        // A supplied digest cannot transform a truncated/foreign version into
+        // a valid credential-free manifest either.
+        corrupted = bytes.clone();
+        corrupted[7] = b'1';
+        std::fs::write(&path, &corrupted).unwrap();
+        let forged = BackupReceipt {
+            id: receipt.id.clone(),
+            size: receipt.size,
+            hash: crate::backup::digest(&corrupted).unwrap(),
+        };
+        assert!(matches!(
+            crate::backup::verify_projection(&archive_store, &forged, true),
+            Err(BackupError::Integrity)
+        ));
+        let truncated = &bytes[..bytes.len() - 1];
+        std::fs::write(&path, truncated).unwrap();
+        let forged = BackupReceipt {
+            id: receipt.id.clone(),
+            size: truncated.len() as u64,
+            hash: crate::backup::digest(truncated).unwrap(),
+        };
+        assert!(matches!(
+            crate::backup::verify_projection(&archive_store, &forged, true),
+            Err(BackupError::Integrity)
+        ));
+        let mut original = Vec::new();
+        let row = service.files(token.bearer(), &folder).unwrap();
+        let FolderView::Ready(files) = row else {
+            panic!("source missing")
+        };
+        service
+            .download(token.bearer(), &files[0].id, &mut original)
+            .unwrap();
+        assert_eq!(original, b"abc");
     }
 
     #[test]
