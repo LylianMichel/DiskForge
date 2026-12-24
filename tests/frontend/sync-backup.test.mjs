@@ -12,7 +12,7 @@ test("Sauvegarde mono-fichier : propriétaire partagé, preuve liée à la nouve
  let root,starts=0,reads=0,restores=[],mode="valid",job=null;
  const makeRecord=(id,origin)=>({id,source:"PRIVATE_SOURCE",destination:"PRIVATE_DEST",total_bytes:3,copied_bytes:3,status:"published",partial_name:null,error:null,sha256:"af".repeat(32),updated_at:20,origin});
  const native={
-   chooseSyncBackup:async(...a)=>{assert.deepEqual(a,[]);starts++;job=makeRecord(starts+1,mode==="wrong_origin"?"unknown":"sync_forge_distinct");return {...job,status:"copying",copied_bytes:0,sha256:null};},
+   chooseSyncBackup:async(...a)=>{assert.deepEqual(a,[64]);if(mode==="quota")throw Error("Quota de sauvegarde dépassé.");if(mode==="space")throw Error("Espace disponible insuffisant pour la sauvegarde (marge incluse).");if(mode==="collision")throw Error("Destination refusée : PRIVATE_DEST");starts++;job=makeRecord(starts+1,mode==="wrong_origin"?"unknown":"sync_forge_distinct");if(mode==="overproof"){job.total_bytes=64*1024**2+1;job.copied_bytes=job.total_bytes;}return {...job,status:"copying",copied_bytes:0,sha256:null};},
    transferStatus:async()=>job,
    chooseTransfer:async()=>{throw Error("wrong native entry");},
    chooseDistinctCopy:async()=>{throw Error("backup must use its bounded native entry");},
@@ -28,18 +28,26 @@ test("Sauvegarde mono-fichier : propriétaire partagé, preuve liée à la nouve
   const {NativeSyncJournal}=await server.ssrLoadModule("/src/stitch/NativeSyncJournal.tsx");
   const {TransferResolutionContext}=await server.ssrLoadModule("/src/stitch/transferResolutionContext.ts");
   const {useTransfer}=await server.ssrLoadModule("/src/stitch/useTransfer.ts");
-  function Harness(){const t=useTransfer(native);return React.createElement(TransferResolutionContext.Provider,{value:t},React.createElement(NativeSyncJournal,{api,disabled:t.busy||t.active||t.syncBusy,onBusyChange:t.previewBusy}));}
+  function Harness(){const t=useTransfer(native);return React.createElement(TransferResolutionContext.Provider,{value:t},React.createElement(NativeSyncJournal,{api,disabled:t.busy||t.active||t.syncBusy,onBusyChange:t.previewBusy}),React.createElement("span",{"data-testid":"owner-error"},t.error));}
   root=createRoot(document.getElementById("root"));
   await act(async()=>root.render(React.createElement(Harness)));
   assert.equal(starts,0);assert.equal(reads,0);assert.deepEqual(restores,[]);
   assert.equal(button("Récupérer dans un nouveau dossier").disabled,true);
+  const quota=document.querySelector('[aria-label="Quota par copie"]');
+  assert.equal(quota.value,"1024");
+  await act(async()=>{quota.value="64";quota.dispatchEvent(new window.Event("change",{bubbles:true}));});
   await act(async()=>button("Sauvegarder un fichier (sélection native)").click());
   assert.equal(starts,1);assert.ok(document.body.textContent.includes("vérifiée et publiée #2"));
   assert.ok(!document.body.textContent.includes("PRIVATE_SOURCE"));assert.ok(!document.body.textContent.includes("af".repeat(32)));
   mode="wrong_origin";await act(async()=>button("Sauvegarder un fichier (sélection native)").click());
   assert.equal(starts,2);assert.ok(document.body.textContent.includes("Sauvegarde non confirmée"));
+  mode="quota";await act(async()=>button("Sauvegarder un fichier (sélection native)").click());assert.ok(document.body.textContent.includes("Quota logique dépassé"));
+  mode="space";await act(async()=>button("Sauvegarder un fichier (sélection native)").click());assert.ok(document.body.textContent.includes("Espace disponible insuffisant"));
+  mode="collision";await act(async()=>button("Sauvegarder un fichier (sélection native)").click());assert.ok(document.body.textContent.includes("Destination indisponible ou collision"));assert.ok(!document.body.textContent.includes("PRIVATE_DEST"));
+  assert.equal(starts,2);
+  mode="overproof";await act(async()=>button("Sauvegarder un fichier (sélection native)").click());assert.equal(starts,3);assert.ok(document.body.textContent.includes("Sauvegarde non confirmée"));
   await act(async()=>button("Consulter le journal SyncForge").click());assert.equal(reads,1);
-  const select=document.querySelector('[aria-label="Sauvegarde et récupération SyncForge"] select');
+  const select=document.querySelector('[aria-label="Copie publiée admissible"]');
   assert.deepEqual([...select.options].map(o=>o.value),["","2"],"interrupted row unavailable");
   await act(async()=>{select.value="2";select.dispatchEvent(new window.Event("change",{bubbles:true}));});
   mode="valid";await act(async()=>button("Récupérer dans un nouveau dossier").click());assert.deepEqual(restores,[2]);assert.ok(document.body.textContent.includes("récupération vérifiée #9"));

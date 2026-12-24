@@ -56,6 +56,7 @@ export interface GameEntry { id:string; title:string; client:GameClient; install
 export interface GameLibraryReport { games:GameEntry[]; clients:GameClient[]; diagnostics:Array<{client:GameClient;manifest:string|null;message:string}>;source:string;complete:boolean }
 export type GameDiscoveryStatus = "detected"|"no_games_observed"|"not_detected"|"partial"|"unavailable";
 export interface GameDiscoveryReport { reports:GameLibraryReport[]; clients:Array<{client:"steam"|"epic_games";status:GameDiscoveryStatus}>; issues:Array<{client:"steam"|"epic_games";code:string}> }
+export type BackupQuotaMiB=64|256|1024;
 export interface NativeApi {
   volumeBrowseApi?:VolumeBrowseApi;
   fileForgeSearchApi?: FileForgeSearchApi;
@@ -66,7 +67,7 @@ export interface NativeApi {
   chooseGameLibrary(client:GameClient):Promise<GameLibraryReport|null>;
   chooseTransfer():Promise<TransferRecord|null>;
   chooseDistinctCopy?():Promise<TransferRecord|null>;
-  chooseSyncBackup?():Promise<TransferRecord|null>;
+  chooseSyncBackup?(quotaMib:BackupQuotaMiB):Promise<TransferRecord|null>;
   transferStatus():Promise<TransferRecord|null>;
   cancelTransfer(id:number):Promise<void>;
   transferHistory():Promise<TransferRecord[]>;
@@ -95,7 +96,7 @@ export const nativeApi: NativeApi = {
   chooseGameLibrary:client=>invoke("choose_game_library",{client}),
   chooseTransfer:()=>invoke("choose_and_start_transfer"),
   chooseDistinctCopy:()=>invoke("choose_and_start_distinct_copy"),
-  chooseSyncBackup:()=>invoke("choose_and_start_sync_backup"),
+  chooseSyncBackup:quotaMib=>invoke("choose_and_start_sync_backup",{quotaMib}),
   transferStatus:()=>invoke("transfer_status"),
   cancelTransfer:id=>invoke("cancel_transfer",{id}),
   transferHistory:()=>invoke("transfer_history"),

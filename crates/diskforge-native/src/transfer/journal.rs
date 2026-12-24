@@ -344,6 +344,26 @@ pub(crate) fn require_absent(dir: &Dir, name: &str) -> io::Result<()> {
     }
 }
 
+/// Explicit refusal before creating a partial. Same durable row/state machine.
+#[cfg(any(windows, test))]
+pub(crate) fn fail_preflight(
+    journal: &Journal,
+    mut record: TransferRecord,
+    error: &str,
+    cancelled: bool,
+) -> Result<TransferRecord, String> {
+    if record.status != "planned"
+        || record.copied_bytes != 0
+        || record.partial_name.is_some()
+        || record.sha256.is_some()
+    {
+        return Err("État préflight invalide.".into());
+    }
+    record.status = if cancelled { "interrupted" } else { "failed" }.into();
+    record.error = Some(error.into());
+    journal.save(&mut record)?;
+    Ok(record)
+}
 #[cfg(any(windows, test))]
 pub(crate) fn execute_with_publisher(
     journal: &Journal,

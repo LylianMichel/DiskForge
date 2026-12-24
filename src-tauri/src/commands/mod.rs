@@ -223,14 +223,16 @@ pub async fn choose_and_start_distinct_copy(
 pub async fn choose_and_start_sync_backup(
     app: AppHandle,
     state: State<'_, diskforge_native::transfer::NativeTransferState>,
+    quota_mib: u32,
 ) -> Result<Option<diskforge_native::transfer::TransferSnapshot>, String> {
-    run_native_copy(app, state, CopyMode::Backup).await
+    let quota = diskforge_native::transfer::BackupQuota::from_mib(quota_mib)?;
+    run_native_copy(app, state, CopyMode::Backup(quota)).await
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CopyMode {
     Standard,
     Distinct,
-    Backup,
+    Backup(diskforge_native::transfer::BackupQuota),
 }
 
 async fn run_native_copy(
@@ -273,12 +275,12 @@ async fn run_native_copy(
             let plan=match mode{
                 CopyMode::Standard=>diskforge_native::transfer::prepare_transfer(source,dest)?,
                 CopyMode::Distinct=>diskforge_native::transfer::prepare_distinct_transfer(source,dest)?,
-                CopyMode::Backup=>diskforge_native::transfer::prepare_sync_backup(source,dest)?,
+                CopyMode::Backup(quota)=>diskforge_native::transfer::prepare_sync_backup_with_quota(source,dest,quota)?,
             };
             let (preview,title)=match mode{
                 CopyMode::Standard=>(plan.preview(),"DiskForge — confirmer la copie"),
                 CopyMode::Distinct=>(format!("Conserver une copie distincte : le nom proposé ci-dessous est figé. En cas de collision tardive la publication est refusée ; aucun remplacement ni changement de nom automatique.\n\n{}",plan.preview()),"SyncForge — confirmer la copie distincte"),
-                CopyMode::Backup=>(format!("Sauvegarder un seul fichier (au maximum 1 Gio) en copie distincte vérifiée. Le nom est figé ; aucun remplacement, aucune suppression, aucune sauvegarde complète de dossier. Le journal local conservera la preuve de copie.\n\n{}",plan.preview()),"SyncForge — confirmer la sauvegarde mono-fichier"),
+                CopyMode::Backup(quota)=>(format!("Sauvegarder un seul fichier (quota choisi : {} Mio de données logiques, marge de sécurité : 64 Kio) en copie distincte vérifiée. Le nom est figé ; aucun remplacement, aucune suppression, aucune sauvegarde complète de dossier. Le journal local conservera la preuve de copie.\n\n{}",quota.mib(),plan.preview()),"SyncForge — confirmer la sauvegarde mono-fichier"),
             };
             if !app
                 .dialog()
