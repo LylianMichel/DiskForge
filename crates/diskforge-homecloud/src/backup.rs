@@ -326,13 +326,79 @@ pub(crate) fn restore(
     accounts: &crate::accounts::AccountStore,
     confirmed: bool,
 ) -> Result<MetadataStore, BackupError> {
+    restore_kind(
+        source,
+        dest,
+        receipt,
+        accounts,
+        confirmed,
+        ArchiveKind::LegacyFixture,
+        |_| Ok(()),
+    )
+}
+
+/// A v5-derived archive restores only the isolated metadata/blobs, with a
+/// complete fresh account store from a trusted caller. Never a v5 DB file.
+pub(crate) fn restore_projection(
+    source: &BlobStore,
+    dest: &BlobStore,
+    receipt: &BackupReceipt,
+    accounts: &crate::accounts::AccountStore,
+    confirmed: bool,
+) -> Result<MetadataStore, BackupError> {
+    restore_kind(
+        source,
+        dest,
+        receipt,
+        accounts,
+        confirmed,
+        ArchiveKind::CredentialFreeV5,
+        |_| Ok(()),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn restore_projection_fault_fixture(
+    source: &BlobStore,
+    dest: &BlobStore,
+    receipt: &BackupReceipt,
+    accounts: &crate::accounts::AccountStore,
+) -> Result<MetadataStore, BackupError> {
+    // Fault injected only in a test after one actual blob was published. No
+    // external callback or fault setting is available to the service.
+    restore_kind(
+        source,
+        dest,
+        receipt,
+        accounts,
+        true,
+        ArchiveKind::CredentialFreeV5,
+        |published| {
+            if published == 1 {
+                Err(BackupError::Unavailable)
+            } else {
+                Ok(())
+            }
+        },
+    )
+}
+
+fn restore_kind(
+    source: &BlobStore,
+    dest: &BlobStore,
+    receipt: &BackupReceipt,
+    accounts: &crate::accounts::AccountStore,
+    confirmed: bool,
+    kind: ArchiveKind,
+    mut after_publish: impl FnMut(usize) -> Result<(), BackupError>,
+) -> Result<MetadataStore, BackupError> {
     if !confirmed
         || source.same_root(dest)
         || !dest.empty_root().map_err(|_| BackupError::Refused)?
     {
         return Err(BackupError::Refused);
     }
-    let verified = verify(source, receipt, true)?;
+    let verified = verify_kind(source, receipt, true, kind)?;
     if verified
         .metadata
         .backup_accounts()
@@ -345,7 +411,7 @@ pub(crate) fn restore(
         sum.checked_add(r.size).ok_or(BackupError::Limit)
     })?;
     require_space(dest, payload, verified.blobs.len() as u64)?;
-    for (record, bytes) in &verified.blobs {
+    for (index, (record, bytes)) in verified.blobs.iter().enumerate() {
         require_space(dest, record.size, 1)?;
         let mut stage = dest
             .stage(record.id.clone(), record.size)
@@ -361,6 +427,7 @@ pub(crate) fn restore(
         {
             return Err(BackupError::Integrity);
         }
+        after_publish(index + 1)?;
     }
     if !dest
         .matches_inventory(verified.blobs.iter().map(|(r, _)| r.id.clone()))
