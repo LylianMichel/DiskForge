@@ -37,6 +37,7 @@ pub fn run() {
             commands::duplicate_paths,
             commands::review_duplicate_group,
             commands::choose_and_start_transfer,
+            commands::choose_and_start_distinct_copy,
             commands::transfer_status,
             commands::cancel_transfer,
             commands::transfer_history,

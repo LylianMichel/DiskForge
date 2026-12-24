@@ -208,9 +208,25 @@ pub async fn choose_and_start_transfer(
     app: AppHandle,
     state: State<'_, diskforge_native::transfer::NativeTransferState>,
 ) -> Result<Option<diskforge_native::transfer::TransferSnapshot>, String> {
+    run_native_copy(app, state, false).await
+}
+
+#[tauri::command]
+pub async fn choose_and_start_distinct_copy(
+    app: AppHandle,
+    state: State<'_, diskforge_native::transfer::NativeTransferState>,
+) -> Result<Option<diskforge_native::transfer::TransferSnapshot>, String> {
+    run_native_copy(app, state, true).await
+}
+
+async fn run_native_copy(
+    app: AppHandle,
+    state: State<'_, diskforge_native::transfer::NativeTransferState>,
+    distinct: bool,
+) -> Result<Option<diskforge_native::transfer::TransferSnapshot>, String> {
     #[cfg(not(windows))]
     {
-        let _ = (app, state);
+        let _ = (app, state, distinct);
         return Err("Copie native V0.4 réservée à Windows NTFS local.".into());
     }
     #[cfg(windows)]
@@ -240,11 +256,16 @@ pub async fn choose_and_start_transfer(
                 Some(FilePath::Path(p)) => p,
                 Some(_) => return Err("Chemin local requis.".into()),
             };
-            let plan = diskforge_native::transfer::prepare_transfer(source, dest)?;
+            let plan=if distinct{
+                diskforge_native::transfer::prepare_distinct_transfer(source,dest)?
+            }else{
+                diskforge_native::transfer::prepare_transfer(source,dest)?
+            };
+            let preview=if distinct{format!("Conserver une copie distincte : le nom proposé ci-dessous est figé. En cas de collision tardive la publication est refusée ; aucun remplacement ni changement de nom automatique.\n\n{}",plan.preview())}else{plan.preview()};
             if !app
                 .dialog()
-                .message(plan.preview())
-                .title("DiskForge — confirmer la copie")
+                .message(preview)
+                .title(if distinct{"SyncForge — confirmer la copie distincte"}else{"DiskForge — confirmer la copie"})
                 .buttons(MessageDialogButtons::OkCancel)
                 .blocking_show()
             {

@@ -64,6 +64,7 @@ export interface NativeApi {
   discoverGameLibraries?():Promise<GameDiscoveryReport>;
   chooseGameLibrary(client:GameClient):Promise<GameLibraryReport|null>;
   chooseTransfer():Promise<TransferRecord|null>;
+  chooseDistinctCopy?():Promise<TransferRecord|null>;
   transferStatus():Promise<TransferRecord|null>;
   cancelTransfer(id:number):Promise<void>;
   transferHistory():Promise<TransferRecord[]>;
@@ -91,6 +92,7 @@ export const nativeApi: NativeApi = {
   discoverGameLibraries:()=>invoke("discover_game_libraries"),
   chooseGameLibrary:client=>invoke("choose_game_library",{client}),
   chooseTransfer:()=>invoke("choose_and_start_transfer"),
+  chooseDistinctCopy:()=>invoke("choose_and_start_distinct_copy"),
   transferStatus:()=>invoke("transfer_status"),
   cancelTransfer:id=>invoke("cancel_transfer",{id}),
   transferHistory:()=>invoke("transfer_history"),
