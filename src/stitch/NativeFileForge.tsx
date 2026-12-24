@@ -51,7 +51,7 @@ export function NativeFileForge({session}:{session:NativeFileForgeState}){
   return <section aria-label="FileForge natif" className={surface+" p-gutter-lg flex flex-col gap-gutter-lg"}>
     <header className="flex gap-gutter-md items-start justify-between flex-wrap">
       <div><h2 className="font-headline text-headline-md">FileForge — navigation locale</h2>
-        <p className={muted+" text-body-sm"}>Intégration partielle, lecture seule. Choisissez explicitement un dossier. Aucun fichier ouvert, copié, déplacé ou supprimé.</p>
+        <p className={muted+" text-body-sm"}>Navigation en lecture seule. Choisissez explicitement un dossier. La copie vérifiée possède son propre parcours de sélection et confirmation ; aucune ouverture, suppression, modification ou migration de fichier dans ce navigateur.</p>
         <p className={muted+" text-body-sm"}>Les pages sont des observations de la session ; choisissez de nouveau la racine pour actualiser. Aucun index cache n’accorde d’accès.</p>
       </div>
       <div className="flex gap-gutter-xs flex-wrap">

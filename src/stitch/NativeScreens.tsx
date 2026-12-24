@@ -1,6 +1,6 @@
 import { NativeFileForge } from "./NativeFileForge";
 import { NativeGames } from "./NativeGames";
-import { NativeTransfer, NativeTransferHistory } from "./NativeTransfer";
+import { NativeTransfer, NativeTransferCopyPanel, NativeTransferHistory } from "./NativeTransfer";
 import { NativeReports } from "./NativeReports";
 import { useEffect, useState } from "react";
 import { AlertOctagon, Database, Clock, Save, Trash2, FolderOpen, HardDrive, RefreshCw, ScanLine, Sun } from "lucide-react";
@@ -161,11 +161,11 @@ export function NativeScreen({page,theme,toggleTheme,state}:{page:Page;theme:The
       {page!=="explorateur"&&state.fileForge.error&&<p role="alert" className="text-light-error dark:text-dark-error">{state.fileForge.error}</p>}
       {page==="dashboard"&&<><Capacity state={state}/>{state.volumeError&&<StatusError message={state.volumeError}/>}<ScanPanel state={state} explorer={false}/></>}
       {page==="disques"&&<DrivePanel state={state}/>}
-      {page==="explorateur"&&<><NativeFileForge session={state.fileForge}/><ScanPanel state={state} explorer/><NativeFileTable key={state.report?.scan_id??0} state={state}/></>}
+      {page==="explorateur"&&<><NativeFileForge session={state.fileForge}/>{state.fileForge.api&&state.transfer.available&&<NativeTransferCopyPanel transfer={state.transfer} origin="fileforge" blocked={state.fileForge.busy||state.choosing}/>}<ScanPanel state={state} explorer/><NativeFileTable key={state.report?.scan_id??0} state={state}/></>}
       {page==="treemap"&&<NativeTreemap key={state.report?.scan_id??0} report={state.report} fileForge={state.fileForge}/>}
       {page==="fichiers-volumineux"&&<NativeFileTable key={state.report?.scan_id??0} state={state} largeOnly/>}
       {page==="doublons"&&<NativeDuplicates key={state.report?.scan_id??0} state={state}/>}
-      {page==="transfert"&&<NativeTransfer api={state.transferApi}/>}
+      {page==="transfert"&&<NativeTransfer api={state.transferApi} transfer={state.transfer}/>}
       {page==="historique"&&<NativeTransferHistory api={state.transferApi}/>}
       {page==="jeux"&&<NativeGames api={state.transferApi}/>}
       {page==="rapports"&&<NativeReports api={state.reportsApi}/>}
