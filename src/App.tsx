@@ -16,14 +16,12 @@ import { Historique } from "./stitch/Historique";
 import { ReportsDemo } from "./stitch/NativeReports";
 import { GamesDemo } from "./stitch/NativeGames";
 import { Sidebar } from "./stitch/Sidebar";
+import { resolveShellRoute, type ShellRoute } from "./stitch/moduleRegistry";
 import { defaultSelection, ViewContext, type Page, type Theme, type ViewStatus } from "./stitch/viewState";
 
 const pages = { dashboard: Dashboard, disques: Disques, treemap: Treemap, explorateur: Explorateur,
   "fichiers-volumineux": Fichiers, doublons: Doublons, transfert: Transfert, historique: Historique, jeux: GamesDemo, rapports: ReportsDemo };
-function currentPage():Page {
-  const id = location.hash.slice(2);
-  return Object.prototype.hasOwnProperty.call(pages,id) ? id as Page : "dashboard";
-}
+function currentRoute():ShellRoute { return resolveShellRoute(location.hash); }
 function getTheme():Theme {
   try { return localStorage.getItem("diskforge-theme") === "light" ? "light" : "dark"; } catch { return "dark"; }
 }
@@ -49,14 +47,25 @@ function View({page,theme,toggleTheme}:{page:Page;theme:Theme;toggleTheme:()=>vo
 }
 export default function App({adapter}: {adapter?: NativeApi | null} = {}) {
   const [api] = useState(() => adapter === undefined ? (detectNative() ? nativeApi : null) : adapter);
-  const nativeState = useNative(api);
-  const [page,setPage] = useState(currentPage);
+  const [route,setRoute] = useState(currentRoute);
+  // Do not fetch anything on a cold deep-link to an unavailable module. Once
+  // the existing shell is visited, keep its state/polling alive across navigation.
+  const [nativeStarted,setNativeStarted] = useState(()=>route.kind==="legacy");
+  const nativeState = useNative(nativeStarted ? api : null);
   const [theme,setTheme] = useState(getTheme);
   const [expanded,setExpanded] = useState(true);
-  useEffect(()=>{const update=()=>setPage(currentPage());window.addEventListener("hashchange",update);return ()=>window.removeEventListener("hashchange",update);},[]);
+  useEffect(()=>{const update=()=>{const next=currentRoute();if(next.kind==="legacy")setNativeStarted(true);setRoute(next);};window.addEventListener("hashchange",update);return ()=>window.removeEventListener("hashchange",update);},[]);
   useEffect(()=>{document.documentElement.classList.toggle("dark",theme==="dark");try{localStorage.setItem("diskforge-theme",theme);}catch{/* storage indisponible */}},[theme]);
+  const toggleTheme=()=>setTheme(v=>v==="dark"?"light":"dark");
+  const page=route.kind==="legacy"?route.page:null;
   return <div className="min-h-screen flex w-full">
     <Sidebar native={api!==null} page={page} expanded={expanded} toggleSidebar={()=>setExpanded(v=>!v)}/>
-    {api===null ? <View key={page} page={page} theme={theme} toggleTheme={()=>setTheme(v=>v==="dark"?"light":"dark")}/> : <NativeScreen key={page} page={page} theme={theme} toggleTheme={()=>setTheme(v=>v==="dark"?"light":"dark")} state={nativeState}/>}
+    {route.kind==="unavailable" ? <main className="flex-1 min-w-0 p-gutter-xl">
+      <section className="rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-lg">
+        <h1 className="font-headline text-headline-md">{route.entry.label}</h1>
+        <p role="status" className="my-gutter-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Indisponible. {route.entry.reason} Aucune opération de ce module n’a été lancée.</p>
+        <a href="#/dashboard" className="text-accent underline">Retour au tableau de bord</a>
+      </section>
+    </main> : api===null ? <View key={route.page} page={route.page} theme={theme} toggleTheme={toggleTheme}/> : <NativeScreen key={route.page} page={route.page} theme={theme} toggleTheme={toggleTheme} state={nativeState}/>}
   </div>;
 }
