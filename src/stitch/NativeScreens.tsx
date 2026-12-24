@@ -2,6 +2,7 @@ import { NativeFileForge } from "./NativeFileForge";
 import { NativeGames } from "./NativeGames";
 import { NativeTransfer, NativeTransferCopyPanel, NativeTransferHistory } from "./NativeTransfer";
 import { NativeReports } from "./NativeReports";
+import { NativeFileForgeSearch } from "./NativeFileForgeSearch";
 import { useEffect, useState } from "react";
 import { AlertOctagon, Database, Clock, Save, Trash2, FolderOpen, HardDrive, RefreshCw, ScanLine, Sun } from "lucide-react";
 import { bytes, type NativeVolume } from "./nativeApi";
@@ -161,6 +162,7 @@ export function NativeScreen({page,theme,toggleTheme,state}:{page:Page;theme:The
       {page!=="explorateur"&&state.fileForge.error&&<p role="alert" className="text-light-error dark:text-dark-error">{state.fileForge.error}</p>}
       {page==="dashboard"&&<><Capacity state={state}/>{state.volumeError&&<StatusError message={state.volumeError}/>}<ScanPanel state={state} explorer={false}/></>}
       {page==="disques"&&<DrivePanel state={state}/>}
+      {page==="explorateur"&&state.fileForge.selection&&!state.fileForge.busy&&state.transferApi?.fileForgeSearchApi&&typeof state.transferApi.fileForgeSearchApi==="object"&&<NativeFileForgeSearch key={state.fileForge.selection.root_id} api={state.transferApi.fileForgeSearchApi} rootId={state.fileForge.selection.root_id} report={state.report}/>}
       {page==="explorateur"&&<><NativeFileForge session={state.fileForge}/>{state.fileForge.api&&state.transfer.available&&<NativeTransferCopyPanel transfer={state.transfer} origin="fileforge" blocked={state.fileForge.busy||state.choosing}/>}<ScanPanel state={state} explorer/><NativeFileTable key={state.report?.scan_id??0} state={state}/></>}
       {page==="treemap"&&<NativeTreemap key={state.report?.scan_id??0} report={state.report} fileForge={state.fileForge}/>}
       {page==="fichiers-volumineux"&&<NativeFileTable key={state.report?.scan_id??0} state={state} largeOnly/>}
