@@ -52,3 +52,7 @@ pub mod host_session;
 
 #[cfg(feature = "desktop-host-candidate")]
 pub mod desktop_host;
+
+// Native-selected public CA reader; no picker or IPC is registered.
+#[cfg(all(windows, feature = "native-windows-login"))]
+pub mod windows_ca;
