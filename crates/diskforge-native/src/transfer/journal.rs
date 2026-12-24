@@ -186,14 +186,7 @@ fn describe(error: &io::Error) -> String {
         .collect()
 }
 #[cfg(any(windows, test))]
-fn unsafe_display_char(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}' |
-            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-        )
-}
+use crate::path_policy::unsafe_confirmation_char as unsafe_display_char;
 
 /// Confirmation must faithfully display the entire chosen path, including
 /// parent components. Refuse non-UTF-8 and bidi/control spoofing.
