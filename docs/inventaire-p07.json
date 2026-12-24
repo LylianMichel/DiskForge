@@ -1,0 +1,1616 @@
+{
+  "schema_version": 1,
+  "observed_date": "2026-12-24",
+  "repository": "LylianMichel/DiskForge",
+  "main": "57d74451956d5aa176ef2cc7685ddf7b95cd157f",
+  "dev": "5dd922892360d66cbf673e3ac6f73b128aed1eeb",
+  "candidate": "0a12c73106d57e2f24c681d149afa36fe0db3a27",
+  "candidate_ci_run": 51473779891,
+  "candidate_proof": "PR #212 draft, candidat head 0a12c73 et checkout merge CI f66c9c43b642e3097d40a423f5fb6d0ca84206b8. CI 51473779891 Linux + Windows ARM64 verte ; [packaging, benchmarks et smoke 51473779895](https://github.com/LylianMichel/DiskForge/actions/runs/51473779895), six jobs verts x64/ARM64. Smoke : installation utilisateur, fenêtre détectée, fermeture gracieuse, désinstallation, réinstallation et conservation des sentinelles SHA, provenance même run et PE/payload vérifiés. Runners prééquipés sous jeton admin, pas preuve VM propre ou compte standard, pas preuve restauration interactive. Historiques : CI 51470367943 Windows échec fixture segment parent, packaging 51470367942 échec natifs ; correction 1dcdf5b, contrôle exact payload NSIS ensuite 0a12c73. Aucun GO manuel ni V1.0 publié.",
+  "inspected_commit": "0a12c73106d57e2f24c681d149afa36fe0db3a27",
+  "refs": [
+    {
+      "branch": "ci/package-P07-038-installateur",
+      "sha": "1937fc9a87556fc73e9eae14b134636eff553579"
+    },
+    {
+      "branch": "dev",
+      "sha": "5dd922892360d66cbf673e3ac6f73b128aed1eeb"
+    },
+    {
+      "branch": "docs/P07-032-classification",
+      "sha": "9be624595c062c4cfa186fb46d5f06ca7228cb62"
+    },
+    {
+      "branch": "docs/P07-034-validation-jeux",
+      "sha": "6bbb09da70629112340d16fde42f8786903b2950"
+    },
+    {
+      "branch": "docs/P07-039-validation-v0.9",
+      "sha": "7bf9b008121b7fcefdea2d50451aefc228e3d407"
+    },
+    {
+      "branch": "docs/P07-042-installation-propre",
+      "sha": "5360f460ed002d9aec6135c08cbb95cc11018f00"
+    },
+    {
+      "branch": "docs/P07-043-release-docs",
+      "sha": "3cf0660ad67d6f6c460131b675b493ded7eb6d85"
+    },
+    {
+      "branch": "docs/P07-044-decision-release",
+      "sha": "e470afcff7712e3dd3f886f2dcd8255f4a033bae"
+    },
+    {
+      "branch": "feat/P07-030-bibliotheques",
+      "sha": "babeb3752810ce0fda489d0614aee731fc83f21f"
+    },
+    {
+      "branch": "feat/P07-031-migration-clients",
+      "sha": "2faf6b67f700cd55993091fedda35bd0aee7c43e"
+    },
+    {
+      "branch": "feat/P07-033-verification-repertoire",
+      "sha": "19b2a9ac008dca4d07b6ad6aefa19b55a3b86725"
+    },
+    {
+      "branch": "feat/P07-037-rapports-restauration",
+      "sha": "fc951cc4eefc5987c502e85b6266c37552bd4412"
+    },
+    {
+      "branch": "main",
+      "sha": "57d74451956d5aa176ef2cc7685ddf7b95cd157f"
+    },
+    {
+      "branch": "test/P07-035-supports-permissions-chemins",
+      "sha": "4d5a56ddebb7ac9c4b8c199975dda006749b00e7"
+    },
+    {
+      "branch": "test/P07-036-benchmark",
+      "sha": "d4acb217a768b0cd917890da7a90bb37c406a7a0"
+    },
+    {
+      "branch": "test/P07-040-parcours-final",
+      "sha": "37542718ba3e760bdd0f32ab1ac55b193dea05c1"
+    },
+    {
+      "branch": "test/P07-041-frontieres-confidentialite",
+      "sha": "0081de1fd7ba08701d3fc8a64b852c042c034803"
+    },
+    {
+      "branch": "test/sprints-5-7-cloud",
+      "sha": "0a12c73106d57e2f24c681d149afa36fe0db3a27"
+    }
+  ],
+  "tags": [],
+  "package_version": "0.1.0",
+  "tauri_config_version": "0.1.0",
+  "crates": {
+    "diskforge-domain": "0.1.0",
+    "diskforge-scanner": "0.1.0",
+    "diskforge-native": "0.1.0",
+    "diskforge Tauri": "0.1.0"
+  },
+  "locked_js": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "6.0.3",
+    "vite": "8.4.5",
+    "@tauri-apps/api": "2.13.0",
+    "@tauri-apps/cli": "2.13.1",
+    "tailwindcss": "3.4.17",
+    "jsdom": "31.3.0"
+  },
+  "locked_rust": {
+    "cap-fs-ext": "4.0.3",
+    "cap-std": "4.0.3",
+    "diskforge": "0.1.0",
+    "libsqlite3-sys": "0.41.0",
+    "rusqlite": "0.44.0",
+    "serde_json": "1.0.157",
+    "sha2": "0.11.3",
+    "tauri": "2.13.1",
+    "tauri-plugin-dialog": "2.9.0"
+  },
+  "ipc_commands": [
+    "list_native_volumes",
+    "choose_and_start_scan",
+    "scan_snapshot",
+    "scan_files",
+    "save_scan_cache",
+    "load_scan_cache",
+    "clear_scan_cache",
+    "cancel_native_scan",
+    "start_duplicates",
+    "duplicate_summary",
+    "cancel_duplicates",
+    "duplicate_groups",
+    "duplicate_paths",
+    "review_duplicate_group",
+    "choose_and_start_transfer",
+    "transfer_status",
+    "cancel_transfer",
+    "transfer_history",
+    "directory_compare::choose_and_compare_directories",
+    "directory_compare::cancel_directory_comparison",
+    "choose_game_library",
+    "reports::list_reports",
+    "reports::export_report",
+    "reports::restore_report"
+  ],
+  "ui_routes": [
+    "dashboard",
+    "disques",
+    "treemap",
+    "explorateur",
+    "fichiers-volumineux",
+    "doublons",
+    "transfert",
+    "historique",
+    "jeux",
+    "rapports"
+  ],
+  "models": [
+    {
+      "file": "crates/diskforge-domain/src/aggregates.rs",
+      "public_models": [
+        "SizeTotals",
+        "FolderAggregate",
+        "TypeAggregate",
+        "ScanAggregates"
+      ]
+    },
+    {
+      "file": "crates/diskforge-domain/src/duplicates.rs",
+      "public_models": [
+        "CandidateGroup"
+      ]
+    },
+    {
+      "file": "crates/diskforge-domain/src/lib.rs",
+      "public_models": [
+        "Volume",
+        "ScanStatus",
+        "Scan",
+        "EntryKind",
+        "Entry",
+        "Duplicate",
+        "MoveStatus",
+        "MovePlan",
+        "TransferJournal",
+        "DomainError",
+        "FixtureInventory"
+      ]
+    },
+    {
+      "file": "crates/diskforge-native/src/directory_classification.rs",
+      "public_models": [
+        "EvidenceState",
+        "DirectoryCheck",
+        "DirectoryEvidence",
+        "DirectoryClassification"
+      ]
+    },
+    {
+      "file": "crates/diskforge-native/src/duplicates.rs",
+      "public_models": [
+        "DuplicateSummary",
+        "GroupDecision",
+        "GroupItem",
+        "DuplicatePage",
+        "DuplicatePaths"
+      ]
+    },
+    {
+      "file": "crates/diskforge-native/src/games.rs",
+      "public_models": [
+        "GameClient",
+        "GameEntry",
+        "GameDirectoryClassification",
+        "GameMigrationPlan",
+        "Diagnostic",
+        "LibraryReport"
+      ]
+    },
+    {
+      "file": "crates/diskforge-native/src/lib.rs",
+      "public_models": [
+        "ScanStart",
+        "SnapshotEntry",
+        "SnapshotIssue",
+        "ScanSnapshot",
+        "NativeScanState",
+        "SelectionPermit"
+      ]
+    },
+    {
+      "file": "crates/diskforge-native/src/migration_policy.rs",
+      "public_models": [
+        "MigrationClient",
+        "InstallationEvidence",
+        "SourceAssessment",
+        "ProtectionAssessment",
+        "MigrationEvidence",
+        "MigrationDecision",
+        "MigrationPlan"
+      ]
+    },
+    {
+      "file": "crates/diskforge-native/src/transfer.rs",
+      "public_models": [
+        "CopyProgress",
+        "PartialCopy",
+        "CopyFailure",
+        "VerificationReport"
+      ]
+    },
+    {
+      "file": "crates/diskforge-native/src/transfer/directory_compare.rs",
+      "public_models": [
+        "DirectoryComparisonReport",
+        "PreparedDirectoryComparison",
+        "NativeDirectoryComparisonState",
+        "DirectoryComparisonPermit"
+      ]
+    },
+    {
+      "file": "crates/diskforge-native/src/transfer/directory_verify.rs",
+      "public_models": [
+        "ManifestLimits",
+        "ManifestEntry",
+        "DirectoryManifest",
+        "DirectoryVerification"
+      ]
+    },
+    {
+      "file": "crates/diskforge-native/src/transfer/journal.rs",
+      "public_models": [
+        "TransferRecord"
+      ]
+    },
+    {
+      "file": "crates/diskforge-native/src/transfer/reports.rs",
+      "public_models": [
+        "ReportStatus",
+        "ReportRow",
+        "ReportFormat"
+      ]
+    },
+    {
+      "file": "crates/diskforge-native/src/transfer/session.rs",
+      "public_models": [
+        "PreparedTransfer",
+        "NativeTransferState",
+        "SelectionPermit"
+      ]
+    },
+    {
+      "file": "crates/diskforge-native/src/visualization.rs",
+      "public_models": [
+        "VisualBlock",
+        "Visualization",
+        "IndexedFile",
+        "FilePage",
+        "FileFilters"
+      ]
+    },
+    {
+      "file": "crates/diskforge-native/src/volume.rs",
+      "public_models": [
+        "NativeVolume"
+      ]
+    },
+    {
+      "file": "crates/diskforge-scanner/src/duplicates.rs",
+      "public_models": [
+        "HashLimits",
+        "HashIssueKind",
+        "HashIssue",
+        "VerifiedGroup",
+        "DuplicateReport"
+      ]
+    },
+    {
+      "file": "crates/diskforge-scanner/src/lib.rs",
+      "public_models": [
+        "CancellationToken",
+        "ScanLimits",
+        "ScanIssueKind",
+        "ScanIssue",
+        "ScanReport",
+        "FileAllocation",
+        "SizeSummary"
+      ]
+    }
+  ],
+  "workflows": [
+    {
+      "path": ".github/workflows/ci.yml",
+      "runners": [
+        "ubuntu-latest",
+        "windows-11-vs2026-arm"
+      ],
+      "named_steps": [
+        "Installer les dépendances frontend verrouillées",
+        "Compiler React / TypeScript",
+        "Tests frontend",
+        "Installer Rust stable et rustfmt",
+        "Restaurer le cache des dépendances Rust",
+        "Vérifier le formatage Rust",
+        "Vérifier les fixtures d’intégration",
+        "Vérifier les frontières IPC et la confidentialité",
+        "Mini-exercice et tests du domaine",
+        "Installer Rust stable ARM64 MSVC",
+        "Restaurer le cache des dépendances Rust",
+        "Installer les dépendances frontend",
+        "Tests scanner Windows ARM64",
+        "Compiler et vérifier le verrouillage",
+        "Vérifier les lockfiles",
+        "Vérifier l’architecture et calculer SHA-256",
+        "Déposer l’exécutable de test ARM64"
+      ]
+    },
+    {
+      "path": ".github/workflows/package-windows.yml",
+      "runners": [
+        "${{ matrix.runner }}",
+        "${{ matrix.runner }}",
+        "${{ matrix.runner }}"
+      ],
+      "named_steps": [
+        "Installer Rust natif",
+        "Installer les dépendances verrouillées",
+        "Tests natifs",
+        "QA S5–S7 — parcours et garde-fous sur fixtures",
+        "Construire le candidat NSIS",
+        "Vérifier la cible et préparer les preuves",
+        "Déposer l'installateur candidat",
+        "Télécharger le candidat NSIS du même run",
+        "Vérifier puis installer et désinstaller sans effacer les données",
+        "Déposer les preuves (même en cas d'échec)",
+        "Installer Rust natif (benchmark indépendant)",
+        "Mesurer deux tailles de fixtures, trois répétitions et un cas limité",
+        "Déposer les mesures observées (même partielles)"
+      ]
+    }
+  ],
+  "tickets": [
+    {
+      "id": "P07-001",
+      "issue": 1,
+      "title": "Comprendre le but et préparer un exemple fictif",
+      "issue_state": "closed",
+      "milestone": 1,
+      "prs": [
+        {
+          "number": 45,
+          "merged": true,
+          "base": "dev",
+          "head": "323dfb0741eabe9f5b3ea402b8e567b3cea8f098",
+          "merge_commit": "865f5bf7e88c0b62ad1c9e8bb8edb793f66a3abf"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-001-Learngoal",
+          "sha": "323dfb0741eabe9f5b3ea402b8e567b3cea8f098",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Objectif, exclusions et scénario fictif documentés ; validation de périmètre mentionnée dans PR #45."
+    },
+    {
+      "id": "P07-002",
+      "issue": 2,
+      "title": "Installer et vérifier les outils",
+      "issue_state": "closed",
+      "milestone": 1,
+      "prs": [
+        {
+          "number": 46,
+          "merged": true,
+          "base": "dev",
+          "head": "760594182737bd00274ce0baec8bc071d4f9933b",
+          "merge_commit": "e79db4c67da901af383bcadc47f5e7ffe454fc3e"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-002-InstallOutils",
+          "sha": "323dfb0741eabe9f5b3ea402b8e567b3cea8f098",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        },
+        {
+          "name": "feat/P07-002-setup",
+          "sha": "760594182737bd00274ce0baec8bc071d4f9933b",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Setup Windows et outilchain documentés. Les versions de docs/setup.md sont historiques, non un contrôle du PC actuel ; le test natif ultérieur #29 prouve l’application démarrée sur ARM64."
+    },
+    {
+      "id": "P07-003",
+      "issue": 3,
+      "title": "Créer le dossier, Git et le README",
+      "issue_state": "closed",
+      "milestone": 1,
+      "prs": [
+        {
+          "number": 47,
+          "merged": true,
+          "base": "dev",
+          "head": "fcc1eb04660046b5b82bf765f2cd542f44fad9a3",
+          "merge_commit": "09ff7c959a938d8f61b3c54ba7914359e518720f"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-003-depot-readme",
+          "sha": "fcc1eb04660046b5b82bf765f2cd542f44fad9a3",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Dépôt public, README et .gitignore présents ; LICENSE vide dans le socle, choix et notices restent à arbitrer pour stable."
+    },
+    {
+      "id": "P07-004",
+      "issue": 4,
+      "title": "Apprendre les bases du langage et du framework",
+      "issue_state": "closed",
+      "milestone": 1,
+      "prs": [
+        {
+          "number": 48,
+          "merged": true,
+          "base": "dev",
+          "head": "27a349eaa0782958c70c4519ddd7c8074a6a7a06",
+          "merge_commit": "d348de36bd89d860e5c07a144e080d5073b071ea"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-004-exercice-rust",
+          "sha": "27a349eaa0782958c70c4519ddd7c8074a6a7a06",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Mini-exercice trois fichiers, 15 octets, 2 tests, dont chemin absent. Reproduction personnelle détaillée du développeur non consignée."
+    },
+    {
+      "id": "P07-005",
+      "issue": 5,
+      "title": "Initialiser et démarrer un squelette du projet",
+      "issue_state": "closed",
+      "milestone": 1,
+      "prs": [
+        {
+          "number": 49,
+          "merged": true,
+          "base": "dev",
+          "head": "4b47c79f288b1ca2bfa7f111f6db60e3f2149e7f",
+          "merge_commit": "823455e955d6377d92cfe5e9648533440695fd68"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-005-squelette-tauri",
+          "sha": "4b47c79f288b1ca2bfa7f111f6db60e3f2149e7f",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Squelette Tauri/React, npm build et CI du sprint 0. Shell natif complet confirmé plus tard ; pas de release stable."
+    },
+    {
+      "id": "P07-006",
+      "issue": 6,
+      "title": "Définir les modules, contrats et données",
+      "issue_state": "closed",
+      "milestone": 1,
+      "prs": [
+        {
+          "number": 50,
+          "merged": true,
+          "base": "dev",
+          "head": "1a22630128cceac9a4beb5bf829ed026fc5b843e",
+          "merge_commit": "6905ae23dffc9e728fce4b69cd3f37eb9fc82872"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-006-architecture-domain",
+          "sha": "1a22630128cceac9a4beb5bf829ed026fc5b843e",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Contrats/données pures et fixture de domaine ; vérifier la correspondance avec implémentation réelle ci-dessous."
+    },
+    {
+      "id": "P07-007",
+      "issue": 7,
+      "title": "Créer le premier test et le cycle Git",
+      "issue_state": "closed",
+      "milestone": 1,
+      "prs": [
+        {
+          "number": 51,
+          "merged": true,
+          "base": "dev",
+          "head": "e03f0749a49dc508a9357eb880dd84b1ea2a297c",
+          "merge_commit": "7cab9ad76e2bd90cc03b58cece53d62abff333ef"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-007-tests-cycle-git",
+          "sha": "e03f0749a49dc508a9357eb880dd84b1ea2a297c",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Tests domaine/exercice et cycle Git ; CI sprint 0."
+    },
+    {
+      "id": "P07-008",
+      "issue": 8,
+      "title": "Préparer intégrations et environnement de test",
+      "issue_state": "closed",
+      "milestone": 1,
+      "prs": [
+        {
+          "number": 52,
+          "merged": true,
+          "base": "dev",
+          "head": "9d282df1b77106907785e49822cc01d23dcf6797",
+          "merge_commit": "b3472e04d58b203f0a3370cc97b00a05f256cbdf"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-008-integrations-tests",
+          "sha": "9d282df1b77106907785e49822cc01d23dcf6797",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Documentation intégrations et fixtures synthétiques ; pas de connexion externe réelle ni de données personnelles testées."
+    },
+    {
+      "id": "P07-009",
+      "issue": 9,
+      "title": "Configurer le tableau de suivi et la CI",
+      "issue_state": "closed",
+      "milestone": 1,
+      "prs": [
+        {
+          "number": 53,
+          "merged": true,
+          "base": "dev",
+          "head": "721306542f63ece76b2ef412dafc21583ee96543",
+          "merge_commit": "681f7b03e498b2d2d840d8deb300328777229bb9"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-009-ci-suivi",
+          "sha": "721306542f63ece76b2ef412dafc21583ee96543",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Milestones et issues créés, CI GitHub Actions ; pipeline Linux/Windows du socle vert."
+    },
+    {
+      "id": "P07-010",
+      "issue": 10,
+      "title": "Lister volumes et espace libre. (tâche roadmap 07.01.01)",
+      "issue_state": "closed",
+      "milestone": 2,
+      "prs": [
+        {
+          "number": 58,
+          "merged": true,
+          "base": "dev",
+          "head": "3b7c6c70827e6f91e04f4356c10952f88bc686f9",
+          "merge_commit": "82ce219027883651d65b252afeb69ceadf3e35cf"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-010-volumes-stitch",
+          "sha": "3b7c6c70827e6f91e04f4356c10952f88bc686f9",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Vue volumes réelle via IPC ; lecture seule, type/SMART/allocation inconnus explicitement, données web fictives séparées. CI ARM64 ultérieure verte après fix #62."
+    },
+    {
+      "id": "P07-011",
+      "issue": 11,
+      "title": "Scanner dossiers choisis avec annulation. (tâche roadmap 07.01.02)",
+      "issue_state": "closed",
+      "milestone": 2,
+      "prs": [
+        {
+          "number": 55,
+          "merged": true,
+          "base": "dev",
+          "head": "8ef6cd2a727d99875b19732613b044bb1a0b669d",
+          "merge_commit": "8ef6cd2a727d99875b19732613b044bb1a0b669d"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-011-scan-annulable",
+          "sha": "8ef6cd2a727d99875b19732613b044bb1a0b669d",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Sélection native et scanner annulable ; rapport partiel et erreurs explicites."
+    },
+    {
+      "id": "P07-012",
+      "issue": 12,
+      "title": "Gérer accès refusé et liens. (tâche roadmap 07.01.03)",
+      "issue_state": "closed",
+      "milestone": 2,
+      "prs": [
+        {
+          "number": 56,
+          "merged": true,
+          "base": "dev",
+          "head": "4da62c402abb80e7536780333a1a7e2f755383eb",
+          "merge_commit": "4da62c402abb80e7536780333a1a7e2f755383eb"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-012-acces-liens",
+          "sha": "4da62c402abb80e7536780333a1a7e2f755383eb",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Refus des chemins/racines exclus, liens et points reparse ; tests ciblés. Ne pas suivre les liens ni élever les droits."
+    },
+    {
+      "id": "P07-013",
+      "issue": 13,
+      "title": "Calculer taille réelle et logique si possible. (tâche roadmap 07.01.04)",
+      "issue_state": "closed",
+      "milestone": 2,
+      "prs": [
+        {
+          "number": 57,
+          "merged": true,
+          "base": "dev",
+          "head": "6924cc655383b7596b0ba80c4b71173dc8e515c7",
+          "merge_commit": "c075a2510889a430de919a9ad79bf1407e794df3"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-013-tailles-logiques-allouees",
+          "sha": "6924cc655383b7596b0ba80c4b71173dc8e515c7",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Taille logique et allouée lorsque disponible ; Windows allocation peut rester inconnue, pas de fausse mesure."
+    },
+    {
+      "id": "P07-014",
+      "issue": 14,
+      "title": "Valider et clôturer le jalon V0.1",
+      "issue_state": "closed",
+      "milestone": 2,
+      "prs": [
+        {
+          "number": 59,
+          "merged": true,
+          "base": "dev",
+          "head": "da5b33534e518c0360b2eda80d856e2a502dc91d",
+          "merge_commit": "dad6f4d9109a2add70e02d9c4259de676ed24e33"
+        },
+        {
+          "number": 61,
+          "merged": true,
+          "base": "dev",
+          "head": "d190f517e032e7daef6ec59f5fa3f058ff5eca6b",
+          "merge_commit": "9e37fb59bd227c983e140aa6cd07f93089169e6e"
+        },
+        {
+          "number": 62,
+          "merged": true,
+          "base": "dev",
+          "head": "2d2dc21580fb33ea990eefb849e60d016836440f",
+          "merge_commit": "eb88048bd417049155bb75bb755bba8b939d320a"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-014-verification-scan",
+          "sha": "da5b33534e518c0360b2eda80d856e2a502dc91d",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        },
+        {
+          "name": "fix/P07-014-ci-arm64",
+          "sha": "2d2dc21580fb33ea990eefb849e60d016836440f",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        },
+        {
+          "name": "fix/P07-014-scan-natif",
+          "sha": "d190f517e032e7daef6ec59f5fa3f058ff5eca6b",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Rapport de prévalidation et branchement natif #61, fix CI #62 ; #60 a échoué historiquement, CI ultérieure verte. Tableau d’essais manuels détaillés reste non entièrement renseigné."
+    },
+    {
+      "id": "P07-015",
+      "issue": 15,
+      "title": "Construire agrégats par dossier/type. (tâche roadmap 07.02.01)",
+      "issue_state": "closed",
+      "milestone": 3,
+      "prs": [
+        {
+          "number": 63,
+          "merged": true,
+          "base": "dev",
+          "head": "881466b0543b201727d63313997b8cd5e399e772",
+          "merge_commit": "fdce19fe6089beb488bfcef0bd47234d3a9c99fa"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-015-agregats",
+          "sha": "881466b0543b201727d63313997b8cd5e399e772",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Agrégats dossiers/types sur rapport complet (fixture 113 fichiers / 235 octets). Incomplet signalé."
+    },
+    {
+      "id": "P07-016",
+      "issue": 16,
+      "title": "Treemap et tableau triable. (tâche roadmap 07.02.02)",
+      "issue_state": "closed",
+      "milestone": 3,
+      "prs": [
+        {
+          "number": 64,
+          "merged": true,
+          "base": "dev",
+          "head": "2b1c812a1494cc433adfc4ed64484ea878e23b3c",
+          "merge_commit": "72f5da028e53a7fa500d66f1b76c955e2908c62e"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-016-treemap",
+          "sha": "2b1c812a1494cc433adfc4ed64484ea878e23b3c",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Treemap et tableau natifs, proportions, tri, pagination, seuil de taille ; DOM injecté ≠ WebView réel."
+    },
+    {
+      "id": "P07-017",
+      "issue": 17,
+      "title": "Recherche par extension/date. (tâche roadmap 07.02.03)",
+      "issue_state": "closed",
+      "milestone": 3,
+      "prs": [
+        {
+          "number": 65,
+          "merged": true,
+          "base": "dev",
+          "head": "c1984e6b36881dce8f520974a4a85bb641611955",
+          "merge_commit": "4fe6f2ab5160cc32b40602a0d4296ac87dd29018"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-017-recherche",
+          "sha": "c1984e6b36881dce8f520974a4a85bb641611955",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Recherche native extension, chemin, dates ; filtres et entrées invalides testés."
+    },
+    {
+      "id": "P07-018",
+      "issue": 18,
+      "title": "Stocker cache de scan et rafraîchir. (tâche roadmap 07.02.04)",
+      "issue_state": "closed",
+      "milestone": 3,
+      "prs": [
+        {
+          "number": 66,
+          "merged": true,
+          "base": "dev",
+          "head": "ab425ac17da9a9e7bc1499a5c18f915b1381312a",
+          "merge_commit": "7e78a80fa58348e6c92a164bda8c363b5a48f5ea"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-018-cache",
+          "sha": "ab425ac17da9a9e7bc1499a5c18f915b1381312a",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Cache SQLite volontaire d’un scan complet, rafraîchissement et date ; chemins locaux/métadonnées stockés, pas de contenu. Cache ancien ≠ données relues."
+    },
+    {
+      "id": "P07-019",
+      "issue": 19,
+      "title": "Valider et clôturer le jalon V0.2",
+      "issue_state": "closed",
+      "milestone": 3,
+      "prs": [
+        {
+          "number": 67,
+          "merged": true,
+          "base": "dev",
+          "head": "bf6bb6e2be43835d0ab4a0a55704190e6f8ef63d",
+          "merge_commit": "54fa7439a19bdf6ab57bb420a3d53a59de5e4828"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "docs/P07-019-validation-v02",
+          "sha": "bf6bb6e2be43835d0ab4a0a55704190e6f8ef63d",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Rapport et CI de livraison #68 réussie. Validation interactive détaillée du cache V0.2 encore non documentée dans le rapport historique."
+    },
+    {
+      "id": "P07-020",
+      "issue": 20,
+      "title": "Regrouper d’abord par taille. (tâche roadmap 07.03.01)",
+      "issue_state": "closed",
+      "milestone": 4,
+      "prs": [
+        {
+          "number": 69,
+          "merged": true,
+          "base": "dev",
+          "head": "be91deab729984e3a35da2e2f7a78d5f99f2fed7",
+          "merge_commit": "b6f134e1875cb11f814eb3a5cf225340b6de649e"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-020-candidats-taille",
+          "sha": "be91deab729984e3a35da2e2f7a78d5f99f2fed7",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Préfiltrage des doublons candidats par taille ; pas de fusion/suppression."
+    },
+    {
+      "id": "P07-021",
+      "issue": 21,
+      "title": "Calculer hash en streaming pour candidats. (tâche roadmap 07.03.02)",
+      "issue_state": "closed",
+      "milestone": 4,
+      "prs": [
+        {
+          "number": 70,
+          "merged": true,
+          "base": "dev",
+          "head": "d4c3139fa6d32bdc798136a70e7cee9d0beb60ed",
+          "merge_commit": "e561745e579d64f71fe815b237f153cbf9946a9b"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-021-hash-streaming",
+          "sha": "d4c3139fa6d32bdc798136a70e7cee9d0beb60ed",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "SHA-256 en streaming sur candidats, limites et annulation ; pas de mutation des fichiers."
+    },
+    {
+      "id": "P07-022",
+      "issue": 22,
+      "title": "Comparer et afficher chemins. (tâche roadmap 07.03.03)",
+      "issue_state": "closed",
+      "milestone": 4,
+      "prs": [
+        {
+          "number": 71,
+          "merged": true,
+          "base": "dev",
+          "head": "cc5dafce1f5df1320380003dcabf0d918da335cd",
+          "merge_commit": "826a21da1b7ac3b3f1bb9a263b95cc7ca777f1c0"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-022-ecran-doublons",
+          "sha": "cc5dafce1f5df1320380003dcabf0d918da335cd",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Écran et chemins, IPC paginé ; états vides/erreurs et groupe partiel."
+    },
+    {
+      "id": "P07-023",
+      "issue": 23,
+      "title": "Demander validation par groupe. (tâche roadmap 07.03.04)",
+      "issue_state": "closed",
+      "milestone": 4,
+      "prs": [
+        {
+          "number": 72,
+          "merged": true,
+          "base": "dev",
+          "head": "e6b490de7cf557312064108d4099c34be83b24ad",
+          "merge_commit": "b8acc3f5e9815d3e2b318b49a03f49a91c154045"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-023-validation-groupes",
+          "sha": "e6b490de7cf557312064108d4099c34be83b24ad",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Décision explicite par groupe, valable pour session ; préférer une copie ≠ effacer les autres."
+    },
+    {
+      "id": "P07-024",
+      "issue": 24,
+      "title": "Valider et clôturer le jalon V0.3",
+      "issue_state": "closed",
+      "milestone": 4,
+      "prs": [
+        {
+          "number": 73,
+          "merged": true,
+          "base": "dev",
+          "head": "5227d7f1e174d3c555ff76f79f6162c569e113cc",
+          "merge_commit": "b5e3a7cc797eef0e5808e0f19968a233228f36e2"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "docs/P07-024-validation-v03",
+          "sha": "5227d7f1e174d3c555ff76f79f6162c569e113cc",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "PR #74 livrée, CI verte ; confirmation développeur du fonctionnement de l’application indiquée dans PR, essais précis de chaque assertion manuelle non consignés."
+    },
+    {
+      "id": "P07-025",
+      "issue": 25,
+      "title": "Évaluer espace et collisions destination. (tâche roadmap 07.04.01)",
+      "issue_state": "closed",
+      "milestone": 5,
+      "prs": [
+        {
+          "number": 75,
+          "merged": true,
+          "base": "dev",
+          "head": "003071f97bfa4530e6405143bfcf0ec48b1c684b",
+          "merge_commit": "7535f4d74f19f252a0c32eebe43be69c34fc3d5f"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "docs/P07-025-plan-transfert",
+          "sha": "003071f97bfa4530e6405143bfcf0ec48b1c684b",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Précontrôles espace/collision documentés. Essai utilisateur C:→D: puis collision refusée."
+    },
+    {
+      "id": "P07-026",
+      "issue": 26,
+      "title": "Copier par blocs avec progression. (tâche roadmap 07.04.02)",
+      "issue_state": "closed",
+      "milestone": 5,
+      "prs": [
+        {
+          "number": 199,
+          "merged": true,
+          "base": "dev",
+          "head": "019cdd62b9841e8c8d60dbe841e62f9fe2d66a07",
+          "merge_commit": "e6cf7e01a9f3bdc88a635037b42df4ce2068566d"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-026-copie-blocs",
+          "sha": "019cdd62b9841e8c8d60dbe841e62f9fe2d66a07",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Copie blocs 64 Kio, octets écrits, annulation et erreurs ; copie réelle C:→C: puis C:→D: validée."
+    },
+    {
+      "id": "P07-027",
+      "issue": 27,
+      "title": "Vérifier taille/hash. (tâche roadmap 07.04.03)",
+      "issue_state": "closed",
+      "milestone": 5,
+      "prs": [
+        {
+          "number": 200,
+          "merged": true,
+          "base": "dev",
+          "head": "f02b0edf8ccb4fe89b3f67b34f89520016c7a7a0",
+          "merge_commit": "7622e7a1145addcb93c13371109763f1d2c96580"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-027-verifier-taille-hash",
+          "sha": "f02b0edf8ccb4fe89b3f67b34f89520016c7a7a0",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Contrôle indépendant taille/SHA-256 ; fixture 65 octets hachage identique source/cible, après collision inchangé."
+    },
+    {
+      "id": "P07-028",
+      "issue": 28,
+      "title": "Conserver source jusqu’à validation et journaliser. (tâche roadmap 07.04.04)",
+      "issue_state": "closed",
+      "milestone": 5,
+      "prs": [
+        {
+          "number": 201,
+          "merged": true,
+          "base": "dev",
+          "head": "a56e656540895bbbc5a38ba3ea9a03bb5bf8c8a7",
+          "merge_commit": "349cbaf03ea90ae1537ffcca09fd8ae793da4e93"
+        },
+        {
+          "number": 202,
+          "merged": true,
+          "base": "dev",
+          "head": "b71c81ef87a5840484a245f14e3a094f9109771b",
+          "merge_commit": "bd6f4541bb99f4c859729019ae7924b0559137c4"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-028-journal-transfert",
+          "sha": "a56e656540895bbbc5a38ba3ea9a03bb5bf8c8a7",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        },
+        {
+          "name": "fix/P07-028-publication-windows",
+          "sha": "b71c81ef87a5840484a245f14e3a094f9109771b",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Publication sans remplacement, source conservée et journal SQLite. #201 a échoué Windows (WinError 17), corrigé par #202, CI suivante verte. Pas ACL/ADS/métadonnées étendues."
+    },
+    {
+      "id": "P07-029",
+      "issue": 29,
+      "title": "Valider et clôturer le jalon V0.4",
+      "issue_state": "closed",
+      "milestone": 5,
+      "prs": [
+        {
+          "number": 203,
+          "merged": true,
+          "base": "dev",
+          "head": "29e882849cffd18dadae31efbd09b5966df46733",
+          "merge_commit": "d6f934cfa6272d08b4ee233bd9df6466b8a71e8d"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "docs/P07-029-validation-transfert",
+          "sha": "29e882849cffd18dadae31efbd09b5966df46733",
+          "dev_contains_head": true,
+          "main_contains_head": true,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "PR incluse dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Tests d’interruption simulée et publication refusée ; copie manuelle C:→D: + collision et journal vérifiés. Pas de débranchement physique ni suppression source."
+    },
+    {
+      "id": "P07-030",
+      "issue": 30,
+      "title": "Détecter bibliothèques via adaptateurs locaux. (tâche roadmap 07.05.01)",
+      "issue_state": "open",
+      "milestone": 6,
+      "prs": [
+        {
+          "number": 207,
+          "merged": true,
+          "base": "dev",
+          "head": "babeb3752810ce0fda489d0614aee731fc83f21f",
+          "merge_commit": "efb7ee476360df841508b2fbb354c0b2b5613d36"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-030-bibliotheques",
+          "sha": "babeb3752810ce0fda489d0614aee731fc83f21f",
+          "dev_contains_head": true,
+          "main_contains_head": false,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "Non confirmé dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Inventaire Steam/Epic lecture seule, sélection explicite, tailles déclarées et présence non vérifiée signalées. CI #207/merge verte après correction fixture. Battle.net/Xbox/Riot non supportés ; essai manuel fixture à faire."
+    },
+    {
+      "id": "P07-031",
+      "issue": 31,
+      "title": "Proposer fonction de migration native des clients. (tâche roadmap 07.05.02)",
+      "issue_state": "open",
+      "milestone": 6,
+      "prs": [
+        {
+          "number": 208,
+          "merged": true,
+          "base": "dev",
+          "head": "2faf6b67f700cd55993091fedda35bd0aee7c43e",
+          "merge_commit": "5c6de2219f1cfdad95169aabae5215e7ee51a7a1"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-031-migration-clients",
+          "sha": "2faf6b67f700cd55993091fedda35bd0aee7c43e",
+          "dev_contains_head": true,
+          "main_contains_head": false,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "Non confirmé dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Plan documentaire/règles clients, jamais exécution, écriture, URI, jonction ou migration réelle. CI #208 verte. Toute preuve de droits/protection manquante produit refus."
+    },
+    {
+      "id": "P07-032",
+      "issue": 32,
+      "title": "Distinguer dossier déplaçable et application installée. (tâche roadmap 07.05.03)",
+      "issue_state": "open",
+      "milestone": 6,
+      "prs": [
+        {
+          "number": 209,
+          "merged": true,
+          "base": "dev",
+          "head": "9be624595c062c4cfa186fb46d5f06ca7228cb62",
+          "merge_commit": "5902333f7a235842eb9746a69a2f832fbecf222f"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "docs/P07-032-classification",
+          "sha": "9be624595c062c4cfa186fb46d5f06ca7228cb62",
+          "dev_contains_head": true,
+          "main_contains_head": false,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "Non confirmé dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Classification conservatrice géré/inconnu, candidat dossier ordinaire uniquement sous preuves corroborées. CI #209 verte. Aucun droit de déplacement accordé."
+    },
+    {
+      "id": "P07-033",
+      "issue": 33,
+      "title": "Vérifier répertoire après transfert. (tâche roadmap 07.05.04)",
+      "issue_state": "open",
+      "milestone": 6,
+      "prs": [
+        {
+          "number": 210,
+          "merged": true,
+          "base": "dev",
+          "head": "19b2a9ac008dca4d07b6ad6aefa19b55a3b86725",
+          "merge_commit": "5dd922892360d66cbf673e3ac6f73b128aed1eeb"
+        }
+      ],
+      "observed_branches": [
+        {
+          "name": "feat/P07-033-verification-repertoire",
+          "sha": "19b2a9ac008dca4d07b6ad6aefa19b55a3b86725",
+          "dev_contains_head": true,
+          "main_contains_head": false,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "PR intégrée",
+      "main_status": "Non confirmé dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Comparaison native de deux arbres existants en lecture seule, SHA-256, chemins/types et dossiers vides, refus liens/ambiguïtés. CI #210 verte. Pas de copie répertoire automatique."
+    },
+    {
+      "id": "P07-034",
+      "issue": 34,
+      "title": "Valider et clôturer le jalon V0.5",
+      "issue_state": "open",
+      "milestone": 6,
+      "prs": [],
+      "observed_branches": [
+        {
+          "name": "docs/P07-034-validation-jeux",
+          "sha": "6bbb09da70629112340d16fde42f8786903b2950",
+          "dev_contains_head": false,
+          "main_contains_head": false,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "Branche de préparation non prouvée intégrée",
+      "main_status": "Non confirmé dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Rapport S5 préparé et preuves CI #207–210 relevées ; validation interactive du développeur et GO encore nécessaires."
+    },
+    {
+      "id": "P07-035",
+      "issue": 35,
+      "title": "Tester SSD/HDD/USB, permissions et chemins longs. (tâche roadmap 07.06.01)",
+      "issue_state": "open",
+      "milestone": 7,
+      "prs": [],
+      "observed_branches": [
+        {
+          "name": "test/P07-035-supports-permissions-chemins",
+          "sha": "4d5a56ddebb7ac9c4b8c199975dda006749b00e7",
+          "dev_contains_head": false,
+          "main_contains_head": false,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "Branche de préparation non prouvée intégrée",
+      "main_status": "Non confirmé dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Tests cloud Linux path long/Unicode et permissions + scénario PowerShell/NTFS ; SSD/HDD/USB et ACL Windows physiques à rejouer sur cible autorisée."
+    },
+    {
+      "id": "P07-036",
+      "issue": 36,
+      "title": "Mesurer RAM/temps sur gros arbre. (tâche roadmap 07.06.02)",
+      "issue_state": "open",
+      "milestone": 7,
+      "prs": [],
+      "observed_branches": [
+        {
+          "name": "test/P07-036-benchmark",
+          "sha": "d4acb217a768b0cd917890da7a90bb37c406a7a0",
+          "dev_contains_head": false,
+          "main_contains_head": false,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "Branche de préparation non prouvée intégrée",
+      "main_status": "Non confirmé dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Benchmark Linux synthétique documenté (6/6 scans complets, cas partiel et refus) ; jobs Windows x64 et ARM64 verts sur fixtures, supports physiques non exécutés."
+    },
+    {
+      "id": "P07-037",
+      "issue": 37,
+      "title": "Ajouter export de rapport et restauration. (tâche roadmap 07.06.03)",
+      "issue_state": "open",
+      "milestone": 7,
+      "prs": [],
+      "observed_branches": [
+        {
+          "name": "feat/P07-037-rapports-restauration",
+          "sha": "fc951cc4eefc5987c502e85b6266c37552bd4412",
+          "dev_contains_head": false,
+          "main_contains_head": false,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "Branche de préparation non prouvée intégrée",
+      "main_status": "Non confirmé dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Rapports JSON/CSV avec données expurgées et restauration par nouvelle copie vérifiée d’une sauvegarde sélectionnée. Ports IPC list_reports/export_report/restore_report enregistrés, tests natifs et DOM inclus dans CI verte du candidat. Dialogues interactifs réels encore à valider. Aucun écrasement ni retour automatique."
+    },
+    {
+      "id": "P07-038",
+      "issue": 38,
+      "title": "Créer installateur. (tâche roadmap 07.06.04)",
+      "issue_state": "open",
+      "milestone": 7,
+      "prs": [],
+      "observed_branches": [
+        {
+          "name": "ci/package-P07-038-installateur",
+          "sha": "1937fc9a87556fc73e9eae14b134636eff553579",
+          "dev_contains_head": false,
+          "main_contains_head": false,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "Branche de préparation non prouvée intégrée",
+      "main_status": "Non confirmé dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Candidats NSIS ARM64/x64 générés sur socle V0.4 par CI 51458868772 ; architecture/empreinte, pas d’installation réelle. Candidat intégré NSIS x64/ARM64 construit, installé et désinstallé sur runners éphémères, SHA payload vérifiée (voir preuve CI)."
+    },
+    {
+      "id": "P07-039",
+      "issue": 39,
+      "title": "Valider et clôturer le jalon V0.9 à V1.0",
+      "issue_state": "open",
+      "milestone": 7,
+      "prs": [],
+      "observed_branches": [
+        {
+          "name": "docs/P07-039-validation-v0.9",
+          "sha": "7bf9b008121b7fcefdea2d50451aefc228e3d407",
+          "dev_contains_head": false,
+          "main_contains_head": false,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "Branche de préparation non prouvée intégrée",
+      "main_status": "Non confirmé dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Cahier de validation V0.9 présent, CI intégrée et smoke cloud verts ; essais matériel, rapports interactifs et VM propre/compte standard manquants."
+    },
+    {
+      "id": "P07-040",
+      "issue": 40,
+      "title": "Rejouer le parcours final utilisateur",
+      "issue_state": "open",
+      "milestone": 8,
+      "prs": [],
+      "observed_branches": [
+        {
+          "name": "test/P07-040-parcours-final",
+          "sha": "37542718ba3e760bdd0f32ab1ac55b193dea05c1",
+          "dev_contains_head": false,
+          "main_contains_head": false,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "Branche de préparation non prouvée intégrée",
+      "main_status": "Non confirmé dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Tests de parcours services (doublon → copie) et DOM avec réponses IPC injectées ; dialogue natif complet et redémarrage réel sur version candidate à vérifier."
+    },
+    {
+      "id": "P07-041",
+      "issue": 41,
+      "title": "Vérifier droits, erreurs et confidentialité",
+      "issue_state": "open",
+      "milestone": 8,
+      "prs": [],
+      "observed_branches": [
+        {
+          "name": "test/P07-041-frontieres-confidentialite",
+          "sha": "0081de1fd7ba08701d3fc8a64b852c042c034803",
+          "dev_contains_head": false,
+          "main_contains_head": false,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "Branche de préparation non prouvée intégrée",
+      "main_status": "Non confirmé dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Cas frontières/confidentialité, contrôle statique et Windows natif verts après correction de la fixture du segment parent littéral. Audit dépendances et validation interactive non déduits."
+    },
+    {
+      "id": "P07-042",
+      "issue": 42,
+      "title": "Construire et tester une installation propre",
+      "issue_state": "open",
+      "milestone": 8,
+      "prs": [],
+      "observed_branches": [
+        {
+          "name": "docs/P07-042-installation-propre",
+          "sha": "5360f460ed002d9aec6135c08cbb95cc11018f00",
+          "dev_contains_head": false,
+          "main_contains_head": false,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "Branche de préparation non prouvée intégrée",
+      "main_status": "Non confirmé dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Smoke NSIS x64/ARM64 runner prééquipé : installation utilisateur courant, PE et SHA payload, fenêtre détectée, fermeture gracieuse, désinstallation, persistance de sentinelles SHA et réinstallation réussies. Pas une VM propre ni compte standard ni test de restauration réelle."
+    },
+    {
+      "id": "P07-043",
+      "issue": 43,
+      "title": "Écrire la documentation et préparer la release",
+      "issue_state": "open",
+      "milestone": 8,
+      "prs": [],
+      "observed_branches": [
+        {
+          "name": "docs/P07-043-release-docs",
+          "sha": "3cf0660ad67d6f6c460131b675b493ded7eb6d85",
+          "dev_contains_head": false,
+          "main_contains_head": false,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "Branche de préparation non prouvée intégrée",
+      "main_status": "Non confirmé dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "README/changelog et manifeste de version candidate préparés, version binaire et licence/notices à valider avant publication. Documentation ne prouve pas exécution sur cible."
+    },
+    {
+      "id": "P07-044",
+      "issue": 44,
+      "title": "Publier ou rester en bêta",
+      "issue_state": "open",
+      "milestone": 8,
+      "prs": [],
+      "observed_branches": [
+        {
+          "name": "docs/P07-044-decision-release",
+          "sha": "e470afcff7712e3dd3f886f2dcd8255f4a033bae",
+          "dev_contains_head": false,
+          "main_contains_head": false,
+          "candidate_contains_head": true
+        }
+      ],
+      "dev_status": "Branche de préparation non prouvée intégrée",
+      "main_status": "Non confirmé dans main",
+      "candidate_status": "Commit/branche exact ancêtre",
+      "proof_and_limit": "Grille de décision stable/bêta ; aucun tag ni publication. NO-GO stable sans validation complète et accord développeur."
+    }
+  ]
+}
