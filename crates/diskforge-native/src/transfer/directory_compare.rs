@@ -3,6 +3,7 @@ use super::directory_verify::{
     capture_manifest, safe_name, same_directory, verify_directory, DirectoryVerification,
     ManifestLimits,
 };
+use super::sync_preview::LocalSyncPreview;
 use cap_std::fs::Dir;
 use diskforge_scanner::CancellationToken;
 use serde::Serialize;
@@ -89,6 +90,38 @@ fn require_same(opened: &Dir, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Check actual identities of ancestor directories too: aliases to the same
+/// filesystem can make lexical overlap alone insufficient. No content read.
+fn require_disjoint(
+    reference: &Dir,
+    reference_path: &Path,
+    destination: &Dir,
+    destination_path: &Path,
+) -> Result<(), String> {
+    for (other, selected) in [(reference, destination_path), (destination, reference_path)] {
+        for ancestor in selected.ancestors().skip(1) {
+            if !ancestor
+                .components()
+                .any(|c| matches!(c, Component::Normal(_)))
+            {
+                break;
+            }
+            #[cfg(windows)]
+            let opened = open_selected(ancestor)?;
+            // On Linux the selected path has already passed local mount
+            // validation. An ancestor may itself be the (refused for content
+            // selection) mount root; inspect only directory identity.
+            #[cfg(not(windows))]
+            let opened = diskforge_scanner::open_selected_root(ancestor)
+                .map_err(|kind| format!("Parent non vérifiable : {kind:?}."))?;
+            if same_directory(other, &opened).map_err(|error| error.to_string())? {
+                return Err("Dossiers imbriqués (identité réelle).".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub struct PreparedDirectoryComparison {
     reference_path: PathBuf,
     destination_path: PathBuf,
@@ -104,6 +137,51 @@ impl PreparedDirectoryComparison {
             self.reference_path.display(),
             self.destination_path.display()
         )
+    }
+
+    pub fn sync_preview_text(&self) -> String {
+        format!(
+            "SyncForge : aperçu manuel, aucun transfert.\n\nSource :\n{}\n\nDestination :\n{}\n\nConfirmer la lecture exhaustive des noms, types, dossiers vides, tailles et SHA-256 du flux principal ? Les deux dossiers doivent rester inutilisés pendant la lecture. 256 Gio / 10 min par dossier, hors appel système bloqué. Aucun fichier copié, déplacé, supprimé ou écrasé ; ni plan exécutable ni preuve de restauration.",
+            self.reference_path.display(), self.destination_path.display()
+        )
+    }
+
+    fn preview_sync(
+        self,
+        limits: ManifestLimits,
+        cancel: &CancellationToken,
+    ) -> Result<LocalSyncPreview, String> {
+        if cancel.is_cancelled() {
+            return Err("Aperçu annulé.".into());
+        }
+        require_same(&self.reference, &self.reference_path)?;
+        require_same(&self.destination, &self.destination_path)?;
+        require_disjoint(
+            &self.reference,
+            &self.reference_path,
+            &self.destination,
+            &self.destination_path,
+        )?;
+        let source = capture_manifest(&self.reference, limits, cancel)
+            .map_err(|error| format!("Source refusée : {error}"))?;
+        let destination = capture_manifest(&self.destination, limits, cancel)
+            .map_err(|error| format!("Destination refusée : {error}"))?;
+        require_same(&self.reference, &self.reference_path)?;
+        require_same(&self.destination, &self.destination_path)?;
+        require_disjoint(
+            &self.reference,
+            &self.reference_path,
+            &self.destination,
+            &self.destination_path,
+        )?;
+        if cancel.is_cancelled() {
+            return Err("Aperçu annulé.".into());
+        }
+        let report = LocalSyncPreview::from_manifests(&source, &destination);
+        if cancel.is_cancelled() {
+            return Err("Aperçu annulé.".into());
+        }
+        Ok(report)
     }
 
     fn execute(
@@ -130,6 +208,22 @@ impl PreparedDirectoryComparison {
         }
         Ok(verified.into())
     }
+}
+
+/// SyncForge uses the same prepared boundary. Check ancestors before any dialog
+/// confirming content reads; check again after confirmation and observation.
+pub fn prepare_local_sync_preview(
+    source: PathBuf,
+    destination: PathBuf,
+) -> Result<PreparedDirectoryComparison, String> {
+    let plan = prepare_directory_comparison(source, destination)?;
+    require_disjoint(
+        &plan.reference,
+        &plan.reference_path,
+        &plan.destination,
+        &plan.destination_path,
+    )?;
+    Ok(plan)
 }
 
 /// Call only after two explicit native folder selections. Preparation neither
@@ -204,6 +298,13 @@ impl DirectoryComparisonPermit {
         plan: PreparedDirectoryComparison,
     ) -> Result<DirectoryComparisonReport, String> {
         plan.execute(ManifestLimits::default(), &self.cancel)
+    }
+    /// Caller obtained native confirmation for this exact prepared pair.
+    pub fn preview_sync(
+        self,
+        plan: PreparedDirectoryComparison,
+    ) -> Result<LocalSyncPreview, String> {
+        plan.preview_sync(ManifestLimits::default(), &self.cancel)
     }
 }
 impl Drop for DirectoryComparisonPermit {
