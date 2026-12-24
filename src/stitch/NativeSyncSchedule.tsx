@@ -24,8 +24,8 @@ export function NativeSyncSchedule({api,disabled,onBusyChange}:{api:LocalSyncPre
   <h3 className="font-title">Planifier une observation locale</h3>
   <p>Une seule observation, après confirmation native des deux dossiers. Aucun transfert, aucun démarrage automatique, aucune tâche persistante. L’attente expire après trois minutes même en pause. Pause uniquement avant lecture, ensuite annulation.</p>
   <div className="flex flex-wrap gap-gutter-md">
-   <label>Délai actif <select value={delay} disabled={busy||disabled} onChange={e=>setDelay(Number(e.target.value))}>{[15,30,60].map(n=><option key={n} value={n}>{n} s</option>)}</select></label>
-   <label>Plafond lecture du contenu <select value={rate} disabled={busy||disabled} onChange={e=>setRate(Number(e.target.value))}>{[1,4,16].map(n=><option key={n} value={n}>{n} Mio/s</option>)}</select></label>
+   <label>Délai actif <select className="syncforge-select" value={delay} disabled={busy||disabled} onChange={e=>setDelay(Number(e.target.value))}>{[15,30,60].map(n=><option key={n} value={n}>{n} s</option>)}</select></label>
+   <label>Plafond lecture du contenu <select className="syncforge-select" value={rate} disabled={busy||disabled} onChange={e=>setRate(Number(e.target.value))}>{[1,4,16].map(n=><option key={n} value={n}>{n} Mio/s</option>)}</select></label>
    <button type="button" className={button} disabled={busy||disabled||control} onClick={()=>void start()}>Planifier et sélectionner</button>
    {busy&&<><button type="button" className={button} disabled={control||cancel} onClick={()=>void changePause()}>{paused?"Reprendre l’attente":"Mettre l’attente en pause"}</button><button type="button" className={button} disabled={cancel} onClick={()=>void stop()}>Annuler l’observation planifiée</button></>}
   </div>

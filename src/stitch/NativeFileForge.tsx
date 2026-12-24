@@ -2,15 +2,14 @@ import type { EditControls } from "./FileForgeEditControls";
 import { useState } from "react";
 import { FolderOpen, PanelLeft, Plus, X } from "lucide-react";
 import { FileForgePagination } from "./FileForgePagination";
-import type { EntryRef } from "./fileForgeCatalog";
-import type { FileForgeNativeApi, LiveSelection } from "./fileForgeNativeApi";
+import type { EntryRef, FileDetailsCatalog } from "./fileForgeCatalog";
 import type { NativeFileForge as NativeFileForgeState } from "./useFileForge";
 
 const surface="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container dark:bg-dark-surface-container";
 const button="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-md border border-light-outline-variant dark:border-dark-outline-variant disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 
-function Workspace({api,selection,edits}:{api:FileForgeNativeApi;selection:LiveSelection;edits?:EditControls}) {
+export function FileForgeWorkspace({api,selection,edits}:{api:FileDetailsCatalog;selection:{root_id:string;initial_parent:EntryRef|null};edits?:EditControls}) {
   const [double,setDouble]=useState(false);
   const [tabs,setTabs]=useState([{id:1,parent:selection.initial_parent}]);
   const [active,setActive]=useState(1);
@@ -64,7 +63,7 @@ export function NativeFileForge({session}:{session:NativeFileForgeState}){
     {session.error&&<p role="alert" className="text-light-error dark:text-dark-error">{session.error}</p>}
     {session.busy&&<p role="status">Sélection en cours…</p>}
     <div hidden={session.busy}>
-      {session.selection&&<Workspace key={session.selection.root_id} api={session.api} selection={session.selection} edits={session.editApi?{busy:session.busy,execute:session.performEdit}:undefined}/>}
+      {session.selection&&<FileForgeWorkspace key={session.selection.root_id} api={session.api} selection={session.selection} edits={session.editApi?{busy:session.busy,execute:session.performEdit}:undefined}/>}
     </div>
     {!session.selection&&!session.busy&&<p className={muted}>Aucun accès FileForge tant qu’un dossier n’a pas été choisi.</p>}
   </section>;

@@ -124,8 +124,11 @@ export function bytes(value: number | null): string {
   return value.toLocaleString("fr-FR", {maximumFractionDigits:2})+" "+units[unit];
 }
 export function errorText(error: unknown): string {
-  if (typeof error === "string") return error;
-  if (error instanceof Error) return error.message;
-  if (typeof error === "object" && error && "message" in error && typeof error.message === "string") return error.message;
-  return "Erreur de communication avec le moteur natif.";
+  const message = typeof error === "string" ? error
+    : error instanceof Error ? error.message
+    : typeof error === "object" && error && "message" in error && typeof error.message === "string" ? error.message
+    : "Erreur de communication avec le moteur natif.";
+  return message === "Destination refusée : entity already exists"
+    ? "Destination refusée : un élément existe déjà à cet emplacement. Aucun remplacement."
+    : message;
 }

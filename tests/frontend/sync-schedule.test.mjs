@@ -20,7 +20,10 @@ test("planification : opt-in, pause/reprise et annulation déléguées, aucun tr
   root=createRoot(document.getElementById("root"));
   await act(async()=>root.render(React.createElement(NativeSyncSchedule,{api,disabled:false,onBusyChange:()=>{}})));
   assert.equal(starts,0);assert.equal(cancel,0);assert.deepEqual(pauses,[]);
+  assert.equal(document.querySelectorAll("select.syncforge-select").length,2);
+  assert.deepEqual([...document.querySelectorAll("select")].map(s=>s.value),["15","4"]);
   await act(async()=>button("Planifier et sélectionner").click());assert.equal(starts,1);assert.equal(button("Planifier et sélectionner").disabled,true);
+  assert.ok([...document.querySelectorAll("select.syncforge-select")].every(s=>s.disabled));
   await act(async()=>button("Mettre l’attente en pause").click());assert.deepEqual(pauses,[true]);
   await act(async()=>button("Reprendre l’attente").click());assert.deepEqual(pauses,[true,false]);
   await act(async()=>resolve({status:"observed",revision:{revision:1,new_versions:2,unchanged:0,absent:0,history_count:2}}));
