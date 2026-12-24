@@ -63,6 +63,7 @@ test("coque modulaire : seules les routes historiques sont actives",async()=>{
     await navigate("explorateur");
     assert.match(document.querySelector("h1").textContent,/Explorateur/);
     assert.match(document.querySelector("header").textContent,/Données fictives/);
+    assert.equal(document.querySelector('[aria-label="FileForge navigation"]'),null,"FileForge OFF: la fixture ne se monte pas dans l’explorateur historique");
     assert.deepEqual(navPaths(),paths);
   } finally{
     if(root)await act(async()=>root.unmount());
