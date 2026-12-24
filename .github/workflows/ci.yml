@@ -157,6 +157,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Clang requis pour TLS ARM64 indisponible' }
           cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features loopback-client
           if ($LASTEXITCODE -ne 0) { throw 'Tests client HomeCloud HTTPS échoués' }
+      - name: Tests non interactifs du dialogue natif HomeCloud Windows ARM64
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/diskforge-homecloud/target
+        run: |
+          cargo check --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features native-windows-login
+          if ($LASTEXITCODE -ne 0) { throw 'Typecheck HomeCloud natif échoué' }
+          $listed = cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features native-windows-login --lib windows_login::tests -- --list
+          if ($LASTEXITCODE -ne 0) { throw 'Liste des tests HomeCloud natif échouée' }
+          if (-not ($listed -match 'windows_login::tests::exact_trust_requires_matching_fingerprint_and_loopback') -or -not ($listed -match 'windows_login::tests::template_has_only_blank_account_and_password_edits') -or -not ($listed -match 'windows_login::tests::native_modal_reservation_reentrance_unwind_and_expiry_fail_closed')) { throw 'Tests natifs HomeCloud absents' }
+          cargo test --release --locked --manifest-path crates/diskforge-homecloud/Cargo.toml --features native-windows-login --lib windows_login::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Tests non interactifs HomeCloud natif échoués' }
       - name: Exemple FileForge Windows ARM64
         shell: pwsh
         env:
