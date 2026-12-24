@@ -350,6 +350,15 @@ fn ntfs_move_regular_file_cancel_collision_then_apply() {
     let applied = state
         .edit(move_file(&root, source, Some(dest), "source.txt"), |_| true)
         .unwrap();
+    // An OS sharing refusal must leave the fixture unchanged. Keep the
+    // real-success assertion below: a safe refusal does not complete P11-020.
+    if applied.status == "uncertain" {
+        assert_eq!(fs::read(&from).unwrap(), b"fixture");
+        assert!(!target.join("source.txt").exists());
+        assert_eq!(fs::read(target.join("exists.txt")).unwrap(), b"keep");
+        assert!(applied.selection_revoked);
+        eprintln!("FileForge move refused safely: source intact, destination absent.");
+    }
     assert_eq!(applied.status, "applied");
     assert!(applied.selection_revoked);
     assert!(!from.exists());
