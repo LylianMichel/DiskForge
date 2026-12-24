@@ -29,6 +29,10 @@ macro_rules! id_type {
                     .map(Self)
                     .map_err(|_| Refusal::InvalidId)
             }
+
+            pub fn as_str(&self) -> &str {
+                self.0.as_str()
+            }
         }
     };
 }
