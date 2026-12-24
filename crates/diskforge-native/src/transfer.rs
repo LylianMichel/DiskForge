@@ -12,7 +12,7 @@ pub use session::{
     prepare_transfer, recent_transfers, NativeTransferState, PreparedTransfer, TransferSnapshot,
 };
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, OpenOptions};
 use diskforge_scanner::CancellationToken;

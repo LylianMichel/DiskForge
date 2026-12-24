@@ -25,7 +25,7 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
       else if(answer)setReport(answer);
       else setMessage("Sélection ou confirmation annulée.");
     }catch(e){if(alive.current)setError(cancelRequested.current?"Annulation demandée ; aucun aperçu confirmé.":errorText(e));}
-    finally{lock.current=false;if(alive.current){setBusy(false);setCancelling(false);onBusyChange(false);}}
+    finally{lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setCancelling(false);}}
   };
   const cancel=async()=>{
     if(!api||!lock.current||cancelling)return;
