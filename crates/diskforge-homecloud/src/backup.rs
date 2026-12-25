@@ -2,16 +2,20 @@
 //! Fixture archives contain private metadata and contents, no account passwords,
 //! sessions, grant tokens or audit ring. Never export to a shared directory.
 use crate::{
-    blob_store::{hex_digest, BlobStore},
+    blob_store::{hex_digest, BlobError, BlobStore},
     metadata::MetadataStore,
     storage_limits::MAX_BLOB_BYTES,
 };
 use diskforge_domain::{homecloud::contract::BlobId, syncforge::sync_contract::Digest};
 use sha2::{Digest as _, Sha256};
+use std::io::{self, Read};
 
 pub(crate) const MAX_DATABASE_BYTES: usize = 4 * 1024 * 1024;
 const MAGIC: &[u8; 8] = b"DFHCBK01";
 const PROJECTED_MAGIC: &[u8; 8] = b"DFHCBK02";
+// The archive itself is capped at 16 MiB and 128 objects. One observation
+// per bounded read plus per-object staging/EOF/publication fits under 1024.
+const MAX_MONITOR_CHECKS: u64 = 1024;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum ArchiveKind {
@@ -69,13 +73,16 @@ fn required_space(payload: u64, objects: u64) -> Result<u64, BackupError> {
         .and_then(|v| v.checked_add(1024 * 1024))
         .ok_or(BackupError::Limit)
 }
-pub(crate) fn inspect_space(
-    dest: &BlobStore,
+fn space_from_capacity(
     payload: u64,
     objects: u64,
+    capacity: (u64, u64),
 ) -> Result<BackupSpace, BackupError> {
     let required_bytes = required_space(payload, objects)?;
-    let (total_bytes, available_bytes) = dest.capacity().map_err(|_| BackupError::Unavailable)?;
+    let (total_bytes, available_bytes) = capacity;
+    if available_bytes > total_bytes {
+        return Err(BackupError::Unavailable);
+    }
     Ok(BackupSpace {
         total_bytes,
         available_bytes,
@@ -83,10 +90,231 @@ pub(crate) fn inspect_space(
         sufficient: available_bytes >= required_bytes,
     })
 }
+pub(crate) fn inspect_space(
+    dest: &BlobStore,
+    payload: u64,
+    objects: u64,
+) -> Result<BackupSpace, BackupError> {
+    space_from_capacity(
+        payload,
+        objects,
+        dest.capacity().map_err(|_| BackupError::Unavailable)?,
+    )
+}
+#[cfg(test)]
 fn require_space(dest: &BlobStore, payload: u64, objects: u64) -> Result<(), BackupError> {
+    required_space(payload, objects)?;
     if !inspect_space(dest, payload, objects)?.sufficient {
         return Err(BackupError::Limit);
     }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum BackupPhase {
+    #[default]
+    Idle,
+    Validate,
+    Preflight,
+    BeforeStage,
+    Streaming,
+    BeforePublish,
+    Verify,
+    Complete,
+}
+
+/// A bounded, path-free observation of one explicit local operation. It is
+/// not a durable journal or capacity reservation. In particular accepted
+/// bytes are a lower bound (a failing write_all may have written a prefix).
+/// Published objects count only verified successful publications: an error
+/// after rename but before the final sync may leave additional uncertain data.
+/// On any failed operation, `destination_started` warns that artifacts may
+/// remain. Complete is set only when the existing operation returned success.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct BackupReport {
+    pub phase: BackupPhase,
+    pub checks_attempted: u64,
+    pub observations: u64,
+    /// Last attempted observation, absent if that capacity query failed.
+    /// This is a historical sample, not the current free space after completion.
+    pub latest_space: Option<BackupSpace>,
+    pub min_available_bytes: Option<u64>,
+    pub accepted_bytes: u64,
+    pub published_objects: u64,
+    pub destination_started: bool,
+    pub error: Option<BackupError>,
+    /// Typed storage fault, if the existing staging operation reported one;
+    /// never an OS error string, path, ID or secret.
+    pub storage_error: Option<BlobError>,
+}
+
+/// Caller-owned report, reset for each explicit maintenance operation.
+/// No background polling, network, paths, IDs, secrets, or logs.
+#[derive(Default)]
+pub(crate) struct BackupMonitor {
+    report: BackupReport,
+    #[cfg(test)]
+    capacity_fixture: Option<Box<dyn FnMut(BackupPhase) -> Result<(u64, u64), BackupError>>>,
+}
+impl BackupMonitor {
+    pub(crate) fn report(&self) -> BackupReport {
+        self.report
+    }
+
+    pub(crate) fn run<T>(
+        &mut self,
+        operation: impl FnOnce(&mut Self) -> Result<T, BackupError>,
+    ) -> Result<T, BackupError> {
+        self.report = BackupReport {
+            phase: BackupPhase::Validate,
+            ..BackupReport::default()
+        };
+        let result = operation(self);
+        match &result {
+            Ok(_) => self.report.phase = BackupPhase::Complete,
+            Err(error) => self.report.error = Some(*error),
+        }
+        result
+    }
+
+    fn check(
+        &mut self,
+        dest: &BlobStore,
+        payload: u64,
+        objects: u64,
+        phase: BackupPhase,
+    ) -> Result<(), BackupError> {
+        self.report.phase = phase;
+        self.report.latest_space = None; // never present a stale reading as current.
+        if self.report.checks_attempted >= MAX_MONITOR_CHECKS {
+            return Err(BackupError::Limit);
+        }
+        self.report.checks_attempted += 1;
+        required_space(payload, objects)?;
+        // The real capacity is always queried through the authorized directory
+        // handle. Fault injection cannot be selected by production callers.
+        #[cfg(test)]
+        let capacity = match &mut self.capacity_fixture {
+            Some(fixture) => fixture(phase)?,
+            None => dest.capacity().map_err(|_| BackupError::Unavailable)?,
+        };
+        #[cfg(not(test))]
+        let capacity = dest.capacity().map_err(|_| BackupError::Unavailable)?;
+        let space = space_from_capacity(payload, objects, capacity)?;
+        self.report.observations += 1;
+        self.report.latest_space = Some(space);
+        self.report.min_available_bytes = Some(
+            self.report
+                .min_available_bytes
+                .map_or(space.available_bytes, |prior| {
+                    prior.min(space.available_bytes)
+                }),
+        );
+        if !space.sufficient {
+            return Err(BackupError::Limit);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_capacity_fixture(
+        probe: impl FnMut(BackupPhase) -> Result<(u64, u64), BackupError> + 'static,
+    ) -> Self {
+        Self {
+            capacity_fixture: Some(Box::new(probe)),
+            ..Self::default()
+        }
+    }
+}
+
+/// Existing BlobStore staging writes at most 64 KiB per read and then
+/// revalidates the part. Recheck remaining payload and margin immediately
+/// before every read (including the oversized-stream/EOF probe). A failed
+/// check surfaces as a read error, so the existing staging path poisons
+/// the part and never calls publication.
+struct MonitoredRead<'a> {
+    input: &'a [u8],
+    dest: &'a BlobStore,
+    monitor: &'a mut BackupMonitor,
+    payload_left: u64,
+    objects_left: u64,
+    failure: Option<BackupError>,
+}
+impl Read for MonitoredRead<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Err(error) = self.monitor.check(
+            self.dest,
+            self.payload_left,
+            self.objects_left,
+            BackupPhase::Streaming,
+        ) {
+            self.failure = Some(error);
+            return Err(io::Error::other("backup space unavailable or insufficient"));
+        }
+        let count = self.input.read(buf)?;
+        self.payload_left = self.payload_left.checked_sub(count as u64).ok_or_else(|| {
+            self.failure = Some(BackupError::Integrity);
+            io::Error::other("backup size mismatch")
+        })?;
+        Ok(count)
+    }
+}
+
+fn write_object(
+    dest: &BlobStore,
+    id: BlobId,
+    data: &[u8],
+    hash: &Digest,
+    payload_left: u64,
+    objects_left: u64,
+    monitor: &mut BackupMonitor,
+) -> Result<(), BackupError> {
+    let size = data.len() as u64;
+    let remainder = payload_left.checked_sub(size).ok_or(BackupError::Limit)?;
+    monitor.check(dest, payload_left, objects_left, BackupPhase::BeforeStage)?;
+    // Stage creation may leave an uncertain part on failure. Never auto-clean
+    // or allow a retry into the same nonempty destination.
+    monitor.report.destination_started = true;
+    let mut stage = dest.stage(id, size).map_err(|error| {
+        monitor.report.storage_error = Some(error);
+        BackupError::Unavailable
+    })?;
+    let (write_result, failure) = {
+        let mut reader = MonitoredRead {
+            input: data,
+            dest,
+            monitor,
+            payload_left,
+            objects_left,
+            failure: None,
+        };
+        let result = dest.append_stream(&mut stage, &mut reader);
+        (result, reader.failure)
+    };
+    monitor.report.accepted_bytes = monitor
+        .report
+        .accepted_bytes
+        .checked_add(stage.written)
+        .ok_or(BackupError::Limit)?;
+    write_result.map_err(|error| {
+        if failure.is_none() {
+            monitor.report.storage_error = Some(error);
+        }
+        failure.unwrap_or(BackupError::Unavailable)
+    })?;
+    // The part already occupies disk space. Budget for the remaining objects
+    // and publication overhead, not the bytes already accepted.
+    monitor.check(dest, remainder, objects_left, BackupPhase::BeforePublish)?;
+    monitor.report.phase = BackupPhase::Verify;
+    dest.verify_publish(stage, hash).map_err(|error| {
+        monitor.report.storage_error = Some(error);
+        BackupError::Integrity
+    })?;
+    monitor.report.published_objects = monitor
+        .report
+        .published_objects
+        .checked_add(1)
+        .ok_or(BackupError::Limit)?;
     Ok(())
 }
 fn push(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), BackupError> {
@@ -110,6 +338,7 @@ pub(crate) fn capture(
     source: &BlobStore,
     dest: &BlobStore,
     confirmed: bool,
+    monitor: &mut BackupMonitor,
 ) -> Result<BackupReceipt, BackupError> {
     capture_kind(
         metadata,
@@ -117,6 +346,7 @@ pub(crate) fn capture(
         dest,
         confirmed,
         ArchiveKind::LegacyFixture,
+        monitor,
     )
 }
 
@@ -125,6 +355,7 @@ pub(crate) fn capture_projection(
     source: &BlobStore,
     dest: &BlobStore,
     confirmed: bool,
+    monitor: &mut BackupMonitor,
 ) -> Result<BackupReceipt, BackupError> {
     capture_kind(
         metadata,
@@ -132,6 +363,7 @@ pub(crate) fn capture_projection(
         dest,
         confirmed,
         ArchiveKind::CredentialFreeV5,
+        monitor,
     )
 }
 
@@ -141,6 +373,7 @@ fn capture_kind(
     dest: &BlobStore,
     confirmed: bool,
     kind: ArchiveKind,
+    monitor: &mut BackupMonitor,
 ) -> Result<BackupReceipt, BackupError> {
     if !confirmed
         || source.same_root(dest)
@@ -192,15 +425,9 @@ fn capture_kind(
     }
     let hash = digest(&archive)?;
     let size = archive.len() as u64;
-    require_space(dest, size, 1)?;
+    monitor.check(dest, size, 1, BackupPhase::Preflight)?;
     let id = BlobStore::fresh_id().map_err(|_| BackupError::Unavailable)?;
-    let mut stage = dest
-        .stage(id.clone(), size)
-        .map_err(|_| BackupError::Unavailable)?;
-    dest.append_stream(&mut stage, &mut &archive[..])
-        .map_err(|_| BackupError::Unavailable)?;
-    dest.verify_publish(stage, &hash)
-        .map_err(|_| BackupError::Integrity)?;
+    write_object(dest, id.clone(), &archive, &hash, size, 1, monitor)?;
     Ok(BackupReceipt { id, size, hash })
 }
 
@@ -325,6 +552,7 @@ pub(crate) fn restore(
     receipt: &BackupReceipt,
     accounts: &crate::accounts::AccountStore,
     confirmed: bool,
+    monitor: &mut BackupMonitor,
 ) -> Result<MetadataStore, BackupError> {
     restore_kind(
         source,
@@ -333,6 +561,7 @@ pub(crate) fn restore(
         accounts,
         confirmed,
         ArchiveKind::LegacyFixture,
+        monitor,
         |_| Ok(()),
     )
 }
@@ -345,6 +574,7 @@ pub(crate) fn restore_projection(
     receipt: &BackupReceipt,
     accounts: &crate::accounts::AccountStore,
     confirmed: bool,
+    monitor: &mut BackupMonitor,
 ) -> Result<MetadataStore, BackupError> {
     restore_kind(
         source,
@@ -353,6 +583,7 @@ pub(crate) fn restore_projection(
         accounts,
         confirmed,
         ArchiveKind::CredentialFreeV5,
+        monitor,
         |_| Ok(()),
     )
 }
@@ -373,6 +604,7 @@ pub(crate) fn restore_projection_fault_fixture(
         accounts,
         true,
         ArchiveKind::CredentialFreeV5,
+        &mut BackupMonitor::default(),
         |published| {
             if published == 1 {
                 Err(BackupError::Unavailable)
@@ -390,6 +622,7 @@ fn restore_kind(
     accounts: &crate::accounts::AccountStore,
     confirmed: bool,
     kind: ArchiveKind,
+    monitor: &mut BackupMonitor,
     mut after_publish: impl FnMut(usize) -> Result<(), BackupError>,
 ) -> Result<MetadataStore, BackupError> {
     if !confirmed
@@ -410,16 +643,23 @@ fn restore_kind(
     let payload = verified.blobs.iter().try_fold(0u64, |sum, (r, _)| {
         sum.checked_add(r.size).ok_or(BackupError::Limit)
     })?;
-    require_space(dest, payload, verified.blobs.len() as u64)?;
+    let mut payload_left = payload;
+    let mut objects_left = verified.blobs.len() as u64;
+    monitor.check(dest, payload_left, objects_left, BackupPhase::Preflight)?;
     for (index, (record, bytes)) in verified.blobs.iter().enumerate() {
-        require_space(dest, record.size, 1)?;
-        let mut stage = dest
-            .stage(record.id.clone(), record.size)
-            .map_err(|_| BackupError::Unavailable)?;
-        dest.append_stream(&mut stage, &mut &bytes[..])
-            .map_err(|_| BackupError::Unavailable)?;
-        dest.verify_publish(stage, &record.hash)
-            .map_err(|_| BackupError::Integrity)?;
+        write_object(
+            dest,
+            record.id.clone(),
+            bytes,
+            &record.hash,
+            payload_left,
+            objects_left,
+            monitor,
+        )?;
+        payload_left = payload_left
+            .checked_sub(record.size)
+            .ok_or(BackupError::Integrity)?;
+        objects_left = objects_left.checked_sub(1).ok_or(BackupError::Integrity)?;
         if dest
             .read_verified(&record.id, record.size, &record.hash)
             .map_err(|_| BackupError::Integrity)?
@@ -441,6 +681,29 @@ fn restore_kind(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn backup_monitor_bounds_observations_and_reports_check_limit() {
+        let root = crate::blob_store::tests::RootFixture::new();
+        let store = root.store();
+        let mut monitor = BackupMonitor::with_capacity_fixture(|_| Ok((64 << 20, 32 << 20)));
+        let result = monitor.run(|monitor| {
+            for _ in 0..MAX_MONITOR_CHECKS {
+                monitor.check(&store, 0, 0, BackupPhase::Streaming)?;
+            }
+            monitor.check(&store, 0, 0, BackupPhase::Streaming)
+        });
+        assert_eq!(result, Err(BackupError::Limit));
+        let report = monitor.report();
+        assert_eq!(report.phase, BackupPhase::Streaming);
+        assert_eq!(report.error, Some(BackupError::Limit));
+        assert_eq!(report.checks_attempted, MAX_MONITOR_CHECKS);
+        assert_eq!(report.observations, MAX_MONITOR_CHECKS);
+        assert_eq!(report.latest_space, None);
+        assert_eq!(report.min_available_bytes, Some(32 << 20));
+        assert!(!report.destination_started);
+        assert!(store.empty_root().unwrap());
+    }
+
     #[test]
     fn backup_space_arithmetic_and_real_capacity() {
         let root = crate::blob_store::tests::RootFixture::new();
