@@ -11,3 +11,73 @@ Si l'écriture est partie, l'échec laisse les artefacts éventuellement incerta
 Scénarios automatisés : mesure réelle dans une racine synthétique, sauvegarde puis restauration vérifiées, interruption avant toute écriture (basse capacité, capacité inconnue/invalide, absence de confirmation, source altérée), saturation pendant l'écriture d'un objet ou mesure inconnue juste avant publication, interruption entre deux objets restaurés et refus de réutiliser la destination, limite du compteur. Le suivi du backup credential-free v5 est aussi vérifié par un test de service existant enrichi. Les défauts de capacité sont injectés exclusivement par une fixture compilée en test : pas de simulation présentée comme une observation réelle.
 
 **Limites** : suivi synchrone dans la maintenance locale Linux seulement, visible au retour de l'appel ; ce rapport ne remplace ni un journal durable SyncForge, ni un suivi UI en direct, ni une surveillance continue, ni une restauration réelle sur une autre machine. Pas de test de saturation physique/USB/NTFS, ni d'activation publique HomeCloud. Ces validations restent distinctes et ne doivent pas être déclarées réalisées.
+
+## Complément : observations persistantes explicites (candidat dormant)
+
+Le journal direct de SyncForge côté desktop contient des chemins et des
+états de copie/restauration de fichiers ; HomeCloud ne dépend pas de ce
+crate natif. Interpréter une mesure d'espace ou une restauration logique
+comme une copie autorisée dans ce journal serait inexact et dangereux.
+Ce complément reprend son principe d'observations bornées, sans données
+sensibles ni autorité, et **réutilise le stockage d'objets/manifestes**
+HomeCloud déjà vérifié (`BlobStore` : stage exclusif, SHA/longueur,
+publication NOREPLACE, sync fichier et répertoire). Il ne prétend pas
+alimenter le journal SyncForge commun. Aucun changement de schéma SQLite.
+
+Un appelant de maintenance de confiance doit fournir une **capacité
+directory privée distincte** explicitement autorisée pour le journal,
+jamais un chemin depuis le client. Le contrôle par identités de
+descripteurs refuse racines identiques ou ancêtre/descendant et les
+marches de métadonnées inconnues ou trop longues (64 maximum). Aucun
+contenu de parent, stockage d'identité ou nouvelle capacité d'écriture.
+La vérification ne prétend pas établir une garantie contre les courses
+d'un autre processus sous le même UID, les montages concurrents ou une
+topologie d'alias de production non attestée ; pas d'activation réelle.
+
+Les variantes internes journalisées de capture/restauration (fixture et
+projection sans credentials) utilisent **exactement le monitor existant
+et l'opération existante**, puis publient une observation immuable
+`DFHC-OBS1` dans le journal uniquement après l'effet réel ou le refus
+d'une opération explicitement confirmée. L'absence de confirmation
+refuse avant le monitor et ne crée ni donnée de sauvegarde ni observation.
+L'enregistrement ne contient que l'ordinal, l'opération et phase typées,
+les comptages et mesures, les erreurs typées (dont capacité/limite) et
+l'indication d'écriture commencée. Aucune chaîne libre, compte, chemin,
+nom, ID de contenu, empreinte de fichier sauvegardé ou secret.
+128 enregistrements maximum, 1 Kio par observation, pas de purge automatique.
+
+Les reçus **propres au journal** doivent être retenus indépendamment et
+présentés explicitement pour le rouvrir ; intégrité, ordre et inventaire
+sont revalidés avant toute opération et avant enregistrement. Fichier
+inconnu, partiel, altération, reçu manquant/dupliqué ou plafond atteint :
+refus. Pas de récupération automatique des reçus ni découverte de
+dossiers, pas d'autorité de restauration dérivée de cet historique.
+
+Le résultat de sauvegarde et le résultat de journalisation sont deux
+valeurs séparées. Avant l'opération, journal plein ou indéterminé = refus.
+Après une opération réellement terminée, une panne de journal ne
+transforme pas un succès de sauvegarde en rollback fictif, ni un refus
+de sauvegarde en succès : préserver la preuve opérationnelle, signaler
+l'observation manquante, ne pas réessayer automatiquement. Un partiel
+de journal peut subsister et le prochain inventaire doit le refuser.
+
+Nouvelles fixtures ciblées : véritables capture/restauration et ACL,
+observation de limite injectée dans le mécanisme de test existant avec
+refus de destination réelle, réouverture et contrôle des rapports,
+alias/nesting et altération refusés avant effet, plafonds/duplication
+de reçus, et succès réel de sauvegarde avec journal devenu incohérent
+pendant l'opération (aucune suppression ni répétition). La recette v5
+existante conserve les tests d'ACL et de réinitialisation des secrets.
+
+Preuve Linux cloud réellement observée sur Rust/Cargo 1.101.0 et
+rustfmt 1.12.0 : formatage du crate et cargo check verrouillé/hors ligne
+réussis ; tests ciblés 2/2, puis suite lib complète 67 réussis, 0 échec,
+1 ignoré (enfant crash exécuté par son test parent), dont journal
+capture/restauration v5, refus sans confirmation ni reçu, alias/nesting,
+altération et succès malgré journal devenu indisponible. Aucune donnée
+réelle ; le CI du candidat exact reste à exécuter. Le CI #508 prouve déjà
+la surveillance réelle et ses erreurs, pas ce journal complémentaire.
+La persistance et conservation des reçus par un hôte approuvé, la
+mutualisation avec le journal SyncForge en production, le suivi continu,
+l'UI de maintenance, la recette physique et le GO restent PENDING.
+Aucun IPC, déploiement, accès au PC ou clôture automatique.

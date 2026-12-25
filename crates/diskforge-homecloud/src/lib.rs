@@ -22,6 +22,9 @@ pub mod share_audit;
 #[cfg(target_os = "linux")]
 mod backup;
 
+#[cfg(target_os = "linux")]
+mod backup_journal;
+
 pub mod transport_policy;
 
 pub mod rate_limit;
