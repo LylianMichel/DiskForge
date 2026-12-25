@@ -163,3 +163,92 @@ fn refuses_cache_and_journal_symlink_to_synthetic_outside_file() {
     assert!(transfer::recent_transfers(&alias).is_err());
     assert_eq!(fs::read(&file).unwrap(), b"outside fixture, unchanged");
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_locked_regular_source_refuses_before_publication_and_releases_selection() {
+    use diskforge_native::transfer::{prepare_transfer, NativeTransferState};
+    use std::{os::windows::fs::OpenOptionsExt, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    fn identity(file: &fs::File) -> (u32, u64) {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: held synthetic fixture file and initialized output structure.
+        assert_ne!(
+            unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) },
+            0,
+            "fixture identity must be available"
+        );
+        let id = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        assert_ne!(id, 0, "fixture identity must be nonzero");
+        (info.dwVolumeSerialNumber, id)
+    }
+
+    let fixture = Fixture::new();
+    let source = fixture.0.join("scan").join("secret-fixture.txt");
+    let destination = fixture.0.join("destination");
+    let journal = fixture.0.join("journal.sqlite3");
+    fs::create_dir(&destination).unwrap();
+    let expected = fs::read(&source).unwrap();
+    let state = NativeTransferState::default();
+
+    // Real Windows-exclusive handle on synthetic data, opened read-only.
+    // Independently establish the OS sharing violation before testing the
+    // public transfer preparation service; no simulated errors or writes.
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&source)
+        .unwrap();
+    let original_identity = identity(&locked);
+    let actual_os_refusal = fs::File::open(&source)
+        .err()
+        .expect("exclusive fixture must refuse an independent read handle");
+    assert_eq!(
+        actual_os_refusal.raw_os_error(),
+        Some(ERROR_SHARING_VIOLATION),
+        "must reproduce a real sharing violation, not just another error"
+    );
+
+    let permit = state.begin_selection().unwrap();
+    assert!(
+        prepare_transfer(source.clone(), destination.clone()).is_err(),
+        "native preparation must refuse an exclusively opened source"
+    );
+    assert_eq!(identity(&locked), original_identity);
+    assert!(state.snapshot().unwrap().is_none());
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+    assert!(!journal.exists());
+    drop(permit);
+    drop(locked);
+
+    let reopened = fs::File::open(&source).unwrap();
+    assert_eq!(identity(&reopened), original_identity);
+    assert_eq!(fs::read(&source).unwrap(), expected);
+    drop(reopened);
+
+    // Positive control: the same path and destination now permit preparation.
+    // While the plan holds the source, a competing writer must be refused.
+    // Never call start: this is a proof before native confirmation/publication.
+    let permit = state.begin_selection().unwrap();
+    let plan = prepare_transfer(source.clone(), destination.clone()).unwrap();
+    let writer_refusal = fs::OpenOptions::new()
+        .write(true)
+        .open(&source)
+        .err()
+        .expect("prepared source must exclude concurrent writers");
+    assert_eq!(writer_refusal.raw_os_error(), Some(ERROR_SHARING_VIOLATION));
+    drop(plan);
+    drop(permit);
+
+    let reopened = fs::File::open(&source).unwrap();
+    assert_eq!(identity(&reopened), original_identity);
+    assert_eq!(fs::read(&source).unwrap(), expected);
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+    assert!(!journal.exists());
+    assert!(state.snapshot().unwrap().is_none());
+    println!("P07-041_LOCKED_SOURCE_REAL_WINDOWS_REFUSAL_VERIFIED");
+}

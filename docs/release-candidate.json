@@ -28,5 +28,5 @@
     "finalInstallerValidated": false
   },
   "releaseDecision": null,
-  "notes": "Branche temporaire test/sprints-5-7-cloud pour validation anticipée, dev/main préservés. Finaliser #34–44 selon preuves réelles, synchroniser manifests/verrouillages selon décision #44, revalider artefacts exacts, licences et signature. Aucun tag ni publication."
+  "notes": "Relevé 25/12/2026 dev 21c4afa6225130fa34b628a776efb0c41d436c51 : CI PR 51844649720 exacte par arbre, ancien smoke NSIS 51473779895 sur runners prééquipés. #39 et #41–44 ouverts ; PR #532 intégrée (replay 51852592651 x64/ARM64 sur runners prééquipés) ; #533 intégrée (verrou fichier, CI 51854661045). Voir versioning-release-v1.md et validation-v0.9.md. Bêta interne recommandée sans décision DEV, aucun tag ni publication. Droits réservés, licences tiers et validation Windows propre en attente."
 }

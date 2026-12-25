@@ -172,7 +172,7 @@ jobs:
           retention-days: 7
   smoke-install:
     name: Installation NSIS Windows ${{ matrix.arch }} (runner éphémère)
-    if: github.event_name == 'pull_request' && github.head_ref == 'test/sprints-5-7-cloud' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'pull_request' && (github.head_ref == 'test/sprints-5-7-cloud' || github.head_ref == 'test/p07-042-clean-install-rc') && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository
     needs: package
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
