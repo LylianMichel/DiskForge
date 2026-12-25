@@ -140,6 +140,44 @@ mod tests {
         );
     }
     #[test]
+    fn content_budget_global_and_peer_reset_without_charging_refused_requests() {
+        let mut limiter = RateLimiter::default();
+        let now = Instant::now();
+        let peer = |n| IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, n));
+        let content = RequestClass::Content;
+        for n in 1..=8 {
+            for _ in 0..120 {
+                limiter.admit_at(peer(n), content, now).unwrap();
+            }
+            // Refusals must not consume global capacity or create new state.
+            assert_eq!(
+                limiter.admit_at(peer(n), content, now),
+                Err(RateRefusal::Limited)
+            );
+        }
+        for _ in 0..64 {
+            limiter.admit_at(peer(9), content, now).unwrap();
+        }
+        // 8×120 + 64 = 1024, although this peer has unused capacity.
+        assert_eq!(
+            limiter.admit_at(peer(9), content, now),
+            Err(RateRefusal::Limited)
+        );
+        assert_eq!(
+            limiter.admit_at(peer(10), content, now),
+            Err(RateRefusal::Limited)
+        );
+        assert!(limiter
+            .admit_at(peer(10), RequestClass::Authentication, now)
+            .is_ok());
+        assert!(limiter.admit_at(peer(10), content, now + WINDOW).is_ok());
+        assert_eq!(
+            limiter.admit_at(peer(10), content, now),
+            Err(RateRefusal::Unavailable)
+        );
+    }
+
+    #[test]
     fn ipv6_prefix_and_global_limits_no_active_eviction() {
         let mut limiter = RateLimiter::default();
         let now = Instant::now();
