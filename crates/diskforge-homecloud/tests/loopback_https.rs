@@ -1757,6 +1757,19 @@ async fn actual_https_admission_counts_before_body_and_ignores_spoofed_peer() {
         )
         .await,
     );
+    // Send only headers declaring a permitted-size body, and keep the TLS
+    // write side open. A handler-level limiter would wait for Bytes (or the
+    // 15-second request timeout). The boundary must reject before any body
+    // byte arrives, without trusting the spoofed address.
+    let mut withheld = tls_connect(&trusted, addr, "127.0.0.1").await.unwrap();
+    withheld.write_all(format!(
+        "POST /v1/login HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 128\r\nForwarded: for=192.0.2.240\r\nX-Forwarded-For: 192.0.2.241\r\n\r\n"
+    ).as_bytes()).await.unwrap();
+    withheld.flush().await.unwrap();
+    let reply = timeout(Duration::from_secs(8), read_reply(withheld))
+        .await
+        .expect("admission must not wait for withheld body");
+    assert_limited(reply);
     // Authentication and content windows are independent; even an unknown
     // route and unauthenticated health call consume the content budget.
     assert_eq!(
