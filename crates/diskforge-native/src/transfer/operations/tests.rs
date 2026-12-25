@@ -34,6 +34,10 @@ impl Fixture {
                 .as_nanos(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
+        Self::new_at(root)
+    }
+    fn new_at(root: PathBuf) -> Self {
+        // Exclusive creation: a test helper must never adopt an existing root.
         fs::create_dir(&root).unwrap();
         fs::create_dir(root.join("dest")).unwrap();
         let data = vec![0x51; BLOCK_BYTES * 3];
@@ -327,5 +331,215 @@ fn successful_verified_copy_and_crash_after_publication_are_distinct() {
         assert_eq!(observed[0].manual_review_required, crash_after);
         assert_eq!(f.names(), names); // Read-only observation; recovery cannot rewrite any file.
         f.assert_original();
+    }
+}
+
+// P07-041: a real termination of a dedicated libtest child, not a panic
+// unwinding a worker. No process id comes from environment or from the user.
+const CRASH_CHILD: &str = "DISKFORGE_P07_041_CRASH_CHILD";
+const CRASH_TEST: &str =
+    "transfer::operations::tests::abrupt_child_termination_preserves_uncertain_journal_and_source";
+
+fn crash_root(nonce: &str, pid: u32) -> PathBuf {
+    assert!(nonce.len() <= 100);
+    let components: Vec<_> = nonce.split('-').collect();
+    assert_eq!(components.len(), 3);
+    assert!(components
+        .iter()
+        .all(|part| { !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()) }));
+    std::env::temp_dir().join(format!("diskforge-p07-crash-{nonce}-{pid}"))
+}
+
+fn crash_checkpoint(root: &std::path::Path, stage: &str) -> ! {
+    use std::io::Write;
+    // The marker is outside the destination. The parent waits for its entire
+    // value, not just file existence. The callback cannot return to production.
+    let mut marker = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.join("ready"))
+        .unwrap();
+    marker.write_all(stage.as_bytes()).unwrap();
+    marker.sync_all().unwrap();
+    // Bound a child that loses its parent. A timeout is a failed test, not
+    // permission to continue the transfer or publish anything.
+    std::thread::sleep(std::time::Duration::from_secs(60));
+    panic!("dedicated fixture child was not terminated by parent");
+}
+
+fn crash_child(nonce: &str, stage: &str) {
+    assert!(matches!(stage, "copying" | "verified"));
+    let mut f = Fixture::new_at(crash_root(nonce, std::process::id()));
+    f.dest.write("sentinel.bin", b"unrelated fixture").unwrap();
+    let journal = f.journal();
+    let plan = f.planned(&journal);
+    let id = plan.id;
+    let root = f.root.clone();
+    let result = execute_with_publisher(
+        &journal,
+        plan,
+        &mut f.source,
+        &f.dest,
+        "source.bin",
+        SPACE,
+        &CancellationToken::default(),
+        |progress| {
+            if stage == "copying" && progress.copied_bytes == BLOCK_BYTES as u64 {
+                let row = journal.get(id).unwrap();
+                assert_eq!(row.status, "copying");
+                assert!(row.partial_name.is_some());
+                crash_checkpoint(&root, stage);
+            }
+        },
+        |_, _, _| {
+            assert_eq!(stage, "verified", "copying checkpoint missed");
+            let row = journal.get(id).unwrap();
+            assert_eq!(row.status, "verified");
+            assert_eq!(row.copied_bytes, row.total_bytes);
+            assert!(row.sha256.is_some());
+            crash_checkpoint(&root, stage);
+        },
+    );
+    panic!("child transfer unexpectedly returned: {}", result.is_ok());
+}
+
+struct CrashChildGuard {
+    child: std::process::Child,
+    // Set only after the child created its exclusive fixture directory and
+    // emitted the matching checkpoint. Never clean an arbitrary env path.
+    owned_root: Option<PathBuf>,
+}
+impl Drop for CrashChildGuard {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        if let Some(root) = self.owned_root.take() {
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+}
+
+#[test]
+fn abrupt_child_termination_preserves_uncertain_journal_and_source() {
+    use sha2::{Digest, Sha256};
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    };
+
+    // The child re-enters this single test by exact libtest name. A validated
+    // nonce yields only a new temporary directory named with its own PID.
+    if let Some(spec) = std::env::var_os(CRASH_CHILD) {
+        let spec = spec.into_string().expect("invalid fixture child spec");
+        let (nonce, stage) = spec.split_once(':').expect("invalid fixture child spec");
+        crash_child(nonce, stage);
+        unreachable!("child must be terminated");
+    }
+
+    let data = vec![0x51; BLOCK_BYTES * 3];
+    let expected_hash: String = Sha256::digest(&data)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    for stage in ["copying", "verified"] {
+        let nonce = format!(
+            "{}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", CRASH_TEST, "--nocapture", "--test-threads=1"])
+            .env(CRASH_CHILD, format!("{nonce}:{stage}"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn only the current test executable");
+        let root = crash_root(&nonce, child.id());
+        let mut guard = CrashChildGuard {
+            child,
+            owned_root: None,
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(
+                guard.child.try_wait().unwrap().is_none(),
+                "fixture child exited before checkpoint: {stage}"
+            );
+            if fs::read(root.join("ready")).is_ok_and(|value| value == stage.as_bytes()) {
+                guard.owned_root = Some(root.clone());
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "fixture checkpoint timeout: {stage}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Real forced termination of our own still-running test child.
+        // No graceful cancellation, no destructor, no target OS shutdown.
+        guard.child.kill().expect("terminate dedicated test child");
+        assert!(!guard.child.wait().unwrap().success());
+
+        let path = root.join("journal.sqlite3");
+        let rows = crate::transfer::recent_transfers(&path).unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.status, stage);
+        assert!(row.error.is_none());
+        let part = format!(".diskforge-{:016x}.part", row.id);
+        assert_eq!(row.partial_name.as_deref(), Some(part.as_str()));
+        let copied = if stage == "copying" {
+            // Progress is not a durable journal checkpoint; the actual partial
+            // is longer than its last recorded durable copied-byte count.
+            assert_eq!(row.copied_bytes, 0);
+            assert!(row.sha256.is_none());
+            BLOCK_BYTES
+        } else {
+            assert_eq!(row.copied_bytes, data.len() as u64);
+            assert_eq!(row.sha256.as_deref(), Some(expected_hash.as_str()));
+            data.len()
+        };
+        let dest = root.join("dest");
+        let mut expected_names = vec![part.clone(), "sentinel.bin".to_owned()];
+        expected_names.sort();
+        let snapshot = recent_operation_observations(&path).unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].journal_id, row.id);
+        assert_eq!(snapshot[0].observation, Observation::Journal);
+        assert_eq!(snapshot[0].status, OperationStatus::NeedsReview);
+        assert!(snapshot[0].manual_review_required);
+        assert!(snapshot[0].partial_recorded);
+        assert_eq!(snapshot[0].observed_copied_bytes, row.copied_bytes);
+        for _ in 0..2 {
+            // A new reopen must not resume, publish, remove or reclassify.
+            assert_eq!(recent_operation_observations(&path).unwrap(), snapshot);
+            let reopened = crate::transfer::recent_transfers(&path).unwrap();
+            assert_eq!(reopened.len(), 1);
+            assert_eq!(
+                serde_json::to_value(&reopened[0]).unwrap(),
+                serde_json::to_value(row).unwrap()
+            );
+            assert_eq!(fs::read(root.join("source.bin")).unwrap(), data);
+            assert_eq!(fs::read(dest.join(&part)).unwrap(), data[..copied]);
+            assert_eq!(
+                fs::read(dest.join("sentinel.bin")).unwrap(),
+                b"unrelated fixture"
+            );
+            let mut names: Vec<_> = fs::read_dir(&dest)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            assert_eq!(names, expected_names);
+        }
+        fs::remove_dir_all(&root).expect("clean only the owned synthetic fixture");
+        guard.owned_root = None;
+        println!("P07_041_ABRUPT_CHILD_{stage}_PASS");
     }
 }
