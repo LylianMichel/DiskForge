@@ -488,7 +488,7 @@ impl NativeFileForgeState {
         #[cfg(not(windows))]
         {
             let _ = (name, confirm);
-            return Err("Création et renommage natifs réservés à Windows NTFS local.".into());
+            return Err("Opérations natives réservées à Windows NTFS local.".into());
         }
         #[cfg(windows)]
         {
@@ -523,7 +523,17 @@ impl NativeFileForgeState {
             plan.revalidate(catalog)?;
             // After any attempted kernel mutation, invalidate the entire
             // catalog, including when publication cannot be verified.
-            let success = plan.apply().is_ok();
+            let result = plan.apply();
+            #[cfg(debug_assertions)]
+            if let Err(error) = &result {
+                // Diagnostic codes only; never log source/destination paths.
+                eprintln!(
+                    "FileForge native edit: kind={:?}, win32={:?}",
+                    error.kind(),
+                    error.raw_os_error()
+                );
+            }
+            let success = result.is_ok();
             session.catalog = None;
             drop(session);
             drop(permit);

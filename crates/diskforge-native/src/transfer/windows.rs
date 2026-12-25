@@ -208,6 +208,24 @@ pub(super) fn publish(partial: &mut PartialCopy, dir: &Dir, name: &str) -> io::R
 /// Shared same-parent NTFS rename of an exact locked handle, with no overwrite.
 /// Caller must have checked the selected root, handle identity and confirmation.
 pub(crate) fn rename_handle_no_replace(file: &File, name: &str) -> io::Result<()> {
+    rename_handle_relative_no_replace(file, None, name)
+}
+
+/// Cross-parent rename only through an already held destination directory.
+pub(crate) fn move_handle_no_replace(file: &File, destination: &Dir, name: &str) -> io::Result<()> {
+    local_ntfs(file.as_raw_handle())?;
+    local_ntfs(destination.as_raw_handle())?;
+    if file_id(file.as_raw_handle())?.0 != file_id(destination.as_raw_handle())?.0 {
+        return Err(io::Error::other("Déplacement entre volumes refusé."));
+    }
+    rename_handle_relative_no_replace(file, Some(destination), name)
+}
+
+fn rename_handle_relative_no_replace(
+    file: &File,
+    destination: Option<&Dir>,
+    name: &str,
+) -> io::Result<()> {
     if !journal::safe_name(name) {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
     }
@@ -234,9 +252,8 @@ pub(crate) fn rename_handle_no_replace(file: &File, name: &str) -> io::Result<()
     );
     let mut buffer = Box::new(RenameBuffer {
         flags: 0,
-        // The part was created in dir and remains locked against renaming.
-        // A simple name with NULL RootDirectory is a same-directory rename.
-        root: null_mut(),
+        // NULL is same-parent; otherwise use the exact locked destination handle.
+        root: destination.map_or(null_mut(), |dir| dir.as_raw_handle()),
         length: (units.len() * 2) as u32,
         name: [0; 256],
     });
@@ -248,7 +265,7 @@ pub(crate) fn rename_handle_no_replace(file: &File, name: &str) -> io::Result<()
     let mut iosb = Box::new(IO_STATUS_BLOCK::default());
     // SAFETY: checked ABI layout and bounded simple UTF-16 name, buffers live
     // through completion, synchronous part handle opened without OVERLAPPED,
-    // ReplaceIfExists=false. No source handle or ambient path is used.
+    // ReplaceIfExists=false. No ambient destination path is used.
     let mut status = unsafe {
         NtSetInformationFile(
             file.as_raw_handle(),

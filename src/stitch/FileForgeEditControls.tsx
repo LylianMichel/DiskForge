@@ -10,7 +10,7 @@ const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 
 export function FileForgeEditControls({controls,rootId,parent,selected}:{controls:EditControls;rootId:string;parent:EntryRef|null;selected:FileItem|null}){
   const renameable=selected&&(selected.kind==="directory"||selected.kind==="file")?selected:null;
-  const submit=(event:FormEvent<HTMLFormElement>,kind:NativeEditRequest["kind"])=>{
+  const submit=(event:FormEvent<HTMLFormElement>,kind:"create_directory"|"rename")=>{
     event.preventDefault();
     if(controls.busy)return;
     const name=String(new window.FormData(event.currentTarget).get("name")??"");
