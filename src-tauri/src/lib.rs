@@ -50,6 +50,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::fileforge_search::fileforge_search_enable,
             commands::fileforge_search::fileforge_search_query,
+            commands::fileforge_search::fileforge_search_cancel,
             commands::fileforge_search::fileforge_search_directories,
             commands::fileforge_search::fileforge_search_set_exclusion,
             commands::fileforge_search::fileforge_search_clear,

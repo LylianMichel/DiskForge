@@ -8,6 +8,14 @@ const button="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs r
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 const input="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm py-gutter-xs";
 type Applied={filters:FileFilters;sort:FileSort};
+type PendingQuery={scope:SearchScope;id:number;cancelRequested:boolean;ack:Promise<boolean>|null};
+const apiKeys=new WeakMap<FileForgeSearchApi,number>();
+let lastApiKey=0;
+function searchApiKey(api:FileForgeSearchApi){
+  let key=apiKeys.get(api);
+  if(key===undefined){key=++lastApiKey;apiKeys.set(api,key);}
+  return key;
+}
 
 function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:string;scanId:number}){
   const [scope,setScope]=useState<SearchScope|null>(null);
@@ -15,6 +23,11 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
   const alive=useRef(false);
   const lock=useRef(false);
   const [busy,setBusy]=useState(false);
+  const sequence=useRef(0);
+  const activeQuery=useRef<PendingQuery|null>(null);
+  const [searching,setSearching]=useState(false);
+  const [cancelling,setCancelling]=useState(false);
+  const [searchStatus,setSearchStatus]=useState("");
   const [message,setMessage]=useState("");
   const [result,setResult]=useState<SearchPage|null>(null);
   const [directories,setDirectories]=useState<DirectoryChoices|null>(null);
@@ -25,14 +38,15 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
       alive.current=false;
       const former=scopeRef.current;
       scopeRef.current=null;
-      // Exact-revision clear only; does not affect a newer scope or shared scan.
+      if(activeQuery.current)activeQuery.current.cancelRequested=true;
+      // Exact-revision clear also cancels a running native job; does not affect a newer scope or shared scan.
       if(former)void api.clear(former).catch(()=>{});
     };
   },[api]);
   const activate=(next:SearchScope)=>{scopeRef.current=next;if(alive.current)setScope(next);else void api.clear(next).catch(()=>{});};
   const run=async(task:()=>Promise<void>,failure:string)=>{
     if(lock.current)return;
-    lock.current=true;setBusy(true);setMessage("");
+    lock.current=true;setBusy(true);setMessage("");setSearchStatus("");
     try{await task();}
     catch{if(alive.current)setMessage(failure);}
     finally{lock.current=false;if(alive.current)setBusy(false);}
@@ -45,10 +59,43 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
   const search=(requested:Applied,page:number)=>run(async()=>{
     const current=scopeRef.current;
     if(!current)return;
-    setResult(null);
-    const response=checkSearchPage(await api.query({scope:current,...requested,page}),current,page);
-    if(alive.current&&sameScope(scopeRef.current,current)){setResult(response);setApplied(requested);}
+    const id=sequence.current+1;
+    if(!Number.isSafeInteger(id))throw Error("Trop de recherches.");
+    sequence.current=id;
+    const pending:PendingQuery={scope:current,id,cancelRequested:false,ack:null};
+    activeQuery.current=pending;
+    setResult(null);setApplied(null);
+    setSearching(true);setCancelling(false);setSearchStatus("");
+    try{
+      const response=checkSearchPage(await api.query({scope:current,...requested,page},id),current,page);
+      if(!pending.cancelRequested&&alive.current&&sameScope(scopeRef.current,current)&&activeQuery.current===pending){
+        setResult(response);setApplied(requested);
+      }
+    }catch(error){
+      if(!pending.cancelRequested)throw error;
+    }finally{
+      if(pending.cancelRequested&&pending.ack){
+        const confirmed=await pending.ack;
+        if(alive.current&&sameScope(scopeRef.current,current)&&activeQuery.current===pending){
+          setSearchStatus(confirmed?"Recherche annulée. Aucun résultat partiel conservé.":"Annulation non confirmée. Aucun résultat affiché.");
+        }
+      }
+      if(activeQuery.current===pending){
+        activeQuery.current=null;
+        if(alive.current){setSearching(false);setCancelling(false);}
+      }
+    }
   },"Recherche indisponible ou scan obsolète. Réactivez-la après un nouveau scan explicite.");
+  const cancel=()=>{
+    const pending=activeQuery.current;
+    if(!pending||pending.cancelRequested)return;
+    pending.cancelRequested=true;
+    setResult(null);setApplied(null);setCancelling(true);
+    // Do not wait on the projection's UI lock: the native job must receive
+    // this command while the query is still working. All replies are hidden
+    // until the query settles and the exact-job cancellation is acknowledged.
+    pending.ack=Promise.resolve().then(()=>api.cancel(pending.scope,pending.id)).then(()=>true,()=>false);
+  };
   const submit=(event:FormEvent<HTMLFormElement>)=>{
     event.preventDefault();
     const data=new window.FormData(event.currentTarget);
@@ -111,7 +158,12 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
         <div className="flex gap-gutter-xs items-center"><button type="button" className={button} disabled={busy||!applied||result.page.page===0} onClick={()=>applied&&void search(applied,result.page.page-1)}>Résultats précédents</button><span>Page {result.page.page+1}</span><button type="button" className={button} disabled={busy||!applied||(result.page.page+1)*result.page.page_size>=result.page.total} onClick={()=>applied&&void search(applied,result.page.page+1)}>Résultats suivants</button></div>
       </div>}
     </>}
-    {busy&&<p role="status">Traitement de la projection…</p>}
+    {searching&&<div className="flex items-center flex-wrap gap-gutter-sm" aria-busy="true">
+      <p role="status">{cancelling?"Annulation demandée, attente du moteur natif…":"Recherche des métadonnées récursives en cours…"}</p>
+      <button type="button" className={button} disabled={cancelling} onClick={cancel}>Annuler la recherche</button>
+    </div>}
+    {busy&&!searching&&<p role="status">Traitement de la projection…</p>}
+    {searchStatus&&<p role="status">{searchStatus}</p>}
     {message&&<p role="alert" className="text-light-error dark:text-dark-error">{message}</p>}
   </>;
 }
@@ -121,6 +173,6 @@ export function NativeFileForgeSearch({api,rootId,report}:{api:FileForgeSearchAp
   return <section aria-label="Recherche FileForge native" className={surface+" flex flex-col gap-gutter-md p-gutter-lg"}>
     <h2 className="font-headline text-headline-md">FileForge — recherche dans le scan</h2>
     <p className={muted+" text-body-sm"}>Lecture seule des métadonnées récursives déjà observées. Pas de nouvelle analyse, de base persistante ni d’accès au contenu des fichiers. Les résultats représentent l’état du scan, pas le disque en temps réel.</p>
-    {!ready?<p>Un scan natif complet de la même racine, non chargé depuis le cache, est nécessaire.</p>:<SearchWorkspace key={rootId+":"+report.scan_id} api={api} rootId={rootId} scanId={report.scan_id}/>}
+    {!ready?<p>Un scan natif complet de la même racine, non chargé depuis le cache, est nécessaire.</p>:<SearchWorkspace key={JSON.stringify([searchApiKey(api),rootId,report.scan_id])} api={api} rootId={rootId} scanId={report.scan_id}/>}
   </section>;
 }

@@ -52,9 +52,11 @@ exclusions s'appliquent ensuite à la projection FileForge. Le service ne
 recopie pas les métadonnées dans une base de recherche distincte et ne
 déclenche pas de réindexation.
 
-Cinq commandes Tauri de métadonnées uniquement : fileforge_search_enable,
+Six commandes Tauri de métadonnées uniquement : fileforge_search_enable,
 fileforge_search_query, fileforge_search_directories,
-fileforge_search_set_exclusion, fileforge_search_clear.
+fileforge_search_set_exclusion, fileforge_search_clear, fileforge_search_cancel.
+L’ID de job lié au scope permet l’annulation coopérative, détaillée dans
+[P11-025](../fileforge/P11-025-recherche-fixture.md).
 Aucune permission renderer, aucun chemin absolu envoyé comme autorité,
 aucun nouveau plugin/dépendance, aucun export/persistance.
 Le filtre texte du chemin ne sert qu'à comparer des chaînes de l'index
