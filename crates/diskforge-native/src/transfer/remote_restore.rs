@@ -175,11 +175,73 @@ pub struct PreparedRemoteRestore<'a> {
     free: u64,
 }
 
-#[cfg(windows)]
 #[derive(Clone, Eq, PartialEq)]
 pub struct RestoreReceipt {
+    pub journal_id: u64,
     pub size_bytes: u64,
     pub source_sha256: [u8; 32],
+}
+
+/// Same worker for the native publication and isolated filesystem tests.
+/// Record the intent before staging and durable verified state before the
+/// final no-replace publication. Journal failure never grants authority or
+/// a retry. The callback remains the separate live native authority gate.
+#[cfg(any(windows, test))]
+fn execute_journaled<A: FnMut() -> bool>(
+    journal: &journal::RemoteRestoreJournal,
+    download: &CheckedRemoteDownload<'_>,
+    dir: &Dir,
+    filename: &DisplayName,
+    free: Result<u64, RestoreFailure>,
+    cancel: &CancellationToken,
+    mut authorize: A,
+    publish: impl FnOnce(&mut PartialCopy, &Dir, &str, &mut A) -> io::Result<()>,
+) -> Result<RestoreReceipt, RestoreFailure> {
+    let mut attempt = journal
+        .begin(download.size_bytes())
+        .map_err(|_| RestoreFailure::Refused)?;
+    let free = match free {
+        Ok(free) => free,
+        Err(error) => {
+            attempt
+                .refused(error == RestoreFailure::Cancelled)
+                .map_err(|_| RestoreFailure::OutcomeUnconfirmed)?;
+            return Err(error);
+        }
+    };
+    let mut part = match stage(download, dir, filename, free, cancel, &mut authorize) {
+        Ok(part) => part,
+        Err(error) => {
+            let logged = if error == RestoreFailure::OutcomeUnconfirmed {
+                attempt.uncertain()
+            } else {
+                attempt.refused(error == RestoreFailure::Cancelled)
+            };
+            logged.map_err(|_| RestoreFailure::OutcomeUnconfirmed)?;
+            return Err(error);
+        }
+    };
+    // Stage returned only after full hash/length re-read. Persist this
+    // before publication; on failure the already-created part is retained.
+    attempt
+        .verified()
+        .map_err(|_| RestoreFailure::OutcomeUnconfirmed)?;
+    if publish(&mut part, dir, filename.as_str(), &mut authorize).is_err() {
+        attempt
+            .uncertain()
+            .map_err(|_| RestoreFailure::OutcomeUnconfirmed)?;
+        return Err(RestoreFailure::OutcomeUnconfirmed);
+    }
+    // A rename may already have happened if this durable update fails.
+    // Never return success or start another attempt automatically.
+    let journal_id = attempt
+        .published()
+        .map_err(|_| RestoreFailure::OutcomeUnconfirmed)?;
+    Ok(RestoreReceipt {
+        journal_id,
+        size_bytes: download.size_bytes(),
+        source_sha256: download.digest,
+    })
 }
 
 #[cfg(windows)]
@@ -231,36 +293,33 @@ impl<'a> PreparedRemoteRestore<'a> {
     /// is NOT a substitute for an actual server ACL or remote grant.
     /// No desktop/IPC call path exists yet. The local check and commit are
     /// not an atomic distributed revocation primitive.
-    pub fn publish(
+    pub(super) fn publish(
         self,
+        journal: &journal::RemoteRestoreJournal,
         cancel: &CancellationToken,
-        mut authorize: impl FnMut() -> bool,
+        authorize: impl FnMut() -> bool,
     ) -> Result<RestoreReceipt, RestoreFailure> {
         let free = super::windows::available(&self.dir, &self.destination)
-            .map_err(|_| RestoreFailure::Refused)?;
-        let mut part = stage(
+            .map_err(|_| RestoreFailure::Refused);
+        execute_journaled(
+            journal,
             &self.download,
             &self.dir,
             &self.filename,
             free,
             cancel,
-            &mut authorize,
-        )?;
-        let publish = (|| -> io::Result<()> {
-            super::windows::available(&self.dir, &self.destination).map_err(io::Error::other)?;
-            only_part(&self.dir)?;
-            super::windows::revalidate_partial(&self.dir, &part)?;
-            cancelled(cancel)?;
-            if !authorize() {
-                return Err(io::Error::other("Autorisation non confirmée"));
-            }
-            super::windows::publish(&mut part, &self.dir, self.filename.as_str())
-        })();
-        publish.map_err(|_| RestoreFailure::OutcomeUnconfirmed)?;
-        Ok(RestoreReceipt {
-            size_bytes: self.download.size_bytes(),
-            source_sha256: self.download.digest,
-        })
+            authorize,
+            |part, dir, name, authorize| {
+                super::windows::available(dir, &self.destination).map_err(io::Error::other)?;
+                only_part(dir)?;
+                super::windows::revalidate_partial(dir, part)?;
+                cancelled(cancel)?;
+                if !authorize() {
+                    return Err(io::Error::other("Autorisation non confirmée"));
+                }
+                super::windows::publish(part, dir, name)
+            },
+        )
     }
 }
 
@@ -287,7 +346,13 @@ mod tests {
                     .as_nanos(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
-            fs::create_dir(&dir).unwrap();
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(&dir).unwrap();
             Self(dir)
         }
         fn dir(&self) -> Dir {
@@ -456,19 +521,317 @@ mod tests {
         assert!(dir.hard_link(&part.name, &dir, name.as_str()).is_err());
     }
 
+    #[test]
+    fn remote_journal_refuses_wrong_name_and_ordinary_transfer_rows() {
+        let fixture = Fixture::new();
+        let other = fixture.0.join("ordinary-journal.sqlite3");
+        assert!(journal::RemoteRestoreJournal::fixture_create_new(&other).is_err());
+        assert!(!other.exists());
+        let path = fixture.0.join("homecloud-restore-journal.sqlite3");
+        let generic = journal::Journal::open(&path).unwrap();
+        generic
+            .plan("synthetic-source", "synthetic-destination", 1)
+            .unwrap();
+        drop(generic);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let original = fs::read(&path).unwrap();
+        assert!(journal::RemoteRestoreJournal::fixture_create_new(&path).is_err());
+        assert!(journal::RemoteRestoreJournal::fixture_read_rows(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn remote_journal_never_migrates_existing_legacy_database_or_hardlink() {
+        let fixture = Fixture::new();
+        let legacy = fixture.0.join("legacy.sqlite3");
+        let connection = rusqlite::Connection::open(&legacy).unwrap();
+        // An existing v1 transfer table. The HomeCloud fixture must never
+        // open it via the ordinary Journal::new migration path.
+        connection.execute_batch(
+            "CREATE TABLE transfers (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, destination TEXT NOT NULL,
+                  total_bytes INTEGER NOT NULL CHECK(total_bytes>=0), copied_bytes INTEGER NOT NULL CHECK(copied_bytes>=0 AND copied_bytes<=total_bytes),
+                  status TEXT NOT NULL CHECK(status IN ('planned','copying','verified','published','interrupted','failed','verified_unpublished')),
+                  partial_name TEXT, sha256 TEXT, error TEXT, updated_at INTEGER NOT NULL);
+             PRAGMA user_version=1;",
+        ).unwrap();
+        drop(connection);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&legacy, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let path = fixture.0.join("homecloud-restore-journal.sqlite3");
+        let original = fs::read(&legacy).unwrap();
+        fs::hard_link(&legacy, &path).unwrap();
+        assert!(journal::RemoteRestoreJournal::fixture_create_new(&path).is_err());
+        assert!(journal::RemoteRestoreJournal::fixture_read_rows(&path).is_err());
+        assert_eq!(fs::read(&legacy).unwrap(), original);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        // Existing ordinary file also refuses; no alias-related shortcut.
+        fs::remove_file(&path).unwrap();
+        fs::rename(&legacy, &path).unwrap();
+        assert!(journal::RemoteRestoreJournal::fixture_create_new(&path).is_err());
+        assert!(journal::RemoteRestoreJournal::fixture_read_rows(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let connection = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .unwrap();
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 1);
+    }
+
+    #[test]
+    fn remote_journal_refuses_existing_wal_format_without_sidecar_creation() {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("homecloud-restore-journal.sqlite3");
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE foreign_db(id INTEGER);")
+            .unwrap();
+        drop(connection);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(&bytes[18..20], &[2, 2]);
+        for suffix in ["-wal", "-shm", "-journal"] {
+            assert!(!fixture
+                .0
+                .join(format!("homecloud-restore-journal.sqlite3{suffix}"))
+                .exists());
+        }
+        assert!(journal::RemoteRestoreJournal::fixture_create_new(&path).is_err());
+        assert!(journal::RemoteRestoreJournal::fixture_read_rows(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        for suffix in ["-wal", "-shm", "-journal"] {
+            assert!(!fixture
+                .0
+                .join(format!("homecloud-restore-journal.sqlite3{suffix}"))
+                .exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_journal_refuses_file_symlink_and_symlink_parent() {
+        use std::os::unix::fs::symlink;
+        let fixture = Fixture::new();
+        let target = fixture.0.join("foreign");
+        fs::write(&target, b"synthetic immutable marker").unwrap();
+        let path = fixture.0.join("homecloud-restore-journal.sqlite3");
+        symlink(&target, &path).unwrap();
+        assert!(journal::RemoteRestoreJournal::fixture_create_new(&path).is_err());
+        assert!(journal::RemoteRestoreJournal::fixture_read_rows(&path).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"synthetic immutable marker");
+        let real_parent = Fixture::new();
+        let alias = fixture.0.join("aliased-parent");
+        symlink(&real_parent.0, &alias).unwrap();
+        let aliased = alias.join("homecloud-restore-journal.sqlite3");
+        assert!(journal::RemoteRestoreJournal::fixture_create_new(&aliased).is_err());
+        assert!(journal::RemoteRestoreJournal::fixture_read_rows(&aliased).is_err());
+        assert!(real_parent.dir().entries().unwrap().next().is_none());
+    }
+
+    // Only the Linux fixture uses a no-replace hard link then removes its
+    // own synthetic part. There is still no production Linux publisher.
+    #[cfg(not(windows))]
+    fn fixture_publish(part: &mut PartialCopy, dir: &Dir, name: &str) -> io::Result<()> {
+        only_part(dir)?;
+        dir.hard_link(&part.name, dir, name)?;
+        dir.remove_file(&part.name)
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn journaled_download_records_verified_before_effect_and_refusals() {
+        let journal_fixture = Fixture::new();
+        let path = journal_fixture.0.join("homecloud-restore-journal.sqlite3");
+        let journal = journal::RemoteRestoreJournal::fixture_create_new(&path).unwrap();
+        let success = Fixture::new();
+        let name = DisplayName::new("safe.txt").unwrap();
+        let cancel = CancellationToken::default();
+        let receipt = execute_journaled(
+            &journal,
+            &checked(b"abc"),
+            &success.dir(),
+            &name,
+            Ok(u64::MAX),
+            &cancel,
+            || true,
+            |part, dir, name, authorize| {
+                let rows = journal.fixture_rows();
+                assert_eq!(rows[0].status, "verified");
+                assert_eq!(rows[0].copied_bytes, 3);
+                assert!(rows[0].sha256.is_none());
+                assert!(authorize());
+                fixture_publish(part, dir, name)
+            },
+        )
+        .unwrap();
+        assert_eq!(success.dir().read("safe.txt").unwrap(), b"abc");
+        assert!(success.dir().symlink_metadata(PART_NAME).is_err());
+
+        let refusal = Fixture::new();
+        assert!(matches!(
+            execute_journaled(
+                &journal,
+                &checked(b"abc"),
+                &refusal.dir(),
+                &name,
+                Ok(u64::MAX),
+                &cancel,
+                || false,
+                |_, _, _, _| panic!("unauthorized publisher"),
+            ),
+            Err(RestoreFailure::Refused)
+        ));
+        assert!(refusal.dir().entries().unwrap().next().is_none());
+
+        let late = Fixture::new();
+        assert!(matches!(
+            execute_journaled(
+                &journal,
+                &checked(b"abc"),
+                &late.dir(),
+                &name,
+                Ok(u64::MAX),
+                &cancel,
+                || true,
+                |part, dir, name, _| {
+                    dir.write(name, b"keep")?;
+                    fixture_publish(part, dir, name)
+                },
+            ),
+            Err(RestoreFailure::OutcomeUnconfirmed)
+        ));
+        assert_eq!(late.dir().read("safe.txt").unwrap(), b"keep");
+        assert_eq!(late.dir().read(PART_NAME).unwrap(), b"abc");
+
+        drop(journal);
+        let rows = journal::RemoteRestoreJournal::fixture_read_rows(&path).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].id > rows[1].id && rows[1].id > rows[2].id);
+        assert_eq!(rows[0].status, "verified");
+        assert!(rows[0].error.is_some());
+        assert!(rows[0].partial_name.is_some());
+        assert_eq!(rows[1].status, "failed");
+        assert_eq!(rows[1].copied_bytes, 0);
+        assert!(rows[1].partial_name.is_none());
+        assert_eq!(rows[2].id, receipt.journal_id);
+        assert_eq!(rows[2].status, "published");
+        assert_eq!(rows[2].copied_bytes, 3);
+        assert!(rows[2].partial_name.is_none());
+        for row in rows {
+            assert_eq!(row.source, "homecloud_remote_download");
+            assert_eq!(row.destination, "native_selected_destination");
+            assert!(row.sha256.is_none());
+            assert!(
+                !super::super::reports::ReportRow::try_from(&row)
+                    .unwrap()
+                    .restore_candidate
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn journal_verification_write_failure_prevents_publication() {
+        let journal_fixture = Fixture::new();
+        let path = journal_fixture.0.join("homecloud-restore-journal.sqlite3");
+        let journal = journal::RemoteRestoreJournal::fixture_create_new(&path).unwrap();
+        journal.fixture_refuse_verification_record();
+        let destination = Fixture::new();
+        let name = DisplayName::new("safe.txt").unwrap();
+        assert!(matches!(
+            execute_journaled(
+                &journal,
+                &checked(b"abc"),
+                &destination.dir(),
+                &name,
+                Ok(u64::MAX),
+                &CancellationToken::default(),
+                || true,
+                |_, _, _, _| panic!("unrecorded verification must not publish"),
+            ),
+            Err(RestoreFailure::OutcomeUnconfirmed)
+        ));
+        assert!(destination.dir().symlink_metadata("safe.txt").is_err());
+        assert_eq!(destination.dir().read(PART_NAME).unwrap(), b"abc");
+        drop(journal);
+        let rows = journal::RemoteRestoreJournal::fixture_read_rows(&path).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, "copying");
+        assert_eq!(rows[0].copied_bytes, 0);
+        assert!(rows[0].partial_name.is_some());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn journal_final_write_failure_never_fabricates_success_or_retries() {
+        let journal_fixture = Fixture::new();
+        let path = journal_fixture.0.join("homecloud-restore-journal.sqlite3");
+        let journal = journal::RemoteRestoreJournal::fixture_create_new(&path).unwrap();
+        journal.fixture_refuse_publication_record();
+        let destination = Fixture::new();
+        let name = DisplayName::new("safe.txt").unwrap();
+        assert!(matches!(
+            execute_journaled(
+                &journal,
+                &checked(b"abc"),
+                &destination.dir(),
+                &name,
+                Ok(u64::MAX),
+                &CancellationToken::default(),
+                || true,
+                |part, dir, name, _| fixture_publish(part, dir, name),
+            ),
+            Err(RestoreFailure::OutcomeUnconfirmed)
+        ));
+        // The disk effect actually happened, but the verified record cannot
+        // be promoted to published. No automatic retry or rollback.
+        assert_eq!(destination.dir().read("safe.txt").unwrap(), b"abc");
+        assert!(destination.dir().symlink_metadata(PART_NAME).is_err());
+        drop(journal);
+        let rows = journal::RemoteRestoreJournal::fixture_read_rows(&path).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, "verified");
+        assert!(rows[0].partial_name.is_some());
+        assert!(rows[0].sha256.is_none());
+        assert!(
+            !super::super::reports::ReportRow::try_from(&rows[0])
+                .unwrap()
+                .restore_candidate
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_fixture_uses_native_handle_publication_and_refuses_late_collision() {
         let fixture = Fixture::new();
+        let journal_fixture = Fixture::new();
+        let journal_path = journal_fixture.0.join("homecloud-restore-journal.sqlite3");
+        let journal = journal::RemoteRestoreJournal::fixture_create_new(&journal_path).unwrap();
         let filename = DisplayName::new("safe.txt").unwrap();
         let plan =
             PreparedRemoteRestore::prepare(checked(b"abc"), fixture.0.clone(), filename.clone())
                 .unwrap();
         assert!(plan.preview().contains("3 octets"));
         let receipt = plan
-            .publish(&CancellationToken::default(), || true)
+            .publish(&journal, &CancellationToken::default(), || true)
             .unwrap();
         assert_eq!(receipt.size_bytes, 3);
+        let expected: [u8; 32] = Sha256::digest(b"abc").into();
+        assert_eq!(receipt.source_sha256, expected);
         assert_eq!(fs::read(fixture.0.join("safe.txt")).unwrap(), b"abc");
         assert!(!fixture.0.join(PART_NAME).exists());
         let collision = Fixture::new();
@@ -476,10 +839,31 @@ mod tests {
             PreparedRemoteRestore::prepare(checked(b"abc"), collision.0.clone(), filename).unwrap();
         fs::write(collision.0.join("safe.txt"), b"keep").unwrap();
         assert!(matches!(
-            plan.publish(&CancellationToken::default(), || true),
+            plan.publish(&journal, &CancellationToken::default(), || true),
             Err(RestoreFailure::DestinationNotEmpty)
         ));
         assert_eq!(fs::read(collision.0.join("safe.txt")).unwrap(), b"keep");
         assert!(!collision.0.join(PART_NAME).exists());
+
+        drop(journal);
+        let rows = journal::RemoteRestoreJournal::fixture_read_rows(&journal_path).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].status, "failed");
+        assert_eq!(rows[0].copied_bytes, 0);
+        assert!(rows[0].partial_name.is_none());
+        assert_eq!(rows[1].id, receipt.journal_id);
+        assert_eq!(rows[1].status, "published");
+        assert_eq!(rows[1].copied_bytes, 3);
+        assert!(rows[1].partial_name.is_none());
+        for row in rows {
+            assert_eq!(row.source, "homecloud_remote_download");
+            assert_eq!(row.destination, "native_selected_destination");
+            assert!(row.sha256.is_none());
+            assert!(
+                !super::super::reports::ReportRow::try_from(&row)
+                    .unwrap()
+                    .restore_candidate
+            );
+        }
     }
 }
