@@ -56,3 +56,57 @@ Recette locale synthétique : `cargo test --locked --offline --manifest-path cra
 ils ne prétendent pas démontrer un redémarrage réel de l'exécutable Windows. Le stockage de chemins
 ou références de reprise natifs reste exclu et le ticket #104 ne doit pas être présenté comme la
 persistance intégrale de la session.
+
+## Reprise des emplacements courants — candidat natif dormant (25/12/2026)
+
+Le dépôt contient maintenant une seconde persistance réelle, testable sur un
+système de fichiers synthétique, sans modifier la disposition déjà intégrée.
+`ResumeStore` utilise uniquement `fileforge-session.sqlite3`, dans le dossier
+app-owned fourni par son futur appelant natif. Il réutilise le même contrôle de
+chemin et l'ouverture SQLite `NOFOLLOW` que `LayoutStore`, avec schéma fixe,
+transaction atomique, une seule ligne strictement validée, JSON ≤ 32 Kio et DB
+≤ 256 Kio. Aucune migration automatique, aucune écriture à la lecture. Charger
+la prévisualisation renvoie exclusivement les modes/onglets/panneau et index
+actif ; effacer la session ne touche pas la base de disposition existante.
+
+La sauvegarde est limitée à 1–8 onglets et éventuellement un panneau droit,
+avec **emplacement courant uniquement**, max huit descendants par emplacement.
+Le propriétaire `NativeFileForgeState` ne capture que des références observées
+pour la sélection native courante, revalidées à chaque niveau via catalogue
+no-follow. Une entrée de fichier, inconnue, d'un autre root, volume direct
+ou chaîne excessive est refusée avant écriture. Les emplacements identiques
+sont dédupliqués lors de la capture et de la reprise.
+
+Le JSON ne stocke ni nom/chemin en clair, ID volatile, identifiant brut de
+volume/fichier, jeton, autorisation, contenu, filtre, intention d'opération ni
+secret. Il contient un sel local par sauvegarde et des empreintes SHA-256
+pseudonymisées : racine + identité volume/répertoire + nom de sélection, puis
+parent + identité volume/répertoire + nom de chaque descendant. Le sel n'est
+pas une clé ; la pseudonymisation n'est **pas du chiffrement** et ne promet
+pas d'empêcher toute inférence locale. Une empreinte n'est jamais un droit,
+une preuve d'identité permanente ni une attestation du disque physique.
+
+La reprise exige une nouvelle racine choisie indépendamment par le sélecteur
+natif futur, avec racine précédente fermée. Le moteur crée un nouveau catalogue
+NTFS sur Windows (synthetic Linux dans les tests), vérifie l'empreinte de
+racine avant toute liste, puis ne parcourt que les enfants immédiats des
+chaînes enregistrées avec le plafond global existant de 4096 observations.
+Chaque niveau est rouvert no-follow et revalidé (même volume et identité,
+aucun lien, aucun ancêtre déplacé ou substitué). Ni scan récursif ni lecture de
+contenu. Une racine différente, déplacée, absente, un descendant renommé,
+substitué, un lien, une chaîne incohérente ou un catalogue trop grand provoquent
+le refus entier, sans changement de la session persistée. Aucun repli sur la
+racine ou reprise partielle. Le catalogue neuf est consommé et abandonné en
+cas d'échec ; seul le succès complet remet de nouvelles références au
+propriétaire, toujours soumises aux validations de chaque lecture suivante.
+
+**Pas d'activation** : aucune nouvelle commande Tauri, route, appel renderer,
+interface fictive ou lecture/écriture au démarrage. P07-041 vérifie cette
+absence en conservant exactement les trois IPC de disposition existants.
+L'interface actuelle reste limitée à la disposition. L'historique complet et
+les favoris ne sont toujours pas persistés ; ils demandent un modèle de
+consentement, limites et revalidation distinct. Avant activation, revoir la
+présentation explicite de la persistance pseudonymisée, raccorder les seules
+références d'onglets observées, valider le cycle de vie du document, les vrais
+sélecteurs et refus Windows, le redémarrage physique et le disque absent/USB.
+Ne pas clôturer #104/#106 sur la seule preuve locale candidate.

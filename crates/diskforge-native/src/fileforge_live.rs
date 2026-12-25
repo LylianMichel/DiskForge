@@ -115,6 +115,15 @@ pub struct LiveSelection {
     pub root_id: String,
     pub initial_parent: Option<EntryReference>,
 }
+/// Dormant native-only result. Contains newly observed references and layout,
+/// never the persisted fingerprints or a path. No Tauri command exposes it.
+#[derive(Debug)]
+pub struct LiveResumedSession {
+    pub root_id: String,
+    pub layout: crate::fileforge_session::SessionLayout,
+    pub tabs: Vec<Option<EntryReference>>,
+    pub right: Option<EntryReference>,
+}
 #[derive(Default)]
 struct Session {
     selecting: bool,
@@ -230,6 +239,35 @@ impl NativeFileForgeState {
                 .collect())
         })
     }
+    /// Native service candidate only. Every tab pointer is looked up against
+    /// this exact currently held selection, not interpreted as a path or grant.
+    pub fn save_resume_session(
+        &self,
+        store: &crate::fileforge_session::resume::ResumeStore,
+        app_dir: &Path,
+        root_id: &str,
+        layout: crate::fileforge_session::SessionLayout,
+        tabs: &[Option<EntryReference>],
+        right: Option<EntryReference>,
+    ) -> Result<(), String> {
+        layout.validate()?;
+        if tabs.len() != layout.tabs.len() {
+            return Err("Session FileForge incohérente.".into());
+        }
+        let tabs = tabs
+            .iter()
+            .map(|reference| reference.as_ref().map(EntryReference::domain).transpose())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(message)?;
+        let right = right
+            .as_ref()
+            .map(EntryReference::domain)
+            .transpose()
+            .map_err(message)?;
+        self.with_catalog(root_id, |catalog| {
+            Ok(store.save_selected(app_dir, catalog, layout, &tabs, right))
+        })?
+    }
     pub fn close(&self, root_id: String) -> Result<(), String> {
         let mut session = self.lock()?;
         if session.selecting
@@ -264,6 +302,44 @@ pub struct NativeSelectionPermit {
     committed: bool,
 }
 impl NativeSelectionPermit {
+    /// This candidate is not registered as IPC. The caller must pass the
+    /// independent native chooser result, never a persisted or renderer path.
+    /// A closed root is mandatory; commit only after every location reconciles.
+    pub fn finish_resume(
+        mut self,
+        selected_root: &Path,
+        store: &crate::fileforge_session::resume::ResumeStore,
+        app_dir: &Path,
+    ) -> Result<LiveResumedSession, String> {
+        {
+            let session = self.state.lock()?;
+            if !session.selecting || session.catalog.is_some() {
+                return Err("Fermez la sélection FileForge avant la reprise.".into());
+            }
+        }
+        let catalog = NativeCatalog::from_selected_root(selected_root).map_err(message)?;
+        let resumed = store
+            .restore_selected(app_dir, catalog)?
+            .ok_or("Aucune session FileForge enregistrée.")?;
+        let output = LiveResumedSession {
+            root_id: resumed.catalog.root_id().as_str().into(),
+            layout: resumed.layout,
+            tabs: resumed
+                .tabs
+                .iter()
+                .map(|r| r.as_ref().map(Into::into))
+                .collect(),
+            right: resumed.right.as_ref().map(Into::into),
+        };
+        let mut session = self.state.lock()?;
+        if !session.selecting || session.catalog.is_some() {
+            return Err("Sélection expirée ou déjà ouverte.".into());
+        }
+        session.catalog = Some(resumed.catalog);
+        session.selecting = false;
+        self.committed = true;
+        Ok(output)
+    }
     /// Pass only a path returned by the native chooser. An observed result is
     /// checked again *after* chooser returns; it cannot choose the root itself.
     pub fn finish(

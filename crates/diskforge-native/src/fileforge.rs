@@ -7,6 +7,7 @@ use crate::path_policy::{conservative_subfolder_syntax, unsafe_confirmation_char
 use cap_fs_ext::DirExt;
 #[cfg(windows)]
 pub(crate) mod edits;
+pub(crate) mod resume;
 #[cfg(windows)]
 use cap_fs_ext::OsMetadataExt;
 use cap_std::fs::{Dir, Metadata};
