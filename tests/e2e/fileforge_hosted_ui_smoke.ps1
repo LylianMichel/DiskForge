@@ -160,8 +160,15 @@ try {
     ([Windows.Automation.WindowPattern]$script:window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)).SetWindowVisualState([Windows.Automation.WindowVisualState]::Maximized)
     $bounds=$script:window.Current.BoundingRectangle
     Write-Output ("HOSTED_UI viewport_observe={0}x{1} (rectangle UIA; pas résolution physique)" -f $bounds.Width,$bounds.Height)
+    # Sidebar.tsx renders the exact anchor aria-label from moduleRegistry.ts.
+    # No coordinates, alternate roles, generic search or desktop-wide fallback.
+    $stage = 'menu : recherche du lien Explorateur exact et unique dans la fenêtre'
     $menu = Find-AppControl 'Explorateur' ([Windows.Automation.ControlType]::Hyperlink)
+    $stage = 'menu : invocation du lien Explorateur exact'
     Invoke-Exact $menu
+    $stage = 'FileForge : chargement du titre natif exact'
+    Observe 'FileForge — navigation locale'
+    $stage = 'FileForge : état initial sans autorisation de racine'
     Observe "Aucun accès FileForge tant qu’un dossier n’a pas été choisi."
     $stage = 'sélection positive native de la racine synthétique'
     Click-Button 'Choisir la racine FileForge'
