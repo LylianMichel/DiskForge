@@ -54,6 +54,14 @@ test("navigation Stitch, volumes et états sans accès système", async () => {
       assert.ok(document.querySelector("h1").textContent.includes(header));
       assert.ok(document.querySelector("header").textContent.includes("Données fictives"));
       assert.equal(document.querySelector('nav a[aria-current="page"]').getAttribute("href"),"#/"+route);
+      if (["dashboard","disques","doublons","treemap"].includes(route)){
+        const responsiveHeader=document.querySelector("h1").closest("header");
+        const stateControls=responsiveHeader.querySelector('[role="group"]');
+        assert.ok(responsiveHeader.classList.contains("min-h-14")&&responsiveHeader.classList.contains("flex-wrap"));
+        assert.ok(stateControls.classList.contains("flex-wrap")&&stateControls.parentElement.classList.contains("flex-wrap"));
+        assert.equal(responsiveHeader.querySelectorAll("[data-state-btn]").length,4);
+        assert.ok(responsiveHeader.querySelector("#theme-toggle"));
+      }
     }
     assert.deepEqual(errors,[]);
   } finally{
