@@ -108,6 +108,13 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
   const returnToLastVisit=()=>{
     if(history)startNavigation({kind:"history",ref:history.entries[history.cursor],cursor:history.cursor});
   };
+  const changePage=(step:number)=>{
+    // The pagination controls unmount during a fresh listing. Move focus
+    // before that happens, and never steal it back when the async reply arrives.
+    heading.current?.focus();
+    setSelected(null);setDetailRevision(v=>v+1);
+    setOffset(v=>Math.max(0,v+step*pageSize));renew();
+  };
   const page=result?.page;
   const visible=page?displayedEntries(page.items,query,library,sort):[];
   const recommendations=mode==="native"&&page?pageRecommendations(page.items):[];
@@ -174,8 +181,8 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
       <footer className="flex justify-between items-center flex-wrap gap-gutter-sm">
         <span role="status" className={muted+" text-body-sm"}>{page.items.length?offset+1:0}–{offset+page.items.length} / {page.total} entrées</span>
         <div className="flex items-center gap-gutter-sm">
-          <button type="button" className={button+" inline-flex items-center gap-gutter-xs"} disabled={offset===0} onClick={()=>{setSelected(null);setDetailRevision(v=>v+1);setOffset(v=>Math.max(0,v-pageSize));renew();}}><ChevronLeft className="w-4 h-4" aria-hidden="true"/>Précédent</button>
-          <button type="button" className={button+" inline-flex items-center gap-gutter-xs"} disabled={offset+pageSize>=page.total} onClick={()=>{setSelected(null);setDetailRevision(v=>v+1);setOffset(v=>v+pageSize);renew();}}>Suivant<ChevronRight className="w-4 h-4" aria-hidden="true"/></button>
+          <button type="button" className={button+" inline-flex items-center gap-gutter-xs"} disabled={offset===0} onClick={()=>changePage(-1)}><ChevronLeft className="w-4 h-4" aria-hidden="true"/>Précédent</button>
+          <button type="button" className={button+" inline-flex items-center gap-gutter-xs"} disabled={offset+pageSize>=page.total} onClick={()=>changePage(1)}>Suivant<ChevronRight className="w-4 h-4" aria-hidden="true"/></button>
         </div>
       </footer>
     </>}
