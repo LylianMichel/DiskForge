@@ -191,15 +191,32 @@ impl StorageService {
         destination: Dir,
         confirmed: bool,
     ) -> Result<crate::backup::BackupReceipt, crate::backup::BackupError> {
-        // The v4 fixture archive format deliberately excludes durable credentials.
-        // Never leak PHC hashes through a fixture-format backup.
-        if self.local.is_durable() || !self.pending.is_empty() {
-            return Err(crate::backup::BackupError::Refused);
-        }
-        let dest =
-            BlobStore::from_dir(destination).map_err(|_| crate::backup::BackupError::Refused)?;
-        crate::backup::capture(&mut self.local.metadata, &self.blobs, &dest, confirmed)
+        self.capture_backup_monitored(destination, confirmed, &mut Default::default())
     }
+
+    pub(crate) fn capture_backup_monitored(
+        &mut self,
+        destination: Dir,
+        confirmed: bool,
+        monitor: &mut crate::backup::BackupMonitor,
+    ) -> Result<crate::backup::BackupReceipt, crate::backup::BackupError> {
+        use crate::backup::BackupError;
+        monitor.run(|monitor| {
+            // The v4 fixture archive format deliberately excludes durable credentials.
+            if self.local.is_durable() || !self.pending.is_empty() || !confirmed {
+                return Err(BackupError::Refused);
+            }
+            let dest = BlobStore::from_dir(destination).map_err(|_| BackupError::Refused)?;
+            crate::backup::capture(
+                &mut self.local.metadata,
+                &self.blobs,
+                &dest,
+                confirmed,
+                monitor,
+            )
+        })
+    }
+
     /// Distinct credential-free recovery archive; never exports the durable
     /// v5 database file. Dormant maintenance method, no IPC/CLI/route.
     pub(crate) fn capture_credential_free_backup(
@@ -207,12 +224,33 @@ impl StorageService {
         destination: Dir,
         confirmed: bool,
     ) -> Result<crate::backup::BackupReceipt, crate::backup::BackupError> {
+        self.capture_credential_free_backup_monitored(
+            destination,
+            confirmed,
+            &mut Default::default(),
+        )
+    }
+
+    pub(crate) fn capture_credential_free_backup_monitored(
+        &mut self,
+        destination: Dir,
+        confirmed: bool,
+        monitor: &mut crate::backup::BackupMonitor,
+    ) -> Result<crate::backup::BackupReceipt, crate::backup::BackupError> {
         use crate::backup::BackupError;
-        if !self.local.is_durable() || !self.pending.is_empty() || !confirmed {
-            return Err(BackupError::Refused);
-        }
-        let dest = BlobStore::from_dir(destination).map_err(|_| BackupError::Refused)?;
-        crate::backup::capture_projection(&mut self.local.metadata, &self.blobs, &dest, confirmed)
+        monitor.run(|monitor| {
+            if !self.local.is_durable() || !self.pending.is_empty() || !confirmed {
+                return Err(BackupError::Refused);
+            }
+            let dest = BlobStore::from_dir(destination).map_err(|_| BackupError::Refused)?;
+            crate::backup::capture_projection(
+                &mut self.local.metadata,
+                &self.blobs,
+                &dest,
+                confirmed,
+                monitor,
+            )
+        })
     }
 
     /// Trusted local recovery only: re-provisioned identities explicitly
@@ -224,11 +262,35 @@ impl StorageService {
         receipt: &crate::backup::BackupReceipt,
         confirmed: bool,
     ) -> Result<Self, crate::backup::BackupError> {
+        Self::restore_backup_monitored(
+            accounts,
+            archive,
+            destination,
+            receipt,
+            confirmed,
+            &mut Default::default(),
+        )
+    }
+
+    pub(crate) fn restore_backup_monitored(
+        accounts: AccountStore,
+        archive: Dir,
+        destination: Dir,
+        receipt: &crate::backup::BackupReceipt,
+        confirmed: bool,
+        monitor: &mut crate::backup::BackupMonitor,
+    ) -> Result<Self, crate::backup::BackupError> {
         use crate::backup::BackupError;
-        let source = BlobStore::from_dir(archive).map_err(|_| BackupError::Refused)?;
-        let dest = BlobStore::from_dir(destination).map_err(|_| BackupError::Refused)?;
-        let metadata = crate::backup::restore(&source, &dest, receipt, &accounts, confirmed)?;
-        Ok(Self::restored_fixture(accounts, metadata, dest))
+        monitor.run(|monitor| {
+            if !confirmed {
+                return Err(BackupError::Refused);
+            }
+            let source = BlobStore::from_dir(archive).map_err(|_| BackupError::Refused)?;
+            let dest = BlobStore::from_dir(destination).map_err(|_| BackupError::Refused)?;
+            let metadata =
+                crate::backup::restore(&source, &dest, receipt, &accounts, confirmed, monitor)?;
+            Ok(Self::restored_fixture(accounts, metadata, dest))
+        })
     }
 
     /// Restore the versioned credential-free archive into a new isolated
@@ -242,12 +304,36 @@ impl StorageService {
         receipt: &crate::backup::BackupReceipt,
         confirmed: bool,
     ) -> Result<Self, crate::backup::BackupError> {
+        Self::restore_credential_free_backup_monitored(
+            accounts,
+            archive,
+            destination,
+            receipt,
+            confirmed,
+            &mut Default::default(),
+        )
+    }
+
+    pub(crate) fn restore_credential_free_backup_monitored(
+        accounts: AccountStore,
+        archive: Dir,
+        destination: Dir,
+        receipt: &crate::backup::BackupReceipt,
+        confirmed: bool,
+        monitor: &mut crate::backup::BackupMonitor,
+    ) -> Result<Self, crate::backup::BackupError> {
         use crate::backup::BackupError;
-        let source = BlobStore::from_dir(archive).map_err(|_| BackupError::Refused)?;
-        let dest = BlobStore::from_dir(destination).map_err(|_| BackupError::Refused)?;
-        let metadata =
-            crate::backup::restore_projection(&source, &dest, receipt, &accounts, confirmed)?;
-        Ok(Self::restored_fixture(accounts, metadata, dest))
+        monitor.run(|monitor| {
+            if !confirmed {
+                return Err(BackupError::Refused);
+            }
+            let source = BlobStore::from_dir(archive).map_err(|_| BackupError::Refused)?;
+            let dest = BlobStore::from_dir(destination).map_err(|_| BackupError::Refused)?;
+            let metadata = crate::backup::restore_projection(
+                &source, &dest, receipt, &accounts, confirmed, monitor,
+            )?;
+            Ok(Self::restored_fixture(accounts, metadata, dest))
+        })
     }
 
     fn restored_fixture(
@@ -891,6 +977,320 @@ pub(crate) mod tests {
             service.local.metadata.seed_quota(owner, 64).unwrap();
         }
         (service, a, b, fa, fb)
+    }
+
+    #[test]
+    fn backup_monitor_reports_real_capacity_receipt_and_restore() {
+        use crate::backup::{BackupMonitor, BackupPhase};
+        let root = RootFixture::new();
+        let archive = RootFixture::new();
+        let target = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        let uploaded = service
+            .upload(
+                token.bearer(),
+                &fa,
+                "snapshot.txt",
+                3,
+                proof(b"abc").as_str(),
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        let mut monitor = BackupMonitor::default();
+        let receipt = service
+            .capture_backup_monitored(archive.dir(), true, &mut monitor)
+            .unwrap();
+        let report = monitor.report();
+        assert_eq!(report.phase, BackupPhase::Complete);
+        assert!(report.destination_started);
+        assert_eq!(report.error, None);
+        assert!(report.observations >= 5);
+        assert_eq!(report.observations, report.checks_attempted);
+        assert_eq!(report.accepted_bytes, receipt.size);
+        assert_eq!(report.published_objects, 1);
+        let space = report.latest_space.unwrap();
+        assert!(space.sufficient);
+        assert!(space.total_bytes >= space.available_bytes);
+        assert!(report.min_available_bytes.unwrap() <= space.available_bytes);
+
+        let mut accounts = AccountStore::new().unwrap();
+        accounts.provision(a.clone(), PASSWORD_A).unwrap();
+        accounts.provision(b, PASSWORD_B).unwrap();
+        let mut restored = StorageService::restore_backup_monitored(
+            accounts,
+            archive.dir(),
+            target.dir(),
+            &receipt,
+            true,
+            &mut monitor,
+        )
+        .unwrap();
+        let report = monitor.report();
+        assert_eq!(report.phase, BackupPhase::Complete);
+        assert_eq!(report.error, None);
+        assert!(report.observations >= 5);
+        assert_eq!(report.accepted_bytes, 3);
+        assert_eq!(report.published_objects, 1);
+        let bearer = restored.login(&a, PASSWORD_A).unwrap();
+        let mut output = Vec::new();
+        restored
+            .download(bearer.bearer(), &uploaded.file, &mut output)
+            .unwrap();
+        assert_eq!(output, b"abc");
+    }
+
+    #[test]
+    fn backup_monitor_consent_and_integrity_errors_are_not_success() {
+        use crate::backup::{BackupError, BackupMonitor, BackupPhase};
+        let root = RootFixture::new();
+        let dest = RootFixture::new();
+        let (mut service, a, _b, fa, _fb) = setup(&root);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        service
+            .upload(
+                token.bearer(),
+                &fa,
+                "source.txt",
+                3,
+                proof(b"abc").as_str(),
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        let mut monitor = BackupMonitor::with_capacity_fixture(|_| {
+            panic!("must not observe space without a valid explicit operation")
+        });
+        assert_eq!(
+            service.capture_backup_monitored(dest.dir(), false, &mut monitor),
+            Err(BackupError::Refused)
+        );
+        assert_eq!(monitor.report().phase, BackupPhase::Validate);
+        assert_eq!(monitor.report().error, Some(BackupError::Refused));
+        assert_eq!(monitor.report().checks_attempted, 0);
+        // Deliberately tamper with a synthetic source, then verify the
+        // failed capture does not mutate it or the empty destination.
+        let path = std::fs::read_dir(&root.0)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        std::fs::write(&path, b"tam").unwrap();
+        assert_eq!(
+            service.capture_backup_monitored(dest.dir(), true, &mut monitor),
+            Err(BackupError::Integrity)
+        );
+        assert_eq!(monitor.report().phase, BackupPhase::Validate);
+        assert_eq!(monitor.report().error, Some(BackupError::Integrity));
+        assert_eq!(monitor.report().checks_attempted, 0);
+        assert!(!monitor.report().destination_started);
+        assert!(dest.store().empty_root().unwrap());
+        assert_eq!(std::fs::read(path).unwrap(), b"tam");
+    }
+
+    #[test]
+    fn backup_monitor_refuses_unknown_and_low_capacity_before_any_destination_write() {
+        use crate::backup::{BackupError, BackupMonitor, BackupPhase};
+        let root = RootFixture::new();
+        let (mut service, a, _b, fa, _fb) = setup(&root);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        let uploaded = service
+            .upload(
+                token.bearer(),
+                &fa,
+                "source.txt",
+                3,
+                proof(b"abc").as_str(),
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        for (capacity, error) in [
+            (Ok((64 * 1024 * 1024, 1)), BackupError::Limit),
+            (Err(BackupError::Unavailable), BackupError::Unavailable),
+            (Ok((1, 2)), BackupError::Unavailable),
+        ] {
+            let dest = RootFixture::new();
+            let mut monitor = BackupMonitor::with_capacity_fixture(move |_| capacity);
+            assert_eq!(
+                service.capture_backup_monitored(dest.dir(), true, &mut monitor),
+                Err(error)
+            );
+            let report = monitor.report();
+            assert_eq!(report.phase, BackupPhase::Preflight);
+            assert_eq!(report.error, Some(error));
+            assert_eq!(report.checks_attempted, 1);
+            assert_eq!(report.observations, u64::from(error == BackupError::Limit));
+            assert_eq!(report.latest_space.is_some(), error == BackupError::Limit);
+            assert!(!report.destination_started);
+            assert_eq!(report.accepted_bytes, 0);
+            assert_eq!(report.published_objects, 0);
+            assert!(dest.store().empty_root().unwrap());
+        }
+        let mut output = Vec::new();
+        service
+            .download(token.bearer(), &uploaded.file, &mut output)
+            .unwrap();
+        assert_eq!(output, b"abc");
+    }
+
+    #[test]
+    fn backup_monitor_detects_capacity_loss_during_write_and_refuses_publication_or_retry() {
+        use crate::backup::{BackupError, BackupMonitor, BackupPhase};
+        let root = RootFixture::new();
+        let (mut service, a, _b, fa, _fb) = setup(&root);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        let uploaded = service
+            .upload(
+                token.bearer(),
+                &fa,
+                "source.txt",
+                3,
+                proof(b"abc").as_str(),
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+
+        // Simulate an actual capacity loss on the second bounded read,
+        // then unknown space immediately before publication.
+        for fail_phase in [BackupPhase::Streaming, BackupPhase::BeforePublish] {
+            let dest = RootFixture::new();
+            let mut reads = 0;
+            let mut monitor = BackupMonitor::with_capacity_fixture(move |phase| {
+                if phase == BackupPhase::Streaming {
+                    reads += 1;
+                }
+                if phase == fail_phase && phase == BackupPhase::Streaming && reads == 2 {
+                    Ok((64 * 1024 * 1024, 1))
+                } else if phase == fail_phase && phase == BackupPhase::BeforePublish {
+                    Err(BackupError::Unavailable)
+                } else {
+                    Ok((64 * 1024 * 1024, 64 * 1024 * 1024))
+                }
+            });
+            let expected = if fail_phase == BackupPhase::Streaming {
+                BackupError::Limit
+            } else {
+                BackupError::Unavailable
+            };
+            assert_eq!(
+                service.capture_backup_monitored(dest.dir(), true, &mut monitor),
+                Err(expected)
+            );
+            let report = monitor.report();
+            assert_eq!(report.phase, fail_phase);
+            assert_eq!(report.error, Some(expected));
+            assert!(report.destination_started);
+            assert!(report.accepted_bytes > 0);
+            assert_eq!(report.published_objects, 0);
+            if expected == BackupError::Unavailable {
+                assert_eq!(report.latest_space, None);
+                assert!(report.min_available_bytes.is_some()); // historical only
+            } else {
+                assert!(!report.latest_space.unwrap().sufficient);
+            }
+            let items: Vec<_> = std::fs::read_dir(&dest.0)
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].path().extension().unwrap(), "part");
+            assert!(items[0].metadata().unwrap().len() >= report.accepted_bytes);
+            assert_eq!(
+                service.capture_backup_monitored(dest.dir(), true, &mut monitor),
+                Err(BackupError::Refused)
+            );
+            assert_eq!(monitor.report().phase, BackupPhase::Validate);
+            assert_eq!(monitor.report().checks_attempted, 0);
+            assert!(!monitor.report().destination_started);
+            assert_eq!(monitor.report().published_objects, 0);
+        }
+        let mut output = Vec::new();
+        service
+            .download(token.bearer(), &uploaded.file, &mut output)
+            .unwrap();
+        assert_eq!(output, b"abc");
+    }
+
+    #[test]
+    fn restore_monitor_preserves_archive_and_verified_partial_outputs_when_capacity_falls() {
+        use crate::backup::{BackupError, BackupMonitor, BackupPhase};
+        let root = RootFixture::new();
+        let archive = RootFixture::new();
+        let target = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        for (label, bytes) in [("first.txt", b"abc"), ("second.txt", b"def")] {
+            service
+                .upload(
+                    token.bearer(),
+                    &fa,
+                    label,
+                    3,
+                    proof(bytes).as_str(),
+                    &mut &bytes[..],
+                )
+                .unwrap();
+        }
+        let receipt = service.capture_backup(archive.dir(), true).unwrap();
+        let before = archive
+            .store()
+            .read_verified(&receipt.id, receipt.size, &receipt.hash)
+            .unwrap();
+        let fresh = || {
+            let mut accounts = AccountStore::new().unwrap();
+            accounts.provision(a.clone(), PASSWORD_A).unwrap();
+            accounts.provision(b.clone(), PASSWORD_B).unwrap();
+            accounts
+        };
+        let mut stages = 0;
+        let mut monitor = BackupMonitor::with_capacity_fixture(move |phase| {
+            if phase == BackupPhase::BeforeStage {
+                stages += 1;
+                if stages == 2 {
+                    return Ok((64 * 1024 * 1024, 0));
+                }
+            }
+            Ok((64 * 1024 * 1024, 64 * 1024 * 1024))
+        });
+        assert!(matches!(
+            StorageService::restore_backup_monitored(
+                fresh(),
+                archive.dir(),
+                target.dir(),
+                &receipt,
+                true,
+                &mut monitor
+            ),
+            Err(BackupError::Limit)
+        ));
+        let report = monitor.report();
+        assert_eq!(report.phase, BackupPhase::BeforeStage);
+        assert_eq!(report.error, Some(BackupError::Limit));
+        assert!(report.destination_started);
+        assert_eq!(report.accepted_bytes, 3);
+        assert_eq!(report.published_objects, 1);
+        assert!(!report.latest_space.unwrap().sufficient);
+
+        let items: Vec<_> = std::fs::read_dir(&target.0)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].path().extension().unwrap(), "blob");
+        let retained = std::fs::read(items[0].path()).unwrap();
+        assert!(retained == b"abc" || retained == b"def");
+        assert_eq!(
+            archive
+                .store()
+                .read_verified(&receipt.id, receipt.size, &receipt.hash)
+                .unwrap(),
+            before
+        );
+        assert!(matches!(
+            StorageService::restore_backup(fresh(), archive.dir(), target.dir(), &receipt, true,),
+            Err(BackupError::Refused)
+        ));
+        assert_eq!(std::fs::read(items[0].path()).unwrap(), retained);
     }
 
     #[test]
@@ -2320,9 +2720,16 @@ pub(crate) mod tests {
             service.capture_backup(backup.dir(), true),
             Err(BackupError::Refused)
         );
+        let mut monitor = crate::backup::BackupMonitor::default();
         let receipt = service
-            .capture_credential_free_backup(backup.dir(), true)
+            .capture_credential_free_backup_monitored(backup.dir(), true, &mut monitor)
             .unwrap();
+        let report = monitor.report();
+        assert_eq!(report.phase, crate::backup::BackupPhase::Complete);
+        assert_eq!(report.error, None);
+        assert_eq!(report.accepted_bytes, receipt.size);
+        assert_eq!(report.published_objects, 1);
+        assert!(report.observations >= 5);
         let archive_store = backup.store();
         let bytes = archive_store
             .read_verified(&receipt.id, receipt.size, &receipt.hash)
