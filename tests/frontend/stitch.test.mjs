@@ -252,7 +252,9 @@ test("cache local, ancienneté et rafraîchissement du scan", async () => {
   const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
   let root,hasCache=false,saves=0,clears=0;
   const cached={scan_id:5,root:"X:\\Test",status:"completed",complete:true,file_count:1,entry_count:1,logical_bytes:3,allocated_bytes:null,issue_count:0,issues:[],entries:[],visualization:{folders:[],types:[]},cached:true,scanned_at:1700000000};
-  const fresh={...cached,scan_id:6,cached:false,logical_bytes:6,scanned_at:Math.floor(Date.now()/1000)};
+  const originalNow=Date.now;
+  let clock=originalNow();
+  const fresh={...cached,scan_id:6,cached:false,logical_bytes:6,scanned_at:Math.floor(clock/1000)};
   const api={
     listVolumes:async()=>[],
     chooseAndStart:async()=>({scan_id:6,root:fresh.root}),
@@ -271,6 +273,7 @@ test("cache local, ancienneté et rafraîchissement du scan", async () => {
     assert.equal(scanAge(1000,1000*1000),"À l’instant");
     assert.equal(scanAge(1000,1060*1000),"Il y a 1 min");
     assert.equal(scanAge(1000,100,),"Date future (vérifiez l’horloge)");
+    Date.now=()=>clock;
     root=createRoot(document.getElementById("root"));
     await act(async()=>root.render(React.createElement(App,{adapter:api})));
     assert.ok(button("Enregistrer le scan").disabled);
@@ -285,10 +288,15 @@ test("cache local, ancienneté et rafraîchissement du scan", async () => {
     await click("Effacer le cache");
     assert.equal(clears,1);
     assert.ok(document.body.textContent.includes("rapport affiché reste en mémoire"));
+    clock+=5000;
+    fresh.scanned_at=Math.floor(clock/1000);
     await click("Actualiser le scan");
+    assert.ok(document.body.textContent.includes("Dernière analyse : À l’instant"));
+    assert.ok(!document.body.textContent.includes("Date future (vérifiez l’horloge)"));
     assert.ok(!document.body.textContent.includes("Rapport issu du cache"));
     assert.ok(document.body.textContent.includes("Taille logique6 o"));
   }finally{
+    Date.now=originalNow;
     if(root)await act(async()=>root.unmount());
     await server.close();dom.window.close();
   }
