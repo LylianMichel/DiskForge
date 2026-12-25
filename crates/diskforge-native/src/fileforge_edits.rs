@@ -52,10 +52,17 @@ impl EditPreview {
         }
     }
 }
+/// Only observation identifiers, never paths or file-operation capabilities.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct InvalidatedAnalysis {
+    pub scan_id: Option<u64>,
+    pub duplicate_job_id: Option<u64>,
+}
 #[derive(Debug, Serialize)]
 pub struct NativeEditResult {
     pub root_id: String,
     pub status: &'static str,
     pub selection_revoked: bool,
+    pub invalidated_analysis: InvalidatedAnalysis,
     pub message: &'static str,
 }
