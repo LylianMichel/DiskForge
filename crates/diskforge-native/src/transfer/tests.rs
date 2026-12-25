@@ -1441,7 +1441,8 @@ mod scheduled_backup_ntfs {
     use super::*;
     use crate::transfer::{
         scheduled_backup::{
-            prepare_scheduled_backup, BackupScheduleControl, PreparedScheduledBackup,
+            choose_confirm_and_schedule_backup_native, prepare_scheduled_backup,
+            BackupScheduleControl,
         },
         sync_schedule::{NativeScheduleState, ScheduleOptions},
     };
@@ -1454,17 +1455,20 @@ mod scheduled_backup_ntfs {
     // synthetic paths/name and runs the existing Rust permit only when matched.
     // No renderer boolean, real dialog, account, personal path or production IPC.
     fn confirm_fixture(
-        plan: &PreparedScheduledBackup,
+        preview: &str,
         source: &Path,
         expected_destination: &Path,
         delay_seconds: u64,
-    ) {
-        let preview = plan.preview();
+        quota_mib: u32,
+    ) -> bool {
         assert!(preview.contains(source.to_str().unwrap()));
         assert!(preview.contains(expected_destination.to_str().unwrap()));
         assert!(preview.contains(&format!("après {delay_seconds} secondes actives")));
         assert!(preview.contains("1 Mio/s"));
         assert!(preview.contains("Aucun écrasement"));
+        assert!(preview.contains(&format!("Quota choisi : {quota_mib} Mio")));
+        assert!(preview.contains("plafond effectif par fichier : 64 Mio"));
+        true
     }
 
     fn await_terminal(state: &NativeTransferState, id: u64) -> TransferSnapshot {
@@ -1494,25 +1498,33 @@ mod scheduled_backup_ntfs {
         let state = NativeTransferState::default();
         let scheduler = NativeScheduleState::default();
         let control = BackupScheduleControl::default();
-        let permit = state.begin_selection().unwrap();
-        let plan = prepare_scheduled_backup(
-            source.clone(),
-            dest,
-            BackupQuota::from_mib(64).unwrap(),
-            ScheduleOptions::new(15, 1).unwrap(),
-            &CancellationToken::default(),
-        )
-        .unwrap();
-        confirm_fixture(&plan, &source, &target, 15);
-        // No write/truncate request is issued. A competing write-access
-        // open must fail while the native source handle freezes identity/content.
-        assert!(fs::OpenOptions::new().write(true).open(&source).is_err());
+        let worker_state = state.clone();
         let worker_scheduler = scheduler.clone();
         let worker_control = control.clone();
         let worker_journal = journal.clone();
+        let worker_source = source.clone();
+        let worker_target = target.clone();
         let started_at = Instant::now();
         let waiting = std::thread::spawn(move || {
-            plan.wait_and_start(permit, &worker_scheduler, &worker_journal, &worker_control)
+            choose_confirm_and_schedule_backup_native(
+                &worker_state,
+                &worker_scheduler,
+                &worker_journal,
+                &worker_control,
+                BackupQuota::from_mib(64).unwrap(),
+                ScheduleOptions::new(15, 1).unwrap(),
+                || Ok(Some(worker_source.clone())),
+                || Ok(Some(dest)),
+                |preview| {
+                    // A competing write-access open must fail while the native
+                    // source handle freezes identity/content. No write requested.
+                    assert!(fs::OpenOptions::new()
+                        .write(true)
+                        .open(&worker_source)
+                        .is_err());
+                    confirm_fixture(preview, &worker_source, &worker_target, 15, 64)
+                },
+            )
         });
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -1580,11 +1592,18 @@ mod scheduled_backup_ntfs {
             &CancellationToken::default(),
         )
         .unwrap();
-        confirm_fixture(&plan, &source, &target, 15);
         let worker_control = control.clone();
         let worker_journal = journal.clone();
+        let worker_source = source.clone();
+        let worker_target = target.clone();
         let waiting = std::thread::spawn(move || {
-            plan.wait_and_start(permit, &scheduler, &worker_journal, &worker_control)
+            plan.confirm_and_wait(
+                permit,
+                &scheduler,
+                &worker_journal,
+                &worker_control,
+                |preview| confirm_fixture(preview, &worker_source, &worker_target, 15, 64),
+            )
         });
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -1631,9 +1650,10 @@ mod scheduled_backup_ntfs {
             &CancellationToken::default(),
         )
         .unwrap();
-        confirm_fixture(&plan, &source, &target, 0);
         let started = plan
-            .wait_and_start(permit, &scheduler, &journal, &control)
+            .confirm_and_wait(permit, &scheduler, &journal, &control, |preview| {
+                confirm_fixture(preview, &source, &target, 0, 64)
+            })
             .unwrap()
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1670,6 +1690,89 @@ mod scheduled_backup_ntfs {
     }
 
     #[test]
+    fn windows_scheduled_backup_native_confirmation_decline_is_inert() {
+        let f = Fixture::new(b"native confirmation refusal fixture");
+        let root = f.root.canonicalize().unwrap();
+        let source = root.join("source.bin");
+        let dest = root.join("dest");
+        let target = dest.join("source - copie distincte 001.bin");
+        let journal = root.join("scheduled-confirmation-decline.sqlite3");
+        let state = NativeTransferState::default();
+        let scheduler = NativeScheduleState::default();
+        let control = BackupScheduleControl::default();
+        let order = std::cell::Cell::new(0);
+        let res = choose_confirm_and_schedule_backup_native(
+            &state,
+            &scheduler,
+            &journal,
+            &control,
+            BackupQuota::from_mib(256).unwrap(),
+            ScheduleOptions::new(15, 1).unwrap(),
+            || {
+                assert_eq!(order.replace(1), 0);
+                assert!(state.begin_selection().is_err());
+                Ok(Some(source.clone()))
+            },
+            || {
+                assert_eq!(order.replace(2), 1);
+                Ok(Some(dest.clone()))
+            },
+            |preview| {
+                assert_eq!(order.replace(3), 2);
+                assert!(confirm_fixture(preview, &source, &target, 15, 256));
+                assert!(state.begin_selection().is_err());
+                assert!(state.snapshot().unwrap().is_none());
+                false
+            },
+        )
+        .unwrap();
+        assert!(res.is_none());
+        assert_eq!(order.get(), 3);
+        assert!(state.snapshot().unwrap().is_none());
+        assert!(state.begin_selection().is_ok());
+        assert!(scheduler.set_paused(true).is_err());
+        assert!(control.cancel().is_err());
+        assert!(!journal.exists());
+        assert!(f.dest_names().is_empty());
+        assert_eq!(
+            fs::read(&source).unwrap(),
+            b"native confirmation refusal fixture"
+        );
+        // A declined control cannot prompt again or later launch a backup.
+        assert!(choose_confirm_and_schedule_backup_native(
+            &state,
+            &scheduler,
+            &journal,
+            &control,
+            BackupQuota::from_mib(256).unwrap(),
+            ScheduleOptions::new(15, 1).unwrap(),
+            || panic!("declined control must not select"),
+            || panic!("declined control must not select"),
+            |_| panic!("declined control must not prompt"),
+        )
+        .is_err());
+        assert!(!journal.exists());
+
+        // Cancel the very first picker: no destination picker or confirmation.
+        let cancelled = BackupScheduleControl::default();
+        assert!(choose_confirm_and_schedule_backup_native(
+            &state,
+            &scheduler,
+            &journal,
+            &cancelled,
+            BackupQuota::from_mib(64).unwrap(),
+            ScheduleOptions::new(15, 1).unwrap(),
+            || Ok(None),
+            || panic!("cancelled source must not select destination"),
+            |_| panic!("cancelled source must not confirm"),
+        )
+        .unwrap()
+        .is_none());
+        assert!(!journal.exists());
+        assert!(state.begin_selection().is_ok());
+    }
+
+    #[test]
     fn windows_scheduled_backup_late_collision_expiry_and_absolute_bound_refused() {
         let f = Fixture::new(b"scheduled refusal fixture");
         let root = f.root.canonicalize().unwrap();
@@ -1693,11 +1796,13 @@ mod scheduled_backup_ntfs {
         };
         let permit = state.begin_selection().unwrap();
         let plan = make_plan();
-        confirm_fixture(&plan, &source, &target, 0);
-        fs::write(&target, b"late collision witness").unwrap();
         let control = BackupScheduleControl::default();
         assert!(plan
-            .wait_and_start(permit, &scheduler, &journal, &control)
+            .confirm_and_wait(permit, &scheduler, &journal, &control, |preview| {
+                assert!(confirm_fixture(preview, &source, &target, 0, 64));
+                fs::write(&target, b"late collision witness").unwrap();
+                true
+            })
             .is_err());
         assert!(!journal.exists());
         assert_eq!(fs::read(&target).unwrap(), b"late collision witness");
@@ -1707,14 +1812,14 @@ mod scheduled_backup_ntfs {
         let permit = state.begin_selection().unwrap();
         let mut plan = make_plan();
         let next = dest.join("source - copie distincte 002.bin");
-        confirm_fixture(&plan, &source, &next, 0);
         plan.expire_for_fixture();
         let err = plan
-            .wait_and_start(
+            .confirm_and_wait(
                 permit,
                 &scheduler,
                 &journal,
                 &BackupScheduleControl::default(),
+                |preview| confirm_fixture(preview, &source, &next, 0, 64),
             )
             .err()
             .unwrap();

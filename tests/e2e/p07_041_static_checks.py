@@ -109,6 +109,13 @@ def main():
     for event_owner in ("webview", "window"):
         require(re.search(r"if commands::fileforge_queue::QUEUE_RUNTIME_ALLOWED\s*\{\s*if let Some\(state\) = " + event_owner + r"\.try_state::<QueueOwner>\(\)", handler),
                 "file candidate : aucun accès au propriétaire dormant depuis le cycle de vie")
+    scheduled = (command_root / "scheduled_backup.rs").read_text(encoding="utf-8")
+    require("const SCHEDULED_BACKUP_RUNTIME_ALLOWED: bool = false;" in scheduled,
+            "sauvegarde planifiée candidate : activation interdite sans revue")
+    require(not any(name.startswith("scheduled_backup::") for name in registered),
+            "sauvegarde planifiée candidate : aucun handler IPC")
+    require("#[tauri::command]" not in scheduled,
+            "sauvegarde planifiée candidate : aucun accès IPC")
     module = (command_root / "mod.rs").read_text(encoding="utf-8")
     require(cfg + "\npub mod homecloud;" in module, "module HomeCloud doit rester Windows feature-on")
     require(cfg + "\n    let builder =" in handler, "état HomeCloud doit rester Windows feature-on")

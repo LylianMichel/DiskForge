@@ -9,6 +9,7 @@ pub mod games_discovery;
 #[cfg(all(windows, feature = "homecloud-native"))]
 pub mod homecloud;
 pub(crate) mod reports;
+pub(crate) mod scheduled_backup;
 pub mod volume_browse;
 use diskforge_native::{
     FileFilters, FilePage, NativeScanState, NativeVolume, ScanSnapshot, ScanStart,

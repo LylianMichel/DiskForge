@@ -101,6 +101,31 @@ impl BackupScheduleControl {
         *phase = ControlPhase::Waiting(cancel.clone());
         Ok(cancel)
     }
+    #[cfg(any(windows, test))]
+    fn require_fresh(&self) -> Result<(), String> {
+        let phase = self
+            .0
+            .lock()
+            .map_err(|_| "Contrôle planifié indisponible.")?;
+        if !matches!(*phase, ControlPhase::Fresh) {
+            return Err("Contrôle planifié déjà utilisé.".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(any(windows, test))]
+    fn finish_unstarted(&self) -> Result<(), String> {
+        let mut phase = self
+            .0
+            .lock()
+            .map_err(|_| "Contrôle planifié indisponible.")?;
+        if !matches!(*phase, ControlPhase::Fresh) {
+            return Err("Contrôle planifié déjà utilisé.".into());
+        }
+        *phase = ControlPhase::Finished;
+        Ok(())
+    }
+
     pub fn cancel(&self) -> Result<(), String> {
         let phase = self
             .0
@@ -119,11 +144,35 @@ impl BackupScheduleControl {
     }
 }
 
+fn confirmation_preview(
+    quota: BackupQuota,
+    options: ScheduleOptions,
+    plan_preview: &str,
+) -> String {
+    format!(
+        "Sauvegarde distincte unique après {} secondes actives, copie limitée à {} Mio/s.
+         Quota choisi : {} Mio de données logiques ; plafond effectif par fichier : 64 Mio ; marge : 64 Kio.
+         Le départ expire 180 secondes depuis la sélection : une pause d'attente n'étend pas cette fenêtre.
+         Le nom cible est figé ; une collision tardive sera refusée. Aucun écrasement, aucune suppression, aucun nouveau nom automatique.
+         Annuler pendant l'attente empêche le départ. Une annulation acceptée pendant la copie conserve le partiel identifiable s'il existe, sans le publier ; une publication déjà engagée ne peut pas être annulée.
+         Aucune relance ni démarrage automatique, aucune sauvegarde complète de dossier. Les lectures de vérification peuvent dépasser le débit de copie.
+         Confirmer les chemins ci-dessous.
+
+{}",
+        options.delay_seconds(),
+        options.rate_mib(),
+        quota.mib(),
+        plan_preview,
+    )
+}
+
 /// One consumed plan holding native handles and a fixed destination name.
 /// Construction is Windows-only; not exposed to the renderer.
 pub struct PreparedScheduledBackup {
     plan: PreparedTransfer,
     options: ScheduleOptions,
+    // Same typed quota passed to the held native backup plan at construction.
+    quota: BackupQuota,
 }
 impl PreparedScheduledBackup {
     #[cfg(all(windows, test))]
@@ -132,14 +181,43 @@ impl PreparedScheduledBackup {
     }
 
     pub fn preview(&self) -> String {
-        format!("Sauvegarde distincte unique après {} secondes actives, copie limitée à {} Mio/s. Attente finie (180 secondes depuis la sélection), sans relance ni démarrage automatique. La vérification d'intégrité peut lire plus vite que la copie. Confirmer les chemins ci-dessous.\n\n{}", self.options.delay_seconds(), self.options.rate_mib(), self.plan.preview())
+        confirmation_preview(self.quota, self.options, &self.plan.preview())
     }
+
+    /// Trusted Rust host only: the held plan is consumed and the exact native
+    /// preview is presented once. There is intentionally no IPC command or
+    /// renderer-supplied confirmation boolean. Refusing never starts a wait,
+    /// creates a journal, or writes data.
+    pub fn confirm_and_wait(
+        self,
+        permit: super::session::SelectionPermit,
+        scheduler: &NativeScheduleState,
+        journal: &Path,
+        control: &BackupScheduleControl,
+        confirm_native: impl FnOnce(&str) -> bool,
+    ) -> Result<Option<TransferSnapshot>, String> {
+        #[cfg(not(windows))]
+        {
+            let _ = (self, permit, scheduler, journal, control, confirm_native);
+            Err("Sauvegarde planifiée native indisponible sur ce système.".into())
+        }
+        #[cfg(windows)]
+        {
+            control.require_fresh()?;
+            if !confirm_native(&self.preview()) {
+                control.finish_unstarted()?;
+                return Ok(None);
+            }
+            self.wait_and_start(permit, scheduler, journal, control)
+        }
+    }
+
     /// Called only after native selection and an explicit native confirmation
     /// of the delay, rate, quota, fixed paths/name and single-file preview.
     /// Must be executed on a blocking worker. The caller retains the
     /// cancellation control, which serializes dispatch and cancellation. A shared
     /// selection permit prevents competing normal copies during the wait.
-    pub fn wait_and_start(
+    fn wait_and_start(
         self,
         permit: super::session::SelectionPermit,
         scheduler: &NativeScheduleState,
@@ -194,12 +272,69 @@ pub fn prepare_scheduled_backup(
     {
         let mut plan = prepare_sync_backup_with_quota(source, destination, quota)?;
         plan.attach_schedule_digest(cancel)?;
-        Ok(PreparedScheduledBackup { plan, options })
+        Ok(PreparedScheduledBackup {
+            plan,
+            options,
+            quota,
+        })
     }
     #[cfg(not(windows))]
     {
         let _ = (source, destination, quota, options, cancel);
         Err("Sauvegarde planifiée native indisponible sur ce système.".into())
+    }
+}
+
+/// Native host candidate, intentionally unregistered in the renderer. The host
+/// must supply the actual Rust/native picker and confirmation callbacks, retain
+/// the cancellation control, and enforce the owner-window lifecycle. No path,
+/// confirmation, or automatic launch originates in renderer IPC.
+pub fn choose_confirm_and_schedule_backup_native(
+    state: &NativeTransferState,
+    scheduler: &NativeScheduleState,
+    journal: &Path,
+    control: &BackupScheduleControl,
+    quota: BackupQuota,
+    options: ScheduleOptions,
+    pick_source: impl FnOnce() -> Result<Option<PathBuf>, String>,
+    pick_destination: impl FnOnce() -> Result<Option<PathBuf>, String>,
+    confirm_native: impl FnOnce(&str) -> bool,
+) -> Result<Option<TransferSnapshot>, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            state,
+            scheduler,
+            journal,
+            control,
+            quota,
+            options,
+            pick_source,
+            pick_destination,
+            confirm_native,
+        );
+        Err("Sauvegarde planifiée native indisponible sur ce système.".into())
+    }
+    #[cfg(windows)]
+    {
+        control.require_fresh()?;
+        let permit = state.begin_selection()?;
+        let Some(source) = pick_source()? else {
+            control.finish_unstarted()?;
+            return Ok(None);
+        };
+        let Some(destination) = pick_destination()? else {
+            control.finish_unstarted()?;
+            return Ok(None);
+        };
+        let plan = prepare_scheduled_backup(
+            source,
+            destination,
+            quota,
+            options,
+            &CancellationToken::default(),
+        )?;
+        plan.confirm_and_wait(permit, scheduler, journal, control, confirm_native)
     }
 }
 
@@ -218,6 +353,54 @@ mod tests {
         assert!(c.cancel().is_err());
         assert!(c.begin().is_err());
     }
+    #[test]
+    fn preview_shows_exact_quota_effective_bound_and_no_hidden_authority() {
+        let options = ScheduleOptions::new(30, 4).unwrap();
+        for quota_mib in [64, 256, 1024] {
+            let preview = confirmation_preview(
+                BackupQuota::from_mib(quota_mib).unwrap(),
+                options,
+                "fixture source ; fixture fixed target",
+            );
+            assert!(preview.contains(&format!("Quota choisi : {quota_mib} Mio")));
+            assert!(preview.contains("plafond effectif par fichier : 64 Mio"));
+            assert!(preview.contains("30 secondes actives"));
+            assert!(preview.contains("4 Mio/s"));
+            assert!(preview.contains("180 secondes depuis la sélection"));
+            assert!(preview.contains("Aucun écrasement"));
+            assert!(preview.contains("Annuler pendant l'attente empêche le départ"));
+            assert!(preview.contains("publication déjà engagée ne peut pas être annulée"));
+            assert!(preview.ends_with("fixture source ; fixture fixed target"));
+        }
+        let control = BackupScheduleControl::default();
+        control.require_fresh().unwrap();
+        control.finish_unstarted().unwrap();
+        assert!(control.require_fresh().is_err());
+        assert!(control.begin().is_err());
+        assert!(control.cancel().is_err());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unsupported_host_invokes_neither_native_picker_nor_confirmation() {
+        let control = BackupScheduleControl::default();
+        let state = NativeTransferState::default();
+        let result = choose_confirm_and_schedule_backup_native(
+            &state,
+            &NativeScheduleState::default(),
+            Path::new("fixture-unused-journal.sqlite3"),
+            &control,
+            BackupQuota::from_mib(64).unwrap(),
+            ScheduleOptions::new(15, 1).unwrap(),
+            || panic!("unsupported host cannot pick a source"),
+            || panic!("unsupported host cannot pick a destination"),
+            |_| panic!("unsupported host cannot confirm"),
+        );
+        assert!(result.is_err());
+        assert!(state.snapshot().unwrap().is_none());
+        assert!(state.begin_selection().is_ok());
+    }
+
     #[test]
     fn rate_limits_round_up_without_zero_or_unbounded_options() {
         assert_eq!(
