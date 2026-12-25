@@ -255,6 +255,22 @@ jobs:
         run: |
           cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw 'Tests natifs échoués' }
+      # Opt-in only for the same-repository diagnostic branch. All other
+      # suites retain their usual ignored fixture; no production activation.
+      - name: 'Diagnostic NTFS FileForge #108 (fixture synthétique dédiée)'
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/P11-020-move-sharing-diagnostic' }}
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/diskforge-native/target
+        run: |
+          $name = 'observe_cross_parent_target_share_compatibility'
+          $listed = cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --test fileforge_move_diagnostic -- --list
+          if ($LASTEXITCODE -ne 0 -or -not ($listed -match ([regex]::Escape($name)))) { throw 'Diagnostic NTFS Windows absent' }
+          $executed = cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --test fileforge_move_diagnostic $name -- --ignored --exact --nocapture
+          $exit = $LASTEXITCODE
+          $executed | Write-Output
+          if ($exit -ne 0 -or -not ($executed -match '1 passed; 0 failed')) { throw 'Fixture de diagnostic NTFS non réussie' }
       - name: Tester l'inventaire d'applications Windows ARM64 (fixture volatile dédiée)
         shell: pwsh
         env:
