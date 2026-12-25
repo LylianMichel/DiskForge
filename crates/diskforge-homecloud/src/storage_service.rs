@@ -747,6 +747,29 @@ impl StorageService {
         })
     }
 
+    /// Authorize the exact destination before receiving transport bytes into
+    /// an anonymous, temporary verification spool. This is not a reservation,
+    /// publication or grant; `upload` still revalidates the live session and
+    /// folder and reserves quota atomically before creating the named stage.
+    #[cfg(feature = "loopback-server")]
+    pub(crate) fn open_upload_spool(
+        &mut self,
+        bearer: &[u8],
+        folder: &FolderId,
+        size: u64,
+    ) -> Result<std::fs::File, StorageError> {
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(LocalError::from)?;
+        // Read-only owner and quota preflight prevents receiving into an
+        // anonymous spool for already refused requests. It grants no ability
+        // to publish; the final reservation repeats this atomically.
+        self.local.metadata.preflight_upload(&owner, folder, size)?;
+        Ok(self.blobs.anonymous_upload_spool()?)
+    }
+
     /// Begin an isolated upload. Reserve quota before stage creation.
     pub fn begin_upload(
         &mut self,

@@ -55,8 +55,10 @@ mutations illimitée), budget login global 12/minute ; 5 s handshake et
 headers, 15 s durée de la connexion, 32 headers / 16 Kio buffer, login
 512 octets, upload expérimental **1 Mio max** (taille exacte et hash
 prévalidés, puis moteur natif revalide quota/hash) ; téléchargement
-borné aux 16 Mio du store. Les données sont encore traitées en buffers
-bornés, pas de streaming NAS haute capacité. Toute requête interrompue
+borné aux 16 Mio du store. Le POST upload reçoit maintenant les frames
+par file bornée et vérifie sur inode anonyme avant la copie interne par
+flux (voir P29-015). Le client et le download emploient encore des buffers
+bornés ; pas de streaming NAS haute capacité. Toute requête interrompue
 peut avoir déjà engagé une opération native : la réponse réseau ne vaut
 pas preuve de rollback, ne pas réessayer automatiquement. La fermeture
 arrête l'écoute et attend les connexions bornées. Les mutations natifs

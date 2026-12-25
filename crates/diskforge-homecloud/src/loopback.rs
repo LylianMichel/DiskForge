@@ -6,7 +6,7 @@ use crate::{
     storage_service::{StorageError, StorageService},
 };
 use axum::{
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path as RoutePath, State},
     http::{header, HeaderMap, Request, StatusCode},
     middleware::{self, Next},
@@ -18,6 +18,7 @@ use diskforge_domain::{
     homecloud::contract::{AccountId, DisplayName, FileId, FolderId},
     syncforge::sync_contract::Digest,
 };
+use http_body_util::BodyExt;
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
@@ -30,7 +31,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use std::{
-    io::Cursor,
+    io::{Cursor, Seek, SeekFrom, Write},
     net::{Ipv4Addr, SocketAddr},
     path::Path,
     sync::{Arc, Mutex},
@@ -38,7 +39,7 @@ use std::{
 };
 use tokio::{
     net::TcpListener,
-    sync::{oneshot, Semaphore},
+    sync::{mpsc, oneshot, Semaphore},
     task::JoinSet,
     time::timeout,
 };
@@ -288,7 +289,61 @@ async fn logout(State(api): State<Api>, headers: HeaderMap) -> ApiResult {
     })
     .await
 }
-async fn upload(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> ApiResult {
+// Keep the request-body queue at one 64-KiB chunk. Never collect the entire
+// HTTP body in memory, and never signal EOF on error, cancellation or short
+// input. The transport worker owns an anonymous spool until proof is complete.
+const UPLOAD_CHUNK: usize = 64 * 1024;
+enum UploadFrame {
+    Data(Bytes),
+    Complete,
+}
+
+async fn forward_upload(
+    body: Body,
+    expected: usize,
+    sender: mpsc::Sender<UploadFrame>,
+) -> Result<(), StatusCode> {
+    let result = forward_upload_frames(body, expected, &sender).await;
+    // Explicitly disconnect the reader before the caller awaits the worker,
+    // including errors. A cancelled future drops this owned sender too.
+    drop(sender);
+    result
+}
+
+async fn forward_upload_frames(
+    mut body: Body,
+    expected: usize,
+    sender: &mpsc::Sender<UploadFrame>,
+) -> Result<(), StatusCode> {
+    let mut received = 0usize;
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|_| StatusCode::BAD_REQUEST)?;
+        let bytes = frame.into_data().map_err(|_| StatusCode::BAD_REQUEST)?;
+        received = received
+            .checked_add(bytes.len())
+            .ok_or(StatusCode::PAYLOAD_TOO_LARGE)?;
+        if received > expected || received > MAX_UPLOAD {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        for chunk in bytes.chunks(UPLOAD_CHUNK) {
+            // Do not retain the backing allocation of a larger frame in the
+            // reader queue. Await backpressure before the next chunk/frame.
+            sender
+                .send(UploadFrame::Data(Bytes::copy_from_slice(chunk)))
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        }
+    }
+    if received != expected {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    sender
+        .send(UploadFrame::Complete)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
+async fn upload(State(api): State<Api>, headers: HeaderMap, body: Body) -> ApiResult {
     let key = bearer(&headers)?;
     if headers.contains_key("transfer-encoding") {
         return Err(StatusCode::BAD_REQUEST);
@@ -299,11 +354,8 @@ async fn upload(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> ApiR
     let expected_size = exactly_one(&headers, "content-length")?
         .parse::<usize>()
         .map_err(|_| StatusCode::BAD_REQUEST)?;
-    if expected_size > MAX_UPLOAD || body.len() > MAX_UPLOAD {
+    if expected_size > MAX_UPLOAD {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
-    }
-    if expected_size != body.len() {
-        return Err(StatusCode::BAD_REQUEST);
     }
     let folder = FolderId::new(exactly_one(&headers, "x-homecloud-folder")?)
         .map_err(|_| StatusCode::BAD_REQUEST)?;
@@ -311,12 +363,51 @@ async fn upload(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> ApiR
         .map_err(|_| StatusCode::BAD_REQUEST)?;
     let digest = Digest::new(exactly_one(&headers, "x-homecloud-sha256")?)
         .map_err(|_| StatusCode::BAD_REQUEST)?;
-    // Do not reserve quota on malformed digest or bytes. The existing native
-    // service independently verifies the same hash again before commit.
-    if hex(&Sha256::digest(&body)).as_str() != digest.as_str() {
-        return Err(StatusCode::CONFLICT);
-    }
-    api.execute(move |store| {
+    let (sender, mut receiver) = mpsc::channel(1);
+    let (ready, authorized) = oneshot::channel();
+    // The existing one-operation semaphore remains held for the complete
+    // stream. No unbounded queued workers, ambient spool paths or temporary
+    // names. The connection timeout bounds a slow peer; dropping the handler
+    // drops the sender and no Complete marker can follow a partial body.
+    let worker = api.execute(move |store| {
+        let mut spool = store
+            .open_upload_spool(&*key, &folder, expected_size as u64)
+            .map_err(reject_storage)?;
+        ready.send(()).map_err(|_| StatusCode::CONFLICT)?;
+        let mut received = 0usize;
+        let mut hash = Sha256::new();
+        loop {
+            match receiver.blocking_recv() {
+                Some(UploadFrame::Data(bytes)) => {
+                    received = received
+                        .checked_add(bytes.len())
+                        .ok_or(StatusCode::PAYLOAD_TOO_LARGE)?;
+                    if bytes.len() > UPLOAD_CHUNK
+                        || received > expected_size
+                        || received > MAX_UPLOAD
+                    {
+                        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+                    }
+                    spool
+                        .write_all(&bytes)
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                    hash.update(&bytes);
+                }
+                Some(UploadFrame::Complete) => break,
+                // Cancellation, broken TLS body or failed producer is not an
+                // EOF. Closing drops the anonymous inode without a quota row.
+                None => return Err(StatusCode::BAD_REQUEST),
+            }
+        }
+        if received != expected_size || hex(&hash.finalize()).as_str() != digest.as_str() {
+            return Err(StatusCode::CONFLICT);
+        }
+        spool
+            .seek(SeekFrom::Start(0))
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        // Only a completely verified body is eligible for the existing
+        // quota reservation and internal-ID stage; live bearer/folder and
+        // the independent final SHA-256 are checked again by the service.
         let result = store
             .upload(
                 &*key,
@@ -324,7 +415,7 @@ async fn upload(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> ApiR
                 label.as_str(),
                 expected_size as u64,
                 digest.as_str(),
-                &mut body.as_ref(),
+                &mut spool,
             )
             .map_err(reject_storage)?;
         Ok((
@@ -332,9 +423,29 @@ async fn upload(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> ApiR
             Json(json!({"id":result.file.as_str(),"size": result.size_bytes})),
         )
             .into_response())
-    })
-    .await
+    });
+    tokio::pin!(worker);
+    let accepted = tokio::select! {
+        result = &mut worker => return result,
+        result = authorized => result,
+    };
+    if accepted.is_err() {
+        return worker.await;
+    }
+    let forwarding = forward_upload(body, expected_size, sender);
+    tokio::pin!(forwarding);
+    tokio::select! {
+        result = &mut worker => result,
+        result = &mut forwarding => {
+            // The producer has dropped its sender on success or error.
+            // Wait for the worker to release its private inode and permit.
+            let response = worker.await;
+            result?;
+            response
+        }
+    }
 }
+
 fn router(api: Api) -> Router {
     Router::new()
         .route("/v1/health", get(|| async { Json(json!({"status":"ok"})) }))
@@ -461,6 +572,72 @@ impl LoopbackServer {
 #[cfg(test)]
 mod admission_tests {
     use super::*;
+    #[tokio::test]
+    async fn transport_frames_are_bounded_and_only_exact_body_can_complete() {
+        for (len, declared, expected_error) in [
+            (UPLOAD_CHUNK * 2 + 17, UPLOAD_CHUNK * 2 + 17, None),
+            (
+                UPLOAD_CHUNK,
+                UPLOAD_CHUNK + 1,
+                Some(StatusCode::BAD_REQUEST),
+            ),
+            (
+                UPLOAD_CHUNK + 1,
+                UPLOAD_CHUNK,
+                Some(StatusCode::PAYLOAD_TOO_LARGE),
+            ),
+            (
+                MAX_UPLOAD + 1,
+                MAX_UPLOAD + 1,
+                Some(StatusCode::PAYLOAD_TOO_LARGE),
+            ),
+            (0, 0, None),
+        ] {
+            let (sender, mut receiver) = mpsc::channel(1);
+            let producer = tokio::spawn(forward_upload(
+                Body::from(vec![0x31; len]),
+                declared,
+                sender,
+            ));
+            let mut observed = 0usize;
+            let mut completed = false;
+            while let Some(frame) = receiver.recv().await {
+                assert!(!completed, "no frame may follow completion");
+                match frame {
+                    UploadFrame::Data(bytes) => {
+                        assert!(bytes.len() <= UPLOAD_CHUNK);
+                        assert!(bytes.iter().all(|b| *b == 0x31));
+                        observed += bytes.len();
+                    }
+                    UploadFrame::Complete => completed = true,
+                }
+            }
+            assert_eq!(producer.await.unwrap().err(), expected_error);
+            assert_eq!(completed, expected_error.is_none());
+            assert!(observed <= declared && observed <= MAX_UPLOAD);
+            if completed {
+                assert_eq!(observed, declared);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_producer_closes_reader_without_completion_marker() {
+        let len = UPLOAD_CHUNK * 4;
+        let (sender, mut receiver) = mpsc::channel(1);
+        let producer = tokio::spawn(forward_upload(Body::from(vec![0x41; len]), len, sender));
+        assert!(
+            matches!(receiver.recv().await, Some(UploadFrame::Data(bytes)) if bytes.len() == UPLOAD_CHUNK)
+        );
+        // At most one other chunk can be queued; the rest still await reader
+        // backpressure. Cancelling here cannot emit a complete marker.
+        producer.abort();
+        assert!(producer.await.unwrap_err().is_cancelled());
+        while let Some(frame) = receiver.recv().await {
+            assert!(matches!(frame, UploadFrame::Data(_)));
+        }
+    }
+
     #[test]
     fn rejects_missing_nonloopback_and_poisoned_peer_context() {
         let limiter = Mutex::new(RateLimiter::default());

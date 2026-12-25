@@ -65,3 +65,44 @@ quota, hash source/retour, reconnexion explicite, arrêt/état incertain,
 reopen durable). Aucun réseau autre que sockets localhost éphémères pendant
 les tests. La recette Windows ARM64/x64 et véritable trajet privé traversant
 deux machines, #193/#351, restent PENDING ; pas de GO ni clôture.
+
+
+## Tranche serveur HTTPS locale — transport de flux borné (#328)
+
+Le serveur Linux opt-in n'agrège plus les octets du POST `/v1/upload`
+avec l'extracteur `Bytes`. Après validation des en-têtes (pas de chunked,
+Content-Length exact, maximum 1 Mio inchangé), du bearer vivant et du dossier
+propriétaire (préflight de quota en lecture seule, sans réservation), il lit
+les frames du corps en appliquant une file de capacité
+1 et des morceaux de 64 Kio au plus. Le worker natif unique conserve son
+permis durant la réception. Il écrit un inode anonyme `O_TMPFILE|O_EXCL`
+0600, `nlink=0`, sur le même volume que le répertoire-capacité BlobStore
+privé 0700, sans nom ambiant ni fallback. En cas de système de fichiers
+sans O_TMPFILE ou de préflight refusé, la requête échoue avant écriture.
+Le descripteur est le seul propriétaire (`CLOEXEC`), non publiable par nom
+et automatiquement fermé en fin d'opération. Comme dans le store existant,
+ce modèle suppose le compte OS dédié et exclut une autorité locale hostile
+avec le même UID/root.
+
+La transmission d'un marqueur de fin exige le succès réel du corps et la
+taille déclarée exacte. Une fermeture anticipée, un délai, une erreur de
+frame, une taille dépassée ou un SHA incorrect ne suffit jamais à effectuer
+la réservation ou créer une partie nommée. La réception complète et le SHA
+indépendamment contrôlé autorisent seulement la seconde passe : relecture
+par handle de la preuve anonyme à travers `StorageService::upload` (buffer
+64 Kio, nouvelle validation du bearer vivant, quota, propriétaire et SHA
+avant publication par ID généré côté serveur). Ne pas confondre une réponse
+perdue après cette passe avec un rollback; aucun retry automatique. Aucune
+nouvelle API, route, permission, flag desktop ou serveur LAN. Le client
+Windows existant et ses limites ne changent pas. Le pic sur le stockage
+local est borné par une vérification anonyme de 1 Mio et la partie finale
+en construction de 1 Mio; la réception ne contourne pas le quota final et
+n'alloue jamais un nom persistant de vérification. Pas de prise en charge
+haute capacité, de streaming natif depuis le client desktop, de reprise
+inter-PC ou de recette physique : ces validations restent distinctes.
+
+La recette TLS synthétique couvre réception fragmentée (>3 buffers),
+refus de dossier étranger, quota indisponible et taille annoncée dépassant le plafond avant
+lecture du corps, arrêt au milieu, preuve SHA invalide, absence de parties
+nommées lors de la réception, quota exact encore disponible pour un upload
+valide, publication par ID et SHA identique après réouverture durable.
