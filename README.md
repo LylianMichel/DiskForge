@@ -47,7 +47,7 @@ ont passé l'installation, démarrage/arrêt, désinstallation et réinstallatio
 sur runners Windows éphémères prééquipés (jeton admin). Ce n'est pas une
 installation propre sur compte standard ni un test des packages du commit
 actuel. #42 reste distinct ; [PR #532](https://github.com/LylianMichel/DiskForge/pull/532)
-était ouverte au relevé ; le replay [51844881239](https://github.com/LylianMichel/DiskForge/actions/runs/51844881239) a réussi les deux installations NSIS sur runners prééquipés, sans établir une installation propre ni une restauration réelle.
+est intégrée dans dev après deux replays hébergés réussis ([51844881239](https://github.com/LylianMichel/DiskForge/actions/runs/51844881239) et [51852592651](https://github.com/LylianMichel/DiskForge/actions/runs/51852592651)) sur x64/ARM64, sans établir une installation propre ni une restauration réelle.
 
 - L'exécutable ARM64 de test de la CI V0.4 n'est **pas** un installateur final.
 - Les packages candidats ne sont pas attestés signés tant qu'aucune procédure

@@ -44,6 +44,16 @@ fn child_fingerprint(
         observed.name.as_bytes(),
     ))
 }
+/// Reopened metadata handles can remain usable without listing rights (e.g.
+/// Linux O_PATH). Prove directory enumeration without retaining any child;
+/// some backends defer errors until the first iterator step.
+fn require_listable(directory: &Dir) -> Result<(), FileError> {
+    let mut entries = directory.entries().map_err(io_error)?;
+    if let Some(entry) = entries.next() {
+        entry.map_err(io_error)?;
+    }
+    Ok(())
+}
 impl NativeCatalog {
     pub(crate) fn require_fresh_resume_scope(&self) -> Result<(), FileError> {
         self.checked_root_path()?;
@@ -89,7 +99,27 @@ impl NativeCatalog {
             chain.push(entry);
             next = entry.parent.as_deref();
         }
-        self.open_observed_directory(&data, parent.map(|r| r.id.as_str()))?;
+        // A saved comparison chain can only be reconstructed by listing each
+        // ancestor from the fresh root. A readable leaf behind an execute-only
+        // ancestor is not a restorable location. Check the exact reopened
+        // root and each bounded ancestor through the ordinary no-follow and
+        // identity policy; never reuse an old listing as proof of permission.
+        // Open a new root handle for the permission probe, rather than a clone
+        // of the handle held at original selection (Windows ACL changes need
+        // not revoke access granted to an existing handle). Keep the same
+        // ordinary local-folder policy and exact identity check.
+        let current_root = self.checked_root_path()?;
+        let directory = diskforge_scanner::open_selected_root(current_root)
+            .map_err(|_| FileError::AccessDenied)?;
+        if identity(&directory)? != self.root_identity {
+            return Err(FileError::Unavailable);
+        }
+        require_listable(&directory)?;
+        for entry in chain.iter().rev() {
+            let (directory, _) =
+                self.open_observed_directory(&data, Some(entry.item.entry_ref().id.as_str()))?;
+            require_listable(&directory)?;
+        }
         let mut previous = *root;
         let mut result = Vec::with_capacity(chain.len());
         for entry in chain.into_iter().rev() {

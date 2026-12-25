@@ -18,7 +18,7 @@ ni des releases publiées. La version technique du socle reste `0.1.0`.
   #39 demeure NO-GO : rapport/copie ne sont pas preuve d'un déplacement.
 - S7 / Validation finale : scénarios E2E, refus et audit de confidentialité,
   prévol/installation propre, documentation et grille GO/NO-GO. #40 clos (parcours doublon/copie natif historique).
-  #41–44 ouverts au relevé. PR #532 ouverte, nouveau smoke NSIS x64/ARM64 vert (run 51844881239),
+  #41–44 ouverts au relevé. PR #532 intégrée, deux smoke NSIS x64/ARM64 verts (runs 51844881239 et 51852592651),
   sans assertion de validation d'installation propre. Modules Ultimate
   candidats OFF ; aucun tag ni release.
 

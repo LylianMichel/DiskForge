@@ -1,7 +1,11 @@
 //! Runtime FileForge read-only navigation. The only root authority is a folder
 //! chosen by the trusted native picker. Scan/duplicate selections supply only
 //! navigation hints resolved from a current complete native report on the Rust side.
-use crate::{fileforge::NativeCatalog, visualization, FileFilters, NativeScanState};
+use crate::{
+    fileforge::NativeCatalog,
+    fileforge_session::resume::{PaneSession, ResumeStore, SessionPreview, SessionRevision},
+    visualization, FileFilters, NativeScanState,
+};
 use diskforge_domain::{
     fileforge::{
         EntryRef, FileCatalog, FileError, FileItem, Identifier, ListRequest, MAX_PAGE_ITEMS,
@@ -123,6 +127,44 @@ pub struct LiveResumedSession {
     pub layout: crate::fileforge_session::SessionLayout,
     pub tabs: Vec<Option<EntryReference>>,
     pub right: Option<EntryReference>,
+    pub tab_sessions: Vec<PaneSession<EntryReference>>,
+    pub right_session: Option<PaneSession<EntryReference>>,
+}
+fn domain_pane(pane: &PaneSession<EntryReference>) -> Result<PaneSession<EntryRef>, String> {
+    // Reject oversized renderer-shaped input before conversion or catalog access.
+    if pane.history.is_empty()
+        || pane.history.len() > diskforge_domain::fileforge::MAX_NAV_HISTORY
+        || pane.cursor >= pane.history.len()
+        || pane.favorites.len() > diskforge_domain::fileforge::MAX_BOOKMARKS
+    {
+        return Err("Session FileForge incohérente.".into());
+    }
+    Ok(PaneSession {
+        history: pane
+            .history
+            .iter()
+            .map(|reference| reference.as_ref().map(EntryReference::domain).transpose())
+            .collect::<Result<_, _>>()
+            .map_err(message)?,
+        cursor: pane.cursor,
+        favorites: pane
+            .favorites
+            .iter()
+            .map(EntryReference::domain)
+            .collect::<Result<_, _>>()
+            .map_err(message)?,
+    })
+}
+fn live_pane(pane: &PaneSession<EntryRef>) -> PaneSession<EntryReference> {
+    PaneSession {
+        history: pane
+            .history
+            .iter()
+            .map(|reference| reference.as_ref().map(Into::into))
+            .collect(),
+        cursor: pane.cursor,
+        favorites: pane.favorites.iter().map(Into::into).collect(),
+    }
 }
 #[derive(Default)]
 struct Session {
@@ -239,9 +281,10 @@ impl NativeFileForgeState {
                 .collect())
         })
     }
-    /// Native service candidate only. Every tab pointer is looked up against
-    /// this exact currently held selection, not interpreted as a path or grant.
-    pub fn save_resume_session(
+    /// Compatibility for older native fixtures only; the full session entry
+    /// point below is the only production persistence candidate.
+    #[cfg(test)]
+    pub(crate) fn save_resume_session(
         &self,
         store: &crate::fileforge_session::resume::ResumeStore,
         app_dir: &Path,
@@ -266,6 +309,55 @@ impl NativeFileForgeState {
             .map_err(message)?;
         self.with_catalog(root_id, |catalog| {
             Ok(store.save_selected(app_dir, catalog, layout, &tabs, right))
+        })?
+    }
+    /// The future trusted native chooser can preview/clear structural state only
+    /// when the previous root is closed and no picker is in progress. This
+    /// lock also excludes a concurrent selection while the store is read.
+    pub fn preview_workspace_session(
+        &self,
+        store: &ResumeStore,
+        app_dir: &Path,
+    ) -> Result<Option<SessionPreview>, String> {
+        let session = self.lock()?;
+        if session.selecting || session.catalog.is_some() {
+            return Err("Fermez la sélection FileForge avant la reprise.".into());
+        }
+        store.preview_workspace(app_dir)
+    }
+    pub fn clear_workspace_session(
+        &self,
+        store: &ResumeStore,
+        app_dir: &Path,
+    ) -> Result<(), String> {
+        let session = self.lock()?;
+        if session.selecting || session.catalog.is_some() {
+            return Err("Fermez la sélection FileForge avant d’effacer la session.".into());
+        }
+        store.clear(app_dir)
+    }
+    /// Persist full pane snapshots from this exact selected root only. No path,
+    /// saved root ID, history authority or operation request is accepted.
+    pub fn save_workspace_session(
+        &self,
+        store: &ResumeStore,
+        app_dir: &Path,
+        root_id: &str,
+        layout: crate::fileforge_session::SessionLayout,
+        tabs: &[PaneSession<EntryReference>],
+        right: Option<PaneSession<EntryReference>>,
+    ) -> Result<(), String> {
+        layout.validate()?;
+        if tabs.len() != layout.tabs.len() || right.is_some() != layout.right_mode.is_some() {
+            return Err("Session FileForge incohérente.".into());
+        }
+        let tabs = tabs
+            .iter()
+            .map(domain_pane)
+            .collect::<Result<Vec<_>, _>>()?;
+        let right = right.as_ref().map(domain_pane).transpose()?;
+        self.with_catalog(root_id, |catalog| {
+            Ok(store.save_workspace(app_dir, catalog, layout, &tabs, right))
         })?
     }
     pub fn close(&self, root_id: String) -> Result<(), String> {
@@ -310,6 +402,7 @@ impl NativeSelectionPermit {
         selected_root: &Path,
         store: &crate::fileforge_session::resume::ResumeStore,
         app_dir: &Path,
+        expected: &SessionRevision,
     ) -> Result<LiveResumedSession, String> {
         {
             let session = self.state.lock()?;
@@ -319,7 +412,7 @@ impl NativeSelectionPermit {
         }
         let catalog = NativeCatalog::from_selected_root(selected_root).map_err(message)?;
         let resumed = store
-            .restore_selected(app_dir, catalog)?
+            .restore_workspace(app_dir, catalog, expected)?
             .ok_or("Aucune session FileForge enregistrée.")?;
         let output = LiveResumedSession {
             root_id: resumed.catalog.root_id().as_str().into(),
@@ -330,6 +423,8 @@ impl NativeSelectionPermit {
                 .map(|r| r.as_ref().map(Into::into))
                 .collect(),
             right: resumed.right.as_ref().map(Into::into),
+            tab_sessions: resumed.tab_sessions.iter().map(live_pane).collect(),
+            right_session: resumed.right_session.as_ref().map(live_pane),
         };
         let mut session = self.state.lock()?;
         if !session.selecting || session.catalog.is_some() {

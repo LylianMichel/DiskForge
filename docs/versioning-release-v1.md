@@ -163,7 +163,7 @@ le README et le changelog ; conserver bêta si un défaut bloquant demeure.
 | x64, artefact CI 17722686439 | `FB2CA417A14B9AB8372CA8FD06C6A9715177DD927BD576295B502C521F19483C` | Windows build 26100 ; application installée conforme au hash NSIS attendu (transformation Tauri 2.13.1), fenêtre observée, arrêt gracieux, désinstallation/réinstallation et sentinelles inchangées. |
 | ARM64, artefact CI 17721074705 | `76E4A22BE3B40AE82EE90EF58C088751E019A3A8700288E1DE99BA4E3E38F8D1` | Windows build 26200 ; mêmes contrôles et mêmes limites, hash installé distinct du binaire pré-bundle. |
 
-Les deux runners étaient prééquipés, jeton admin même si installation utilisateur courant, sentinelles synthétiques. Ne pas inscrire ces artefacts comme candidats finaux dans le JSON. [PR #532](https://github.com/LylianMichel/DiskForge/pull/532) ouverte à la date du relevé : replay du smoke hébergé [51844881239](https://github.com/LylianMichel/DiskForge/actions/runs/51844881239) x64/ARM64 réussi (installation, lancement, arrêt, désinstallation, réinstallation et sentinelles), pas preuve Windows vierge ou restauration réelle. Une nouvelle preuve est nécessaire par arch sur le commit de la release.
+Les deux runners étaient prééquipés, jeton admin même si installation utilisateur courant, sentinelles synthétiques. Ne pas inscrire ces artefacts comme candidats finaux dans le JSON. [PR #532](https://github.com/LylianMichel/DiskForge/pull/532) intégrée dans dev après deux replays du smoke hébergé [51844881239](https://github.com/LylianMichel/DiskForge/actions/runs/51844881239) et [51852592651](https://github.com/LylianMichel/DiskForge/actions/runs/51852592651) x64/ARM64 réussis (installation, lancement, arrêt, désinstallation, réinstallation et sentinelles), pas preuve Windows vierge ou restauration réelle. Une nouvelle preuve est nécessaire par arch sur le commit de la release.
 
 ### État P07 (issues GitHub consultées au relevé)
 
@@ -172,7 +172,7 @@ Les deux runners étaient prééquipés, jeton admin même si installation utili
 | #1–38 | 38 clos selon GitHub (y compris #35 après #529). Les preuves historiques et limites demeurent dans les tickets. |
 | #39 | Ouvert : rapport préparé, critère littéral déplacement réel non prouvé ; décision du développeur requise. |
 | #40 | Clos : recette doublon/copie historique ARM64 sur 32 octets, source préservée. |
-| #41 | Ouvert : contrôles statiques vert, pas d'audit exhaustif ni arbitrage humain. |
+| #41 | Ouvert : contrôles statiques verts, refus fichier verrouillé testé en CI Windows par #533 ([51854661045](https://github.com/LylianMichel/DiskForge/actions/runs/51854661045)) ; pas d’audit exhaustif ni arbitrage humain. |
 | #42 | Ouvert : replay hébergé PR #532 ; VM propre/compte standard/artefacts actuels restent non attestés. |
 | #43 | Ouvert : documents actualisés ; dépendance #42 et vérification des droits/installation non satisfaites. |
 | #44 | Ouvert : demande de décision future, aucune publication. |
