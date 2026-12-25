@@ -27,11 +27,12 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer},
     ServerConfig,
 };
+use rustls_pki_types::pem::SectionKind;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use std::{
-    io::{Cursor, Seek, SeekFrom, Write},
+    io::{Seek, SeekFrom, Write},
     net::{Ipv4Addr, SocketAddr},
     path::Path,
     sync::{Arc, Mutex},
@@ -463,33 +464,46 @@ fn tls_config(cert: &Path, key: &Path) -> Result<ServerConfig, LoopbackError> {
     let cert = read_transport_material(cert).map_err(|_| LoopbackError::Refused)?;
     let key = read_transport_material(key).map_err(|_| LoopbackError::Refused)?;
     let mut certs = Vec::<CertificateDer<'static>>::new();
-    for item in rustls_pemfile::read_all(&mut Cursor::new(cert.as_slice())) {
-        match item.map_err(|_| LoopbackError::Refused)? {
-            rustls_pemfile::Item::X509Certificate(cert) => certs.push(cert),
+    for item in crate::transport_pem::sections(cert.as_slice()) {
+        let (kind, der) = item.map_err(|_| LoopbackError::Refused)?;
+        match kind {
+            SectionKind::Certificate => certs.push(CertificateDer::from(der.into_vec())),
             _ => return Err(LoopbackError::Refused),
         }
         if certs.len() > 4 {
             return Err(LoopbackError::Refused);
         }
     }
-    let mut private: Option<PrivateKeyDer<'static>> = None;
-    for item in rustls_pemfile::read_all(&mut Cursor::new(key.as_slice())) {
-        let k = match item.map_err(|_| LoopbackError::Refused)? {
-            rustls_pemfile::Item::Pkcs1Key(k) => PrivateKeyDer::Pkcs1(k),
-            rustls_pemfile::Item::Pkcs8Key(k) => PrivateKeyDer::Pkcs8(k),
-            rustls_pemfile::Item::Sec1Key(k) => PrivateKeyDer::Sec1(k),
+    // Keep the first candidate guarded until the *entire* PEM is parsed and
+    // exactly one permitted key is established. A malformed trailing section,
+    // mixed material or duplicate key drops and zeroizes all decoded candidates.
+    let mut private = None;
+    for item in crate::transport_pem::sections(key.as_slice()) {
+        let (kind, der) = item.map_err(|_| LoopbackError::Refused)?;
+        match kind {
+            SectionKind::RsaPrivateKey | SectionKind::PrivateKey | SectionKind::EcPrivateKey => {}
             _ => return Err(LoopbackError::Refused),
-        };
-        if private.replace(k).is_some() {
+        }
+        if private.is_some() {
             return Err(LoopbackError::Refused);
         }
+        private = Some((kind, der));
     }
+    let (kind, der) = private.ok_or(LoopbackError::Refused)?;
     let mut config =
         ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|_| LoopbackError::Refused)?
             .with_no_client_auth()
-            .with_single_cert(certs, private.ok_or(LoopbackError::Refused)?)
+            .with_single_cert(
+                certs,
+                match kind {
+                    SectionKind::RsaPrivateKey => PrivateKeyDer::Pkcs1(der.into_vec().into()),
+                    SectionKind::PrivateKey => PrivateKeyDer::Pkcs8(der.into_vec().into()),
+                    SectionKind::EcPrivateKey => PrivateKeyDer::Sec1(der.into_vec().into()),
+                    _ => return Err(LoopbackError::Refused),
+                },
+            )
             .map_err(|_| LoopbackError::Refused)?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(config)
