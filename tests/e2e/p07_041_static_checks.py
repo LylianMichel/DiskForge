@@ -109,6 +109,17 @@ def main():
     for event_owner in ("webview", "window"):
         require(re.search(r"if commands::fileforge_queue::QUEUE_RUNTIME_ALLOWED\s*\{\s*if let Some\(state\) = " + event_owner + r"\.try_state::<QueueOwner>\(\)", handler),
                 "file candidate : aucun accès au propriétaire dormant depuis le cycle de vie")
+    layout_ipc = {"fileforge_session::fileforge_layout_load", "fileforge_session::fileforge_layout_save", "fileforge_session::fileforge_layout_clear"}
+    require({name for name in registered if name.startswith("fileforge_session::")} == layout_ipc,
+            "session FileForge : les trois IPC de disposition restent seuls autorisés")
+    resume_symbols = ("ResumeStore", "save_resume_session", "finish_resume", "restore_selected", "fileforge-session.sqlite3")
+    # Native resume remains dormant until privacy/Windows/interaction review.
+    for path in (ROOT / "src-tauri/src").rglob("*.rs"):
+        require(not any(symbol in path.read_text(encoding="utf-8") for symbol in resume_symbols),
+                f"session FileForge candidate : accès Tauri interdit ({path.relative_to(ROOT)})")
+    for path in (ROOT / "src").rglob("*.ts*"):
+        require(not any(symbol in path.read_text(encoding="utf-8") for symbol in resume_symbols),
+                f"session FileForge candidate : accès renderer interdit ({path.relative_to(ROOT)})")
     scheduled = (command_root / "scheduled_backup.rs").read_text(encoding="utf-8")
     require("const SCHEDULED_BACKUP_RUNTIME_ALLOWED: bool = false;" in scheduled,
             "sauvegarde planifiée candidate : activation interdite sans revue")

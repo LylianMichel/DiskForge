@@ -17,6 +17,21 @@ const MAX_DB: u64 = 256 * 1024;
 const SQL: &str = "CREATE TABLE layout(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL CHECK(length(CAST(payload AS BLOB)) BETWEEN 1 AND 256)) STRICT";
 const ERR: &str = "Disposition FileForge locale indisponible ou invalide.";
 
+// A private fixed-schema descriptor, never selected by the renderer. The
+// existing layout file/schema remain exactly unchanged.
+#[derive(Copy, Clone)]
+struct StoreSpec {
+    file: &'static str,
+    schema: &'static str,
+    max_payload: usize,
+}
+const LAYOUT_SPEC: StoreSpec = StoreSpec {
+    file: FILE,
+    schema: SQL,
+    max_payload: MAX_PAYLOAD,
+};
+pub mod resume;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LayoutMode {
@@ -45,7 +60,7 @@ fn required_optional_mode<'de, D: serde::Deserializer<'de>>(
 }
 
 impl SessionLayout {
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if self.version != VERSION
             || self.tabs.is_empty()
             || self.tabs.len() > MAX_TABS
@@ -97,7 +112,7 @@ fn ordinary(path: &Path, directory: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn prepare_directory(dir: &Path, create: bool) -> Result<bool, String> {
+fn prepare_directory(dir: &Path, create: bool, spec: StoreSpec) -> Result<bool, String> {
     if !dir.is_absolute() {
         return Err(ERR.into());
     }
@@ -126,18 +141,23 @@ fn prepare_directory(dir: &Path, create: bool) -> Result<bool, String> {
     }
     ordinary(dir, true)?;
     for suffix in ["-journal", "-wal", "-shm"] {
-        if exists(&dir.join(format!("{FILE}{suffix}")))? {
+        if exists(&dir.join(format!("{}{suffix}", spec.file)))? {
             return Err(ERR.into());
         }
     }
     Ok(true)
 }
 
-fn open(dir: &Path, write: bool, create: bool) -> Result<Option<(Connection, fs::File)>, String> {
-    if !prepare_directory(dir, create)? {
+fn open(
+    dir: &Path,
+    write: bool,
+    create: bool,
+    spec: StoreSpec,
+) -> Result<Option<(Connection, fs::File)>, String> {
+    if !prepare_directory(dir, create, spec)? {
         return Ok(None);
     }
-    let path = dir.join(FILE);
+    let path = dir.join(spec.file);
     let created = if exists(&path)? {
         ordinary(&path, false)?;
         false
@@ -231,7 +251,7 @@ fn open(dir: &Path, write: bool, create: bool) -> Result<Option<(Connection, fs:
         if objects != 0 {
             return Err(ERR.into());
         }
-        tx.execute_batch(&format!("{SQL}; PRAGMA user_version=1;"))
+        tx.execute_batch(&format!("{}; PRAGMA user_version=1;", spec.schema))
             .map_err(err)?;
         tx.commit().map_err(err)?;
     } else if version != VERSION {
@@ -255,7 +275,7 @@ fn open(dir: &Path, write: bool, create: bool) -> Result<Option<(Connection, fs:
         let rows = q.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(err)?
     };
-    if actual != [SQL] {
+    if actual != [spec.schema] {
         return Err(ERR.into());
     }
     let integrity: String = conn
@@ -281,7 +301,7 @@ fn open(dir: &Path, write: bool, create: bool) -> Result<Option<(Connection, fs:
     Ok(Some((conn, guard)))
 }
 
-fn read(conn: &Connection) -> Result<Option<SessionLayout>, String> {
+fn read_payload(conn: &Connection, spec: StoreSpec) -> Result<Option<String>, String> {
     let count: i64 = conn
         .query_row("SELECT count(*) FROM layout", [], |r| r.get(0))
         .map_err(err)?;
@@ -291,7 +311,7 @@ fn read(conn: &Connection) -> Result<Option<SessionLayout>, String> {
     let row: Option<(i64, Option<String>)> = conn
         .query_row(
             "SELECT length(CAST(payload AS BLOB)), CASE WHEN length(CAST(payload AS BLOB)) <= ?1 THEN payload ELSE NULL END FROM layout WHERE id=1",
-            params![MAX_PAYLOAD as i64],
+            params![spec.max_payload as i64],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional().map_err(err)?;
@@ -304,6 +324,12 @@ fn read(conn: &Connection) -> Result<Option<SessionLayout>, String> {
     if length <= 0 || length as usize != payload.len() {
         return Err(ERR.into());
     }
+    Ok(Some(payload))
+}
+fn read(conn: &Connection) -> Result<Option<SessionLayout>, String> {
+    let Some(payload) = read_payload(conn, LAYOUT_SPEC)? else {
+        return Ok(None);
+    };
     let layout: SessionLayout = serde_json::from_str(&payload).map_err(err)?;
     layout.validate()?;
     Ok(Some(layout))
@@ -319,7 +345,7 @@ pub struct LayoutStore {
 impl LayoutStore {
     pub fn load(&self, app_dir: &Path) -> Result<Option<SessionLayout>, String> {
         let _lock = self.lock.lock().map_err(err)?;
-        let Some((conn, _guard)) = open(app_dir, false, false)? else {
+        let Some((conn, _guard)) = open(app_dir, false, false, LAYOUT_SPEC)? else {
             return Ok(None);
         };
         read(&conn)
@@ -332,7 +358,7 @@ impl LayoutStore {
             return Err(ERR.into());
         }
         let _lock = self.lock.lock().map_err(err)?;
-        let (mut conn, _guard) = open(app_dir, true, true)?.ok_or(ERR)?;
+        let (mut conn, _guard) = open(app_dir, true, true, LAYOUT_SPEC)?.ok_or(ERR)?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(err)?;
@@ -347,7 +373,7 @@ impl LayoutStore {
 
     pub fn clear(&self, app_dir: &Path) -> Result<(), String> {
         let _lock = self.lock.lock().map_err(err)?;
-        let Some((mut conn, _guard)) = open(app_dir, true, false)? else {
+        let Some((mut conn, _guard)) = open(app_dir, true, false, LAYOUT_SPEC)? else {
             return Ok(());
         };
         let tx = conn
