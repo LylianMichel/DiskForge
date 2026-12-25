@@ -79,6 +79,20 @@ jobs:
           cargo +stable test --locked --manifest-path crates/diskforge-scanner/Cargo.toml -- --nocapture
           cargo +stable test --locked --manifest-path crates/diskforge-native/Cargo.toml
 
+      # Explicit diagnostic PR only; no extra work on ordinary PRs or pushes.
+      # The earlier standard tests populate the existing Cargo registry cache.
+      - name: P29-037 - paquet Linux privé (fixture opt-in)
+        if: github.event_name == 'pull_request' && github.repository == 'LylianMichel/DiskForge' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/homecloud-package-350' && github.base_ref == 'dev'
+        timeout-minutes: 12
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          if [ "$GITHUB_ACTIONS" != true ] || [ "$RUNNER_OS" != Linux ] || [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then
+            echo "REFUS : fixture paquet autorisée uniquement sur runner Linux hébergé"; exit 1
+          fi
+          python3 scripts/homecloud-local-package-smoke.py
+
       - name: Tester le contrat d'inventaire des applications
         run: cargo +stable test --locked --manifest-path crates/diskforge-native/Cargo.toml --features application-inventory --lib application_inventory::tests
 
