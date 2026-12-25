@@ -31,6 +31,7 @@ pub async fn fileforge_search_enable(
 #[tauri::command]
 pub async fn fileforge_search_query(
     request: SearchQuery,
+    job_id: u64,
     search: State<'_, NativeFileForgeSearchState>,
     fileforge: State<'_, NativeFileForgeState>,
     scans: State<'_, NativeScanState>,
@@ -40,7 +41,7 @@ pub async fn fileforge_search_query(
         fileforge.inner().clone(),
         scans.inner().clone(),
     );
-    tauri::async_runtime::spawn_blocking(move || search.query(request, &fileforge, &scans))
+    tauri::async_runtime::spawn_blocking(move || search.query(request, job_id, &fileforge, &scans))
         .await
         .map_err(|_| "Recherche interrompue.".to_owned())?
 }
@@ -95,4 +96,16 @@ pub async fn fileforge_search_clear(
     tauri::async_runtime::spawn_blocking(move || search.clear(scope))
         .await
         .map_err(|_| "Effacement de la projection interrompu.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn fileforge_search_cancel(
+    scope: SearchScope,
+    job_id: u64,
+    search: State<'_, NativeFileForgeSearchState>,
+) -> Result<(), String> {
+    let search = search.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || search.cancel(scope, job_id))
+        .await
+        .map_err(|_| "Annulation de la recherche interrompue.".to_owned())?
 }

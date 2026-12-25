@@ -52,6 +52,10 @@ fn same_scan_index_parity_exclusions_and_revoke() {
     let scans = NativeScanState::default();
     let ff = NativeFileForgeState::default();
     let state = NativeFileForgeSearchState::default();
+    let next_job = || {
+        static JOB: AtomicU64 = AtomicU64::new(1);
+        JOB.fetch_add(1, Ordering::Relaxed)
+    };
     let id = scan(&scans, &f);
     assert!(state.enable("forged".into(), id, &ff, &scans).is_err());
     let root = ff
@@ -72,7 +76,9 @@ fn same_scan_index_parity_exclusions_and_revoke() {
         filters: filters.clone(),
     };
     let reference = scans.files(id, "path-asc", 0, false, &filters).unwrap();
-    let initial = state.query(query(scope.clone()), &ff, &scans).unwrap();
+    let initial = state
+        .query(query(scope.clone()), next_job(), &ff, &scans)
+        .unwrap();
     assert_eq!(initial.page.total, reference.total);
     assert_eq!(
         initial
@@ -94,8 +100,12 @@ fn same_scan_index_parity_exclusions_and_revoke() {
         .set_exclusion(scope.clone(), index, true, &ff, &scans)
         .unwrap();
     assert_ne!(scope, next);
-    assert!(state.query(query(scope.clone()), &ff, &scans).is_err());
-    let excluded = state.query(query(next.clone()), &ff, &scans).unwrap();
+    assert!(state
+        .query(query(scope.clone()), next_job(), &ff, &scans)
+        .is_err());
+    let excluded = state
+        .query(query(next.clone()), next_job(), &ff, &scans)
+        .unwrap();
     assert_eq!(excluded.page.total, 2);
     assert!(excluded
         .page
@@ -112,7 +122,7 @@ fn same_scan_index_parity_exclusions_and_revoke() {
         .unwrap();
     assert_eq!(
         state
-            .query(query(next.clone()), &ff, &scans)
+            .query(query(next.clone()), next_job(), &ff, &scans)
             .unwrap()
             .page
             .total,
@@ -126,7 +136,7 @@ fn same_scan_index_parity_exclusions_and_revoke() {
         3
     );
     state.clear(next.clone()).unwrap();
-    assert!(state.query(query(next), &ff, &scans).is_err());
+    assert!(state.query(query(next), next_job(), &ff, &scans).is_err());
     assert_eq!(
         scans
             .files(id, "path-asc", 0, false, &filters)
@@ -144,6 +154,10 @@ fn same_root_live_only_no_reuse_after_cache_or_reselection() {
     let scans = NativeScanState::default();
     let ff = NativeFileForgeState::default();
     let state = NativeFileForgeSearchState::default();
+    let next_job = || {
+        static JOB: AtomicU64 = AtomicU64::new(1);
+        JOB.fetch_add(1, Ordering::Relaxed)
+    };
     let id = scan(&scans, &f);
     let wrong = ff
         .begin_selection()
@@ -167,7 +181,7 @@ fn same_root_live_only_no_reuse_after_cache_or_reselection() {
     };
     assert_eq!(
         state
-            .query(query(scope.clone()), &ff, &scans)
+            .query(query(scope.clone()), next_job(), &ff, &scans)
             .unwrap()
             .page
             .total,
@@ -176,7 +190,7 @@ fn same_root_live_only_no_reuse_after_cache_or_reselection() {
     let db = dbdir.0.join("fixture.sqlite3");
     scans.save_cache(id, &db).unwrap();
     let cached = scans.load_cache(&db).unwrap().unwrap();
-    assert!(state.query(query(scope), &ff, &scans).is_err());
+    assert!(state.query(query(scope), next_job(), &ff, &scans).is_err());
     assert!(state
         .enable(right.root_id.clone(), cached.scan_id, &ff, &scans)
         .is_err());
@@ -187,20 +201,20 @@ fn same_root_live_only_no_reuse_after_cache_or_reselection() {
         .unwrap()
         .finish(&f.0, None, &scans)
         .unwrap();
-    assert!(state.query(query(live), &ff, &scans).is_err());
+    assert!(state.query(query(live), next_job(), &ff, &scans).is_err());
     let latest = state
         .enable(replacement.root_id, fresh, &ff, &scans)
         .unwrap();
     assert_eq!(
         state
-            .query(query(latest.clone()), &ff, &scans)
+            .query(query(latest.clone()), next_job(), &ff, &scans)
             .unwrap()
             .page
             .total,
         1
     );
     let _next = scan(&scans, &other);
-    assert!(state.query(query(latest), &ff, &scans).is_err());
+    assert!(state.query(query(latest), next_job(), &ff, &scans).is_err());
 }
 
 #[test]
@@ -216,6 +230,10 @@ fn bounded_pages_exclusions_and_unknown_wire_fields() {
     let scans = NativeScanState::default();
     let ff = NativeFileForgeState::default();
     let state = NativeFileForgeSearchState::default();
+    let next_job = || {
+        static JOB: AtomicU64 = AtomicU64::new(1);
+        JOB.fetch_add(1, Ordering::Relaxed)
+    };
     let id = scan(&scans, &f);
     let known = ff
         .begin_selection()
@@ -230,11 +248,11 @@ fn bounded_pages_exclusions_and_unknown_wire_fields() {
         filters: FileFilters::default(),
     };
     let first = state
-        .query(query(scope.clone(), 0), &ff, &scans)
+        .query(query(scope.clone(), 0), next_job(), &ff, &scans)
         .unwrap()
         .page;
     let second = state
-        .query(query(scope.clone(), 1), &ff, &scans)
+        .query(query(scope.clone(), 1), next_job(), &ff, &scans)
         .unwrap()
         .page;
     assert_eq!(
@@ -277,7 +295,7 @@ fn bounded_pages_exclusions_and_unknown_wire_fields() {
     assert!(state.clear(initial).is_err()); // old revocation cannot clear a newer scope
     assert_eq!(
         state
-            .query(query(scope.clone(), 0), &ff, &scans)
+            .query(query(scope.clone(), 0), next_job(), &ff, &scans)
             .unwrap()
             .page
             .total,

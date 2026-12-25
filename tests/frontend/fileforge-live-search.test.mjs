@@ -10,7 +10,7 @@ test("Recherche FileForge native : opt-in, même scan, exclusions révisent le s
   for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"]) Object.defineProperty(globalThis,name,{value:dom.window[name], configurable:true});
   globalThis.IS_REACT_ACT_ENVIRONMENT=true;
   const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
-  let reactRoot, revision=1, excluded=false, enableCalls=0, queryCalls=[], directoryCalls=0, cleared=0;
+  let reactRoot, revision=1, excluded=false, enableCalls=0, queryCalls=[], jobIds=[], directoryCalls=0, cleared=0;
   const scan={scan_id:7,root:"X:/chosen",status:"completed",complete:true,file_count:2,entry_count:3,logical_bytes:10,allocated_bytes:null,issue_count:0,issues:[],entries:[],visualization:{folders:[],types:[]},cached:false};
   const item={path:"X:/chosen/docs/épreuve.txt",size:5,mtime:null};
   const token=()=>({root_id:"root-12",scan_id:7,revision});
@@ -28,7 +28,8 @@ test("Recherche FileForge native : opt-in, même scan, exclusions révisent le s
     },
     fileForgeSearchApi:{
       async enable(rootId,scanId){enableCalls++;assert.equal(rootId,"root-12");assert.equal(scanId,7);return token();},
-      async query(request){assert.deepEqual(request.scope,token());queryCalls.push(request);return {scope:token(),page:{scan_id:7,total:excluded?0:1,page:request.page,page_size:100,files:excluded?[]:[item]}};},
+      async query(request,jobId){assert.deepEqual(request.scope,token());queryCalls.push(request);jobIds.push(jobId);return {scope:token(),page:{scan_id:7,total:excluded?0:1,page:request.page,page_size:100,files:excluded?[]:[item]}};},
+      async cancel(){throw Error("Unexpected cancel");},
       async directories(scope,page){directoryCalls++;assert.deepEqual(scope,token());return {scope:token(),page,page_size:50,total:1,items:[{index:4,display_path:"X:/chosen/docs",excluded}]};},
       async setExclusion(scope,index,flag){assert.deepEqual(scope,token());assert.equal(index,4);excluded=flag;revision++;return token();},
       async clear(scope){assert.deepEqual(scope,token());cleared++;},
@@ -64,10 +65,86 @@ test("Recherche FileForge native : opt-in, même scan, exclusions révisent le s
     assert.ok(!panel().textContent.includes("épreuve.txt"));
     await act(async()=>form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
     assert.equal(queryCalls.at(-1).scope.revision,2);
+    assert.deepEqual(jobIds,[1,2]);
     assert.ok(panel().textContent.includes("Aucun résultat"));
     await click("Effacer et désactiver la recherche",panel());
     assert.equal(cleared,1);
     assert.ok(!panel().textContent.includes("X:/chosen/docs"));
     assert.equal(enableCalls,1);
+  }finally{if(reactRoot)await act(async()=>reactRoot.unmount());await server.close();dom.window.close();}
+});
+
+test("Recherche native : annulation exacte, réponse tardive ignorée et nouvelle recherche",async()=>{
+  const dom=new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>",{url:"http://localhost"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"]) Object.defineProperty(globalThis,name,{value:dom.window[name], configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  let reactRoot, finishQuery, acknowledge, requests=[], cancelCalls=[];
+  const scope={root_id:"root-12",scan_id:7,revision:1};
+  const scan={scan_id:7,status:"completed",complete:true,cached:false};
+  const response=(id,path)=>({scope,page:{scan_id:7,total:1,page:0,page_size:100,files:[{path,size:id,mtime:null}]}});
+  const adapter={
+    async enable(){return scope;},
+    query(request,id){
+      requests.push([request,id]);
+      if(id===1||id===3)return new Promise(resolve=>{finishQuery=resolve;});
+      return Promise.resolve(response(id,"X:/fixture/current.txt"));
+    },
+    cancel(s,id){
+      cancelCalls.push([s,id]);
+      return new Promise((resolve,reject)=>{acknowledge=id===3?reject:resolve;});
+    },
+    async clear(){},
+  };
+  const button=label=>Array.from(document.querySelectorAll("button")).find(b=>b.textContent.includes(label));
+  const click=async label=>{const b=button(label);assert.ok(b,label);assert.equal(b.disabled,false);await act(async()=>b.click());};
+  const submit=async()=>await act(async()=>document.querySelector("form").dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
+  try{
+    const {NativeFileForgeSearch}=await server.ssrLoadModule("/src/stitch/NativeFileForgeSearch.tsx");
+    reactRoot=createRoot(document.getElementById("root"));
+    await act(async()=>reactRoot.render(React.createElement(NativeFileForgeSearch,{api:adapter,rootId:scope.root_id,report:scan})));
+    await click("Activer la recherche FileForge");
+    await submit();
+    assert.equal(requests[0][1],1);
+    assert.ok(document.body.textContent.includes("récursives en cours"));
+    assert.equal(button("Rechercher dans le scan").disabled,true);
+    await click("Annuler la recherche");
+    assert.deepEqual(cancelCalls,[[scope,1]]);
+    assert.equal(button("Annuler la recherche").disabled,true);
+    assert.ok(document.body.textContent.includes("Annulation demandée"));
+    // Deliberately deliver successful metadata after cancellation. No rows
+    // may appear, even if the native cancel acknowledgement is still pending.
+    await act(async()=>finishQuery(response(1,"X:/fixture/stale.txt")));
+    assert.ok(!document.body.textContent.includes("stale.txt"));
+    assert.equal(button("Rechercher dans le scan").disabled,true);
+    await act(async()=>acknowledge());
+    assert.ok(document.body.textContent.includes("Recherche annulée"));
+    assert.equal(button("Rechercher dans le scan").disabled,false);
+    await submit();
+    assert.equal(requests[1][1],2);
+    assert.ok(document.body.textContent.includes("current.txt"));
+    await submit();
+    assert.ok(!document.body.textContent.includes("current.txt"));
+    await click("Annuler la recherche");
+    await act(async()=>acknowledge(Error("cancel unavailable")));
+    await act(async()=>finishQuery(response(3,"X:/fixture/refused.txt")));
+    assert.ok(document.body.textContent.includes("Annulation non confirmée"));
+    assert.ok(!document.body.textContent.includes("refused.txt"));
+    assert.equal(button("Rechercher dans le scan").disabled,false);
+    assert.deepEqual(cancelCalls,[[scope,1],[scope,3]]);
+    // Switching adapters with the same root and scan has to revoke the old
+    // renderer authority. Receipt of an old pending invocation cannot
+    // populate the freshly mounted scope.
+    let oldLate, clears=0;
+    const former={...adapter,query:()=>new Promise(resolve=>{oldLate=resolve;}),clear:async s=>{assert.deepEqual(s,scope);clears++;}};
+    await act(async()=>reactRoot.render(React.createElement(NativeFileForgeSearch,{api:former,rootId:scope.root_id,report:scan})));
+    await click("Activer la recherche FileForge");
+    await submit();
+    const replacement={...adapter};
+    await act(async()=>reactRoot.render(React.createElement(NativeFileForgeSearch,{api:replacement,rootId:scope.root_id,report:scan})));
+    assert.equal(clears,1);
+    await act(async()=>oldLate(response(99,"X:/fixture/stale-adapter.txt")));
+    assert.ok(button("Activer la recherche FileForge"));
+    assert.ok(!document.body.textContent.includes("stale-adapter.txt"));
   }finally{if(reactRoot)await act(async()=>reactRoot.unmount());await server.close();dom.window.close();}
 });

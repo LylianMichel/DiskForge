@@ -9,11 +9,41 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     path::{Component, Path},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
 };
 
 const DIRECTORY_PAGE_SIZE: usize = 50;
 const MAX_EXCLUSIONS: usize = 64;
+const CANCELLED: &str = "Recherche FileForge annulée.";
+const BUSY: &str = "Une recherche FileForge est déjà en cours.";
+
+#[derive(Clone)]
+struct QueryJob {
+    id: u64,
+    cancelled: Arc<AtomicBool>,
+}
+impl QueryJob {
+    fn check(&self) -> Result<(), String> {
+        if self.cancelled.load(Ordering::Acquire) {
+            Err(CANCELLED.into())
+        } else {
+            Ok(())
+        }
+    }
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+fn valid_job(id: u64) -> Result<(), String> {
+    if id == 0 || crate::js_number(id).is_none() {
+        Err("Identifiant de recherche invalide.".into())
+    } else {
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -54,6 +84,47 @@ pub struct DirectoryChoices {
 struct Binding {
     scope: SearchScope,
     exclusions: BTreeSet<usize>,
+    last_job: u64,
+    active: Option<QueryJob>,
+}
+impl Binding {
+    fn require_idle(&self) -> Result<(), String> {
+        if self.active.is_some() {
+            Err(BUSY.into())
+        } else {
+            Ok(())
+        }
+    }
+    fn start(&mut self, id: u64) -> Result<QueryJob, String> {
+        valid_job(id)?;
+        self.require_idle()?;
+        if id <= self.last_job {
+            return Err("Recherche FileForge absente ou obsolète.".into());
+        }
+        let job = QueryJob {
+            id,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        };
+        self.last_job = id;
+        self.active = Some(job.clone());
+        Ok(job)
+    }
+    fn cancel(&mut self, id: u64) -> Result<(), String> {
+        valid_job(id)?;
+        if let Some(active) = &self.active {
+            if active.id != id {
+                return Err("Recherche FileForge absente ou obsolète.".into());
+            }
+            active.cancel();
+        } else if id >= self.last_job {
+            // Cancellation can reach the host before the query IPC. Tombstone
+            // this identifier without allocation: its late start is refused.
+            self.last_job = id;
+        } else {
+            return Err("Recherche FileForge absente ou obsolète.".into());
+        }
+        Ok(())
+    }
 }
 #[derive(Default)]
 struct State {
@@ -79,6 +150,12 @@ impl State {
             .filter(|binding| binding.scope == *scope)
             .ok_or_else(|| "Recherche FileForge absente ou obsolète.".into())
     }
+    fn binding_mut(&mut self, scope: &SearchScope) -> Result<&mut Binding, String> {
+        self.bound
+            .as_mut()
+            .filter(|binding| binding.scope == *scope)
+            .ok_or_else(|| "Recherche FileForge absente ou obsolète.".into())
+    }
 }
 impl NativeFileForgeSearchState {
     fn lock(&self) -> Result<MutexGuard<'_, State>, String> {
@@ -96,6 +173,9 @@ impl NativeFileForgeSearchState {
         scans: &NativeScanState,
     ) -> Result<SearchScope, String> {
         let mut state = self.lock()?;
+        if let Some(binding) = state.bound.as_ref() {
+            binding.require_idle()?;
+        }
         with_scope(&root_id, scan_id, fileforge, scans, |_, _| Ok(()))?;
         let scope = SearchScope {
             root_id,
@@ -105,6 +185,8 @@ impl NativeFileForgeSearchState {
         state.bound = Some(Binding {
             scope: scope.clone(),
             exclusions: BTreeSet::new(),
+            last_job: 0,
+            active: None,
         });
         Ok(scope)
     }
@@ -113,51 +195,96 @@ impl NativeFileForgeSearchState {
     pub fn query(
         &self,
         request: SearchQuery,
+        job_id: u64,
         fileforge: &NativeFileForgeState,
         scans: &NativeScanState,
     ) -> Result<SearchPage, String> {
-        let state = self.lock()?;
-        let binding = state.binding(&request.scope)?;
-        let scope = &binding.scope;
-        with_scope(
-            &scope.root_id,
-            scope.scan_id,
-            fileforge,
-            scans,
-            |root, index| {
-                let exclusions = binding
-                    .exclusions
-                    .iter()
-                    .map(|id| {
-                        index
-                            .directories()
-                            .get(*id)
-                            .map(Path::new)
-                            .filter(|directory| descendant(root, directory))
-                            .ok_or("Dossier d’exclusion obsolète.")
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let page = visualization::page_files_scoped(
-                    scope.scan_id,
-                    &index.files,
-                    &request.sort,
-                    request.page,
-                    false,
-                    &request.filters,
-                    |file| {
-                        let path = Path::new(&file.path);
-                        descendant(root, path)
-                            && !exclusions
-                                .iter()
-                                .any(|directory| path.starts_with(directory))
-                    },
-                )?;
-                Ok(SearchPage {
-                    scope: scope.clone(),
-                    page,
-                })
-            },
-        )
+        self.query_with_checkpoint(request, job_id, fileforge, scans, || {})
+    }
+    fn query_with_checkpoint(
+        &self,
+        request: SearchQuery,
+        job_id: u64,
+        fileforge: &NativeFileForgeState,
+        scans: &NativeScanState,
+        observe: impl Fn(),
+    ) -> Result<SearchPage, String> {
+        let scope = request.scope;
+        // Never hold the projection mutex for the expensive filter/sort.
+        // Cancellation is independent of the catalog and scan locks.
+        let (job, excluded) = {
+            let mut state = self.lock()?;
+            let binding = state.binding_mut(&scope)?;
+            let job = binding.start(job_id)?;
+            (job, binding.exclusions.clone())
+        };
+        let result = (|| {
+            job.check()?;
+            let page = with_scope(
+                &scope.root_id,
+                scope.scan_id,
+                fileforge,
+                scans,
+                |root, index| {
+                    job.check()?;
+                    let exclusions = excluded
+                        .iter()
+                        .map(|id| {
+                            index
+                                .directories()
+                                .get(*id)
+                                .map(Path::new)
+                                .filter(|directory| descendant(root, directory))
+                                .ok_or("Dossier d’exclusion obsolète.")
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    visualization::page_files_scoped_cancellable(
+                        scope.scan_id,
+                        &index.files,
+                        &request.sort,
+                        request.page,
+                        &request.filters,
+                        |file| {
+                            let path = Path::new(&file.path);
+                            descendant(root, path)
+                                && !exclusions
+                                    .iter()
+                                    .any(|directory| path.starts_with(directory))
+                        },
+                        || {
+                            job.check()?;
+                            observe();
+                            job.check()
+                        },
+                    )
+                },
+            )?;
+            job.check()?;
+            // A re-selection/scan can win the race once locks are released.
+            // Revalidate the exact root identity and completed scan again.
+            with_scope(&scope.root_id, scope.scan_id, fileforge, scans, |_, _| {
+                job.check()
+            })?;
+            Ok(SearchPage {
+                scope: scope.clone(),
+                page,
+            })
+        })();
+        let mut state = self.lock()?;
+        let binding = state.binding_mut(&scope)?;
+        if !binding.active.as_ref().is_some_and(|active| {
+            active.id == job_id && Arc::ptr_eq(&active.cancelled, &job.cancelled)
+        }) {
+            return Err("Recherche FileForge absente ou obsolète.".into());
+        }
+        binding.active = None;
+        job.check()?; // Cancel wins even after completion, before publication.
+        result
+    }
+    /// Stop the exact ephemeral query, or tombstone its as-yet-unseen ID.
+    /// No filesystem/scan locks are acquired; no shared scan is stopped.
+    pub fn cancel(&self, scope: SearchScope, job_id: u64) -> Result<(), String> {
+        self.lock()?.binding_mut(&scope)?.cancel(job_id)
     }
     /// Bounded choice of directories from the same existing scan, not from
     /// an arbitrary renderer-supplied path. The root itself is not excludable.
@@ -170,6 +297,7 @@ impl NativeFileForgeSearchState {
     ) -> Result<DirectoryChoices, String> {
         let state = self.lock()?;
         let binding = state.binding(&scope)?;
+        binding.require_idle()?;
         let start = page
             .checked_mul(DIRECTORY_PAGE_SIZE)
             .ok_or("Page invalide.")?;
@@ -219,6 +347,7 @@ impl NativeFileForgeSearchState {
     ) -> Result<SearchScope, String> {
         let mut state = self.lock()?;
         let binding = state.binding(&scope)?;
+        binding.require_idle()?;
         with_scope(
             &scope.root_id,
             scope.scan_id,
@@ -249,13 +378,17 @@ impl NativeFileForgeSearchState {
             bound.exclusions.remove(&directory_index);
         }
         bound.scope.revision = revision;
+        bound.last_job = 0;
         Ok(bound.scope.clone())
     }
     /// Revoke this exact projection and drop all temporary exclusion state.
     /// Do not clear the shared DiskForge scan or its independently saved cache.
     pub fn clear(&self, scope: SearchScope) -> Result<(), String> {
         let mut state = self.lock()?;
-        state.binding(&scope)?;
+        let binding = state.binding(&scope)?;
+        if let Some(job) = &binding.active {
+            job.cancel();
+        }
         state.bound = None;
         Ok(())
     }
@@ -276,8 +409,9 @@ fn with_scope<T>(
     scans: &NativeScanState,
     callback: impl FnOnce(&Path, &ScanIndexData) -> Result<T, String>,
 ) -> Result<T, String> {
-    // Lock order: projection, catalog, then scan. The catalog revalidates the
-    // selected root identity; the scan lock pins the exact live report/index.
+    // When held together, lock order is projection, catalog, then scan.
+    // A querying job releases the projection before entering this helper.
+    // The catalog revalidates root identity; the scan lock pins the live index.
     fileforge.with_validated_root(root_id, |root| {
         let mut inner = scans.lock()?;
         inner.refresh();
@@ -297,4 +431,181 @@ fn with_scope<T>(
             .ok_or("Un scan natif complet et actuel de cette même racine est requis.")?;
         callback(root, &inner.index)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
+                "dfu-cancel-query-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn prepare(
+        fixture: &Fixture,
+    ) -> (
+        NativeFileForgeSearchState,
+        NativeFileForgeState,
+        NativeScanState,
+        SearchScope,
+    ) {
+        fs::create_dir(fixture.0.join("nested")).unwrap();
+        fs::write(fixture.0.join("nested/fixture.txt"), b"fixture").unwrap();
+        let scans = NativeScanState::default();
+        let ff = NativeFileForgeState::default();
+        let search = NativeFileForgeSearchState::default();
+        let started = scans
+            .begin_selection()
+            .unwrap()
+            .start(fixture.0.clone())
+            .unwrap();
+        let clock = Instant::now();
+        loop {
+            let snapshot = scans.snapshot(started.scan_id).unwrap();
+            if snapshot.status != "running" {
+                assert!(snapshot.complete);
+                break;
+            }
+            assert!(clock.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(5));
+        }
+        let selected = ff
+            .begin_selection()
+            .unwrap()
+            .finish(&fixture.0, None, &scans)
+            .unwrap();
+        let scope = search
+            .enable(selected.root_id, started.scan_id, &ff, &scans)
+            .unwrap();
+        (search, ff, scans, scope)
+    }
+    fn request(scope: SearchScope) -> SearchQuery {
+        SearchQuery {
+            scope,
+            sort: "path-asc".into(),
+            page: 0,
+            filters: FileFilters::default(),
+        }
+    }
+
+    #[test]
+    fn native_job_cancellation_can_win_while_catalog_and_scan_locks_are_held() {
+        let f = Fixture::new();
+        let (search, ff, scans, scope) = prepare(&f);
+        let first = AtomicBool::new(true);
+        thread::scope(|threads| {
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (resume_tx, resume_rx) = mpsc::channel();
+            let (worker_search, worker_ff, worker_scans, worker_scope) =
+                (&search, &ff, &scans, scope.clone());
+            let first = &first;
+            let worker = threads.spawn(move || {
+                worker_search.query_with_checkpoint(
+                    request(worker_scope),
+                    1,
+                    worker_ff,
+                    worker_scans,
+                    || {
+                        if first.swap(false, Ordering::Relaxed) {
+                            entered_tx.send(()).unwrap();
+                            resume_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                        }
+                    },
+                )
+            });
+            entered_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("native query reached engine");
+            // The real query is stopped in its filter/sort engine while
+            // holding root/scan locks. Cancel uses only its own short lock.
+            let wrong_id = search.cancel(scope.clone(), 2);
+            let rejected_parallel = search.query(request(scope.clone()), 2, &ff, &scans);
+            let cancel = search.cancel(scope.clone(), 1);
+            resume_tx.send(()).unwrap();
+            let result = worker.join().unwrap();
+            assert!(wrong_id.is_err());
+            assert!(rejected_parallel.is_err());
+            assert!(cancel.is_ok());
+            assert_eq!(result.unwrap_err(), CANCELLED);
+        });
+        let result = search
+            .query(request(scope.clone()), 2, &ff, &scans)
+            .unwrap();
+        assert_eq!(result.page.total, 1);
+        assert!(result.page.files[0].path.ends_with("fixture.txt"));
+        // Cancellation does not cancel or mutate the shared source scan.
+        assert_eq!(
+            scans
+                .files(scope.scan_id, "path-asc", 0, false, &FileFilters::default())
+                .unwrap()
+                .total,
+            1
+        );
+    }
+
+    #[test]
+    fn cancel_before_start_tombstones_only_exact_scope_and_no_partial_result() {
+        let f = Fixture::new();
+        let (search, ff, scans, scope) = prepare(&f);
+        assert!(search.cancel(scope.clone(), 0).is_err());
+        assert!(search.cancel(scope.clone(), u64::MAX).is_err());
+        search.cancel(scope.clone(), 1).unwrap();
+        assert!(search
+            .query(request(scope.clone()), 1, &ff, &scans)
+            .is_err());
+        assert_eq!(
+            search
+                .query(request(scope.clone()), 2, &ff, &scans)
+                .unwrap()
+                .page
+                .total,
+            1
+        );
+        assert!(search.cancel(scope.clone(), 1).is_err());
+        let pending = search
+            .lock()
+            .unwrap()
+            .binding_mut(&scope)
+            .unwrap()
+            .start(3)
+            .unwrap();
+        search.clear(scope.clone()).unwrap();
+        assert_eq!(pending.check().unwrap_err(), CANCELLED);
+        let fresh = search
+            .enable(scope.root_id.clone(), scope.scan_id, &ff, &scans)
+            .unwrap();
+        assert_ne!(scope, fresh);
+        assert!(search.cancel(scope.clone(), 3).is_err());
+        assert_eq!(
+            search
+                .query(request(fresh.clone()), 1, &ff, &scans)
+                .unwrap()
+                .page
+                .total,
+            1
+        );
+    }
 }

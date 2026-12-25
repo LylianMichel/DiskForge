@@ -274,17 +274,7 @@ pub(super) fn page_files_scoped(
                 && filters.matches(f)
         })
         .collect();
-    matches.sort_unstable_by(|a, b| {
-        let primary = match sort {
-            "size-desc" => b.size.cmp(&a.size),
-            "size-asc" => ascending_unknown_last(a.size, b.size),
-            "date-asc" => ascending_unknown_last(a.mtime, b.mtime),
-            "date-desc" => b.mtime.cmp(&a.mtime),
-            "path-desc" => b.path.cmp(&a.path),
-            _ => a.path.cmp(&b.path),
-        };
-        primary.then_with(|| a.path.cmp(&b.path))
-    });
+    matches.sort_unstable_by(|a, b| compare_files(sort, a, b));
     let total = matches.len();
     let files = matches
         .into_iter()
@@ -301,9 +291,192 @@ pub(super) fn page_files_scoped(
     })
 }
 
+fn compare_files(sort: &str, a: &IndexedFile, b: &IndexedFile) -> std::cmp::Ordering {
+    let primary = match sort {
+        "size-desc" => b.size.cmp(&a.size),
+        "size-asc" => ascending_unknown_last(a.size, b.size),
+        "date-asc" => ascending_unknown_last(a.mtime, b.mtime),
+        "date-desc" => b.mtime.cmp(&a.mtime),
+        "path-desc" => b.path.cmp(&a.path),
+        _ => a.path.cmp(&b.path),
+    };
+    primary.then_with(|| a.path.cmp(&b.path))
+}
+
+/// Same filters and ordering as the ordinary scan projection. Checkpoints
+/// during filtering, bounded sorts, merges and materialisation allow the
+/// native job to stop and discard *all* partial results, not just hide them.
+pub(super) fn page_files_scoped_cancellable(
+    id: u64,
+    files: &[IndexedFile],
+    sort: &str,
+    page: usize,
+    filters: &FileFilters,
+    include: impl Fn(&IndexedFile) -> bool,
+    check: impl Fn() -> Result<(), String>,
+) -> Result<FilePage, String> {
+    const CHUNK: usize = 512;
+    // The scanner's absolute entry limit is 1,000,000; do not allow
+    // this projection to exceed it, even with an invalid internal index.
+    const MAX_ROWS: usize = 1_000_000;
+    check()?;
+    if files.len() > MAX_ROWS {
+        return Err("Index de recherche trop volumineux.".into());
+    }
+    if !matches!(
+        sort,
+        "size-desc" | "size-asc" | "path-asc" | "path-desc" | "date-asc" | "date-desc"
+    ) {
+        return Err("Tri non pris en charge.".into());
+    }
+    let filters = filters.normalized()?;
+    let start = page.checked_mul(PAGE_SIZE).ok_or("Page invalide.")?;
+    let mut matched = Vec::new();
+    matched
+        .try_reserve_exact(files.len())
+        .map_err(|_| "Mémoire de recherche indisponible.")?;
+    for file in files {
+        check()?;
+        if include(file) && filters.matches(file) {
+            matched.push(file);
+        }
+    }
+    // Never call a fallible comparator from std::sort: a cancellation would
+    // violate ordering. Each short sort is bounded; merge runs incrementally.
+    for run in matched.chunks_mut(CHUNK) {
+        check()?;
+        run.sort_unstable_by(|a, b| compare_files(sort, a, b));
+        check()?;
+    }
+    if matched.len() > CHUNK {
+        let mut scratch = Vec::new();
+        scratch
+            .try_reserve_exact(matched.len())
+            .map_err(|_| "Mémoire de recherche indisponible.")?;
+        let mut width = CHUNK;
+        while width < matched.len() {
+            check()?;
+            scratch.clear();
+            for run in matched.chunks(width.saturating_mul(2)) {
+                let (low, high) = run.split_at(width.min(run.len()));
+                let (mut l, mut h) = (0, 0);
+                while l < low.len() || h < high.len() {
+                    check()?;
+                    if h == high.len()
+                        || (l < low.len() && !compare_files(sort, low[l], high[h]).is_gt())
+                    {
+                        scratch.push(low[l]);
+                        l += 1;
+                    } else {
+                        scratch.push(high[h]);
+                        h += 1;
+                    }
+                }
+            }
+            std::mem::swap(&mut matched, &mut scratch);
+            width = width.saturating_mul(2);
+        }
+    }
+    let total = matched.len();
+    let mut page_files = Vec::new();
+    for file in matched.into_iter().skip(start).take(PAGE_SIZE) {
+        check()?;
+        page_files.push(file.clone());
+    }
+    check()?;
+    Ok(FilePage {
+        scan_id: id,
+        total,
+        page,
+        page_size: PAGE_SIZE,
+        files: page_files,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellable_projection_matches_existing_order_for_multiple_runs() {
+        let rows: Vec<_> = (0..1600)
+            .rev()
+            .map(|i| IndexedFile {
+                path: format!("root/dir-{:02}/{i:04}.txt", i % 23),
+                size: (i % 7 != 0).then_some((i % 39) as u64),
+                mtime: (i % 3 != 0).then_some((i % 20) as i64),
+            })
+            .collect();
+        let filters = FileFilters::default();
+        for sort in [
+            "size-desc",
+            "size-asc",
+            "path-asc",
+            "path-desc",
+            "date-asc",
+            "date-desc",
+        ] {
+            for page in [0, 5, 15, 16] {
+                let expected = page_files(1, &rows, sort, page, false, &filters).unwrap();
+                let actual = page_files_scoped_cancellable(
+                    1,
+                    &rows,
+                    sort,
+                    page,
+                    &filters,
+                    |_| true,
+                    || Ok(()),
+                )
+                .unwrap();
+                assert_eq!(
+                    serde_json::to_value(expected).unwrap(),
+                    serde_json::to_value(actual).unwrap()
+                );
+            }
+        }
+        let calls = std::cell::Cell::new(0);
+        // Initial guard + 1600 filtering checks + 8 chunk guards; issue
+        // cancellation inside a merge, after all filtering and chunk sorting.
+        let error = page_files_scoped_cancellable(
+            1,
+            &rows,
+            "path-asc",
+            0,
+            &filters,
+            |_| true,
+            || {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1650 {
+                    Err("annulé".into())
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error, "annulé");
+        assert_eq!(calls.get(), 1650);
+        let calls = std::cell::Cell::new(0);
+        assert!(page_files_scoped_cancellable(
+            1,
+            &rows,
+            "path-asc",
+            0,
+            &filters,
+            |_| true,
+            || {
+                calls.set(calls.get() + 1);
+                if calls.get() == 5 {
+                    Err("annulé".into())
+                } else {
+                    Ok(())
+                }
+            }
+        )
+        .is_err());
+        assert_eq!(calls.get(), 5);
+    }
+
     #[test]
     fn size_order_and_pagination_use_all_rows() {
         let rows: Vec<_> = (0..150)

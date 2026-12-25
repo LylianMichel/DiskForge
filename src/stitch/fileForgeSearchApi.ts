@@ -8,14 +8,16 @@ export type DirectoryChoice={index:number;display_path:string;excluded:boolean};
 export type DirectoryChoices={scope:SearchScope;page:number;page_size:number;total:number;items:DirectoryChoice[]};
 export interface FileForgeSearchApi{
   enable(rootId:string,scanId:number):Promise<SearchScope>;
-  query(request:SearchQuery):Promise<SearchPage>;
+  query(request:SearchQuery,jobId:number):Promise<SearchPage>;
+  cancel(scope:SearchScope,jobId:number):Promise<void>;
   directories(scope:SearchScope,page:number):Promise<DirectoryChoices>;
   setExclusion(scope:SearchScope,directoryIndex:number,excluded:boolean):Promise<SearchScope>;
   clear(scope:SearchScope):Promise<void>;
 }
 export const fileForgeSearchApi:FileForgeSearchApi={
   enable:(rootId,scanId)=>invoke("fileforge_search_enable",{rootId,scanId}),
-  query:request=>invoke("fileforge_search_query",{request}),
+  query:(request,jobId)=>invoke("fileforge_search_query",{request,jobId}),
+  cancel:(scope,jobId)=>invoke("fileforge_search_cancel",{scope,jobId}),
   directories:(scope,page)=>invoke("fileforge_search_directories",{scope,page}),
   setExclusion:(scope,directoryIndex,excluded)=>invoke("fileforge_search_set_exclusion",{scope,directoryIndex,excluded}),
   clear:scope=>invoke("fileforge_search_clear",{scope}),
