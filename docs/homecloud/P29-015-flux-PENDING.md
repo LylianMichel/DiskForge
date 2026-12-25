@@ -106,3 +106,33 @@ refus de dossier étranger, quota indisponible et taille annoncée dépassant le
 lecture du corps, arrêt au milieu, preuve SHA invalide, absence de parties
 nommées lors de la réception, quota exact encore disponible pour un upload
 valide, publication par ID et SHA identique après réouverture durable.
+
+
+## Tranche client HTTPS locale — lecteur borné, sans nouvelle autorité
+
+`PreparedUpload::from_reader` consomme un lecteur asynchrone détenu par
+l'appelant Rust de confiance, avec taille et SHA-256 obtenus indépendamment.
+L'appelant futur doit déjà disposer du handle autorisé et revalidé, positionné
+au début. Aucun chemin, sélection renderer, sérialisation des données ou
+nouvelle commande IPC. L'ancien constructeur de bytes reste compatible.
+
+Le corps Hyper lit uniquement à la demande du transport, en fragments de
+64 Kio maximum (pas de buffer intégral ajouté, pas de producteur détaché).
+Pour éviter un commit avant détection d'un flux excessif ou incorrect, le
+**dernier fragment** n'est livré qu'après EOF exact (lecture d'un octet de
+plus) et comparaison au digest indépendant. Un flux vide est contrôlé avant
+connexion car un corps HTTP de longueur zéro peut ne pas être pollé. Une
+réponse 201 exige aussi la preuve locale de lecture complète. Les erreurs
+source sont génériques, sans journaliser contenu ou chemin. Le timeout
+existant et le garde de connexion abortent le transport ; le bearer est
+consommé avant l'attente. Après échec, aucun rejeu, même si le serveur n'a
+pas publié. Une coupure après envoi complet n'est pas preuve de rollback.
+
+La preuve ciblée de laboratoire vérifie un flux multi-fragments sur TLS réel,
+lectures courtes, EOF prématuré, octet supplémentaire, mauvais SHA, annulation
+avant la dernière frame, dossier étranger, dépassement du plafond et quota,
+puis lecture par ID et vérification de la réouverture durable. Ce n'est pas
+un accès Windows natif aux fichiers privés ni un transfert entre appareils.
+Serveur Linux loopback et client existants restent optionnels, cap 1 Mio
+inchangé. Les limites de sélection de source native, validation Windows,
+réseaux privés et mise en production restent distinctes et PENDING.
