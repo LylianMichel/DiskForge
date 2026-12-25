@@ -10,11 +10,11 @@ pub mod queue;
 #[cfg(any(windows, test))]
 pub mod remote_restore;
 pub mod reports;
+pub mod scheduled_backup;
 mod session;
 pub mod sync_conflicts;
 pub mod sync_preview;
 pub mod sync_schedule;
-pub mod scheduled_backup;
 pub mod sync_versions;
 pub mod sync_watch;
 pub use journal::{TransferOrigin, TransferRecord};
@@ -288,7 +288,9 @@ fn copy_stream_controlled<R: Read, W: Write>(
                 checkpoint(source, destination, *copied, false)?;
                 cancelled(cancel)?;
                 let remaining = until.saturating_duration_since(std::time::Instant::now());
-                if remaining.is_zero() { break; }
+                if remaining.is_zero() {
+                    break;
+                }
                 std::thread::sleep(remaining.min(std::time::Duration::from_millis(25)));
             }
         }

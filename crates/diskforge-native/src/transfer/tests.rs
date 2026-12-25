@@ -1378,19 +1378,27 @@ fn windows_queue_owner_revokes_modal_and_pending_on_reload_without_undo() {
     assert!(owner.snapshot(true).is_err());
 }
 
-
 #[test]
 fn scheduled_copy_uses_real_worker_throttle_and_verifies_fixture_bytes() {
     let source = vec![0x71; BLOCK_BYTES * 3];
     let mut f = Fixture::new(&source);
     let cancel = CancellationToken::default();
     let pause = pause::PauseControl::with_copy_rate(1024 * 1024);
-    let expected_hash = scheduled_backup::snapshot_digest(&mut f.source, source.len() as u64, &cancel).unwrap();
+    let expected_hash =
+        scheduled_backup::snapshot_digest(&mut f.source, source.len() as u64, &cancel).unwrap();
     let started = std::time::Instant::now();
     let mut partial = copy_to_partial_controlled(
-        &mut f.source, &f.dest, 77, source.len() as u64, SPACE, &cancel,
-        Some(&pause), |_, _, _| Ok(()), |_| {},
-    ).unwrap();
+        &mut f.source,
+        &f.dest,
+        77,
+        source.len() as u64,
+        SPACE,
+        &cancel,
+        Some(&pause),
+        |_, _, _| Ok(()),
+        |_| {},
+    )
+    .unwrap();
     assert!(started.elapsed() >= std::time::Duration::from_nanos(187_500_000));
     let proof = verify_partial(&mut f.source, &mut partial, &cancel).unwrap();
     assert_eq!(proof.sha256, expected_hash);
@@ -1407,11 +1415,21 @@ fn scheduled_copy_cancellation_during_throttle_never_completes() {
     let pause = pause::PauseControl::with_copy_rate(1024 * 1024);
     let signal = cancel.clone();
     let failure = copy_to_partial_controlled(
-        &mut f.source, &f.dest, 78, source.len() as u64, SPACE, &cancel,
-        Some(&pause), |_, _, _| Ok(()), |p| {
-            if p.copied_bytes == BLOCK_BYTES as u64 { pause.cancel(&signal).unwrap(); }
+        &mut f.source,
+        &f.dest,
+        78,
+        source.len() as u64,
+        SPACE,
+        &cancel,
+        Some(&pause),
+        |_, _, _| Ok(()),
+        |p| {
+            if p.copied_bytes == BLOCK_BYTES as u64 {
+                pause.cancel(&signal).unwrap();
+            }
         },
-    ).unwrap_err();
+    )
+    .unwrap_err();
     assert_eq!(failure.copied_bytes, BLOCK_BYTES as u64);
     assert!(cancel.is_cancelled());
     assert_eq!(f.source_bytes(), source);

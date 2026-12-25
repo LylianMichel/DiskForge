@@ -70,14 +70,18 @@ pub struct PreparedTransfer {
 }
 impl PreparedTransfer {
     #[cfg(windows)]
-    pub(super) fn attach_schedule_digest(&mut self, cancel: &CancellationToken) -> Result<(), String> {
+    pub(super) fn attach_schedule_digest(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
         if self.backup_quota.is_none() || self.size > 64 * 1024 * 1024 {
             return Err("Sauvegarde planifiée limitée à un fichier de 64 Mio.".into());
         }
         windows::revalidate_source(&self.source, &self.source_path, self.size)?;
-        self.scheduled_digest = Some(super::scheduled_backup::snapshot_digest(
-            &mut self.source, self.size, cancel,
-        ).map_err(|e| e.to_string())?);
+        self.scheduled_digest = Some(
+            super::scheduled_backup::snapshot_digest(&mut self.source, self.size, cancel)
+                .map_err(|e| e.to_string())?,
+        );
         Ok(())
     }
 
@@ -322,7 +326,9 @@ impl Drop for SelectionPermit {
 }
 impl SelectionPermit {
     #[cfg(windows)]
-    pub(super) fn owner(&self) -> NativeTransferState { self.state.clone() }
+    pub(super) fn owner(&self) -> NativeTransferState {
+        self.state.clone()
+    }
     /// Call only after explicit native confirmation of the preview.
     pub fn start(
         self,
@@ -348,7 +354,8 @@ impl SelectionPermit {
                 return Err("Plan de sauvegarde planifiée incohérent.".into());
             }
             if scheduled_rate.is_some() {
-                super::scheduled_backup::check_rate(scheduled_rate.unwrap()).map_err(|e| e.to_string())?;
+                super::scheduled_backup::check_rate(scheduled_rate.unwrap())
+                    .map_err(|e| e.to_string())?;
                 if plan.selected_at.elapsed() >= std::time::Duration::from_secs(180) {
                     return Err("Sélection planifiée expirée.".into());
                 }
@@ -380,7 +387,9 @@ impl SelectionPermit {
             let mut active_record = record.clone();
             active_record.status = "copying".into();
             let cancel = CancellationToken::default();
-            let pause = scheduled_rate.map(PauseControl::with_copy_rate).unwrap_or_default();
+            let pause = scheduled_rate
+                .map(PauseControl::with_copy_rate)
+                .unwrap_or_default();
             active_record.phase = Some(TransferPhase::Copying);
             let worker_pause = pause.clone();
             let state = self.state.clone();

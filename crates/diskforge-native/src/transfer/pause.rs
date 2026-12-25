@@ -34,15 +34,18 @@ impl Default for PauseControl {
 }
 impl PauseControl {
     fn with_limit(remaining: Duration) -> Self {
-        Self(Arc::new((
-            Mutex::new(State {
-                phase: TransferPhase::Copying,
-                requested: None,
-                remaining,
-                revalidate: false,
-            }),
-            Condvar::new(),
-        )), None)
+        Self(
+            Arc::new((
+                Mutex::new(State {
+                    phase: TransferPhase::Copying,
+                    requested: None,
+                    remaining,
+                    revalidate: false,
+                }),
+                Condvar::new(),
+            )),
+            None,
+        )
     }
     #[cfg(any(windows, test))]
     pub(super) fn with_copy_rate(rate: u64) -> Self {
@@ -50,7 +53,9 @@ impl PauseControl {
         control.1 = Some(rate);
         control
     }
-    pub(super) fn copy_rate(&self) -> Option<u64> { self.1 }
+    pub(super) fn copy_rate(&self) -> Option<u64> {
+        self.1
+    }
     #[cfg(test)]
     pub(super) fn test_limit(duration: Duration) -> Self {
         Self::with_limit(duration)
