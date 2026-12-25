@@ -137,8 +137,10 @@ export function scanAge(timestamp:number|null|undefined,now:number):string {
   return "Il y a "+Math.floor(elapsed/86400)+" j";
 }
 function CachePanel({state}:{state:NativeState}) {
-  const [now,setNow]=useState(Date.now);
-  useEffect(()=>{const timer=window.setInterval(()=>setNow(Date.now()),60000);return()=>window.clearInterval(timer);},[]);
+  const [,setClockTick]=useState(0);
+  useEffect(()=>{const timer=window.setInterval(()=>setClockTick(tick=>tick+1),60000);return()=>window.clearInterval(timer);},[]);
+  // Re-evaluate the clock when a fresh report renders, not only on the next timer tick.
+  const now=Date.now();
   const report=state.report;
   const disabled=state.choosing||state.active||state.cacheBusy||state.duplicateBusy||state.fileForge.busy;
   return <section aria-label="Cache de scan" className={surface+" p-gutter-md flex flex-col gap-gutter-sm"}>
