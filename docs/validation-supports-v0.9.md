@@ -23,7 +23,7 @@ Deux tests complémentaires sont dans
 Le test de permissions POSIX déjà présent
 `permission_denied_preserves_readable_siblings` (dans `tests/scan.rs`)
 utilise un répertoire mode 000 ; il signale explicitement si les privilèges
-rendent le refus non reproductible. Le cas Windows `windows_list_permission_denied_preserves_readable_siblings` utilise une ACL de listage refusée sur un dossier de fixture neuf. Il exige un véritable `PermissionDenied`, un scan partiel, un fichier voisin intact, aucun total complet et un scan complet après restauration et contrôle de la DACL originale. La fixture ne reçoit aucun chemin externe. Ce test ne constitue pas un essai USB/SSD/HDD physique. Les tests existants contrôlent également
+rendent le refus non reproductible. Le cas Windows `windows_list_permission_denied_preserves_readable_siblings` utilise une ACL de listage refusée sur un dossier de fixture neuf. Il exige un véritable `PermissionDenied`, un scan partiel, un fichier voisin intact, aucun total complet et un scan complet après restauration et contrôle de la DACL originale. La fixture ne reçoit aucun chemin externe. Le contrôle automatique Windows utilise `icacls` uniquement sur le dossier `blocked` créé pour ce test, sauvegarde et restaure sa DACL hors du sous-arbre scanné, puis compare les snapshots. Aucun identifiant de compte ni ACL n'est affiché. Ce test ne constitue pas un essai USB/SSD/HDD physique. Les tests existants contrôlent également
 les liens symboliques, jonctions Windows, limites d'entrées, durée, annulation,
 et fichiers système **artificiels**. Une CI Windows ne prouve pas qu'un vrai
 SSD, HDD ou support USB particulier fonctionne.

@@ -98,74 +98,100 @@ fn missing_selected_folder_fails_without_fabricated_total() {
 fn windows_list_permission_denied_preserves_readable_siblings() {
     use std::{io::ErrorKind, process::Command};
 
-    fn powershell(path: &Path, script: &str, sddl: Option<&str>) -> std::process::Output {
-        let path = path.to_string_lossy();
-        let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
-        let mut command = Command::new("powershell.exe");
-        command
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .env("DF_QA_BLOCKED", path);
-        if let Some(sddl) = sddl {
-            command.env("DF_QA_SDDL", sddl);
-        }
-        command.output().expect("PowerShell available on Windows")
+    // Keep ACL snapshots outside the scanned subtree. Relative arguments are
+    // fixed test literals, not user-controlled paths. Never alter the parent ACL.
+    fn icacls(scan: &Path, args: &[&str]) -> std::process::Output {
+        Command::new("icacls.exe")
+            .current_dir(scan)
+            .args(args)
+            .output()
+            .expect("icacls available on Windows")
     }
-
-    const READ_ACL: &str = "$ErrorActionPreference='Stop'; (Get-Acl -LiteralPath $env:DF_QA_BLOCKED).GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)";
-    const DENY_LIST: &str = "$ErrorActionPreference='Stop'; $p=$env:DF_QA_BLOCKED; $acl=Get-Acl -LiteralPath $p; $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User; $rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::ListDirectory,[Security.AccessControl.InheritanceFlags]::None,[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Deny); $acl.AddAccessRule($rule); Set-Acl -LiteralPath $p -AclObject $acl";
-    const RESTORE_ACL: &str = "$ErrorActionPreference='Stop'; $p=$env:DF_QA_BLOCKED; $acl=Get-Acl -LiteralPath $p; $acl.SetSecurityDescriptorSddlForm($env:DF_QA_SDDL,[Security.AccessControl.AccessControlSections]::Access); Set-Acl -LiteralPath $p -AclObject $acl";
-
+    fn check_acl_command(output: std::process::Output, phase: &str) {
+        assert!(
+            output.status.success(),
+            "{phase}: icacls exit {:?}",
+            output.status.code()
+        );
+    }
     struct Restore<'a> {
-        path: &'a Path,
-        sddl: &'a str,
+        scan: &'a Path,
         armed: bool,
     }
     impl Drop for Restore<'_> {
         fn drop(&mut self) {
             if self.armed {
-                let _ = powershell(self.path, RESTORE_ACL, Some(self.sddl));
+                let _ = icacls(self.scan, &[".", "/restore", "..\\original.acl", "/Q"]);
             }
         }
     }
 
     let fixture = Fixture::new();
-    let visible = fixture.path().join("visible.txt");
-    let blocked = fixture.path().join("blocked");
+    let scan = fixture.path().join("scan");
+    fs::create_dir(&scan).unwrap();
+    let visible = scan.join("visible.txt");
+    let blocked = scan.join("blocked");
     fs::create_dir(&blocked).unwrap();
     let hidden = blocked.join("unreadable.txt");
     fs::write(&visible, b"visible").unwrap();
     fs::write(&hidden, b"blocked").unwrap();
 
-    let original = powershell(&blocked, READ_ACL, None);
-    assert!(original.status.success(), "read the fixture ACL");
-    let sddl = String::from_utf8(original.stdout).unwrap();
-    let sddl = sddl.trim();
-    assert!(!sddl.is_empty());
+    let identity = Command::new("whoami.exe")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .expect("resolve current test account");
+    assert!(identity.status.success(), "resolve current test SID");
+    // Parse only the final quoted CSV field; never print the account or SID.
+    let identity = String::from_utf8_lossy(&identity.stdout);
+    let sid = identity
+        .trim()
+        .rsplit(',')
+        .next()
+        .unwrap()
+        .trim_matches('"');
+    assert!(
+        sid.starts_with("S-1-")
+            && sid[4..]
+                .split('-')
+                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())),
+        "unexpected test SID format"
+    );
+    check_acl_command(
+        icacls(&scan, &["blocked", "/save", "..\\original.acl", "/Q"]),
+        "save original fixture DACL",
+    );
+    let original = fs::read(fixture.path().join("original.acl")).unwrap();
+    assert!(!original.is_empty(), "empty fixture DACL snapshot");
 
-    // Restore even on assertion failure. Check the actual OS error before
-    // accepting the scanner result; never count a privileged bypass as PASS.
+    // Restore even on assertion failure. RD is list-directory on a directory;
+    // no inherited ACE and no change to the volume or any existing directory.
     let mut restore = Restore {
-        path: &blocked,
-        sddl,
+        scan: &scan,
         armed: true,
     };
-    let deny = powershell(&blocked, DENY_LIST, None);
-    assert!(deny.status.success(), "apply fixture-only list denial");
-    let listing = fs::read_dir(&blocked);
+    let deny = format!("*{sid}:(RD)");
+    check_acl_command(
+        icacls(&scan, &["blocked", "/deny", &deny, "/Q"]),
+        "deny list on synthetic directory",
+    );
+    let listing = fs::read_dir(&blocked).and_then(|mut entries| entries.next().transpose());
     assert_eq!(
         listing.err().map(|error| error.kind()),
         Some(ErrorKind::PermissionDenied)
     );
-    let report = scan_selected_directory(
-        fixture.path(),
-        ScanLimits::default(),
-        &CancellationToken::default(),
+    let report =
+        scan_selected_directory(&scan, ScanLimits::default(), &CancellationToken::default());
+    check_acl_command(
+        icacls(&scan, &[".", "/restore", "..\\original.acl", "/Q"]),
+        "restore original fixture DACL",
     );
-    let restored = powershell(&blocked, RESTORE_ACL, Some(sddl));
-    assert!(restored.status.success(), "restore original ACL");
-    let current = powershell(&blocked, READ_ACL, None);
-    assert!(current.status.success(), "read restored ACL");
-    assert_eq!(String::from_utf8(current.stdout).unwrap().trim(), sddl);
+    check_acl_command(
+        icacls(&scan, &["blocked", "/save", "..\\restored.acl", "/Q"]),
+        "save restored fixture DACL",
+    );
+    let current = fs::read(fixture.path().join("restored.acl")).unwrap();
+    // Exact bytes are compared without printing security metadata.
+    assert!(current == original, "restored fixture DACL differs");
     restore.armed = false;
     drop(restore);
 
@@ -186,11 +212,8 @@ fn windows_list_permission_denied_preserves_readable_siblings() {
     assert_eq!(report.sizes().total_logical_bytes, None);
     assert_eq!(fs::read(&visible).unwrap(), b"visible");
     assert_eq!(fs::read(&hidden).unwrap(), b"blocked");
-    let restored_report = scan_selected_directory(
-        fixture.path(),
-        ScanLimits::default(),
-        &CancellationToken::default(),
-    );
+    let restored_report =
+        scan_selected_directory(&scan, ScanLimits::default(), &CancellationToken::default());
     assert!(restored_report.complete);
     assert_eq!(total_file_size(&restored_report.entries), Ok(14));
     println!("WINDOWS_FIXTURE_ACL_DENIAL_AND_RESTORE_PASS");

@@ -1572,6 +1572,114 @@ pub(crate) mod tests {
         assert_eq!(output, b"abc");
     }
 
+    /// Linux kernel enforces the file size limit in an isolated child.
+    /// No filesystem permission changes, volume saturation or mock capacity.
+    #[test]
+    fn backup_monitor_reports_actual_kernel_write_failure() {
+        let output = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                // Ignore SIGXFSZ so the kernel's EFBIG is returned to the
+                // write syscall. The inherited 512-byte POSIX block limit
+                // applies only to the fixture child, never the test runner.
+                "trap '' XFSZ && ulimit -f 1 && exec \"$@\"",
+                "diskforge-backup-write-error-fixture",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "storage_service::tests::backup_write_failure_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("DISKFORGE_BACKUP_WRITE_LIMIT_FIXTURE", "child")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "file-size-limited fixture failed: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // A mistaken selector executing zero tests is not a pass.
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+
+    #[test]
+    #[ignore = "invoked only by the isolated file-size-limited parent"]
+    fn backup_write_failure_child() {
+        use crate::backup::{BackupError, BackupMonitor, BackupPhase};
+        use crate::backup_journal::BackupObservationJournal;
+        use crate::blob_store::BlobError;
+        use std::io::Write;
+        if std::env::var("DISKFORGE_BACKUP_WRITE_LIMIT_FIXTURE").as_deref() != Ok("child") {
+            panic!("file-size-limited parent required");
+        }
+        // Verify the real kernel error on a separate synthetic file first;
+        // an unsupported shell/limit must fail, not produce a false pass.
+        let probe = RootFixture::new();
+        let mut file = std::fs::File::create(probe.0.join("limit-probe")).unwrap();
+        let error = file.write_all(&[0; 8192]).unwrap_err();
+        assert_eq!(
+            error.raw_os_error(),
+            Some(rustix::io::Errno::FBIG.raw_os_error())
+        );
+        let limit = file.metadata().unwrap().len();
+        assert!(limit > 0 && limit <= 1024);
+        drop(file);
+
+        let source = RootFixture::new();
+        let destination = RootFixture::new();
+        let journal_root = RootFixture::new();
+        let (mut service, a, _b, fa, _fb) = setup(&source);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        let uploaded = service
+            .upload(
+                token.bearer(),
+                &fa,
+                "source.txt",
+                3,
+                proof(b"abc").as_str(),
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        let mut monitor = BackupMonitor::default();
+        let mut journal = BackupObservationJournal::open(journal_root.dir(), vec![]).unwrap();
+        let result = service
+            .capture_backup_journaled(destination.dir(), false, true, &mut monitor, &mut journal)
+            .unwrap();
+        assert_eq!(result.operation, Err(BackupError::Unavailable));
+        let report = result.observation.unwrap().report();
+        assert_eq!(report.phase, BackupPhase::Streaming);
+        assert_eq!(report.error, Some(BackupError::Unavailable));
+        assert_eq!(report.storage_error, Some(BlobError::Interrupted));
+        assert!(report.destination_started);
+        assert!(report.latest_space.unwrap().sufficient);
+        assert_eq!(report.published_objects, 0);
+        let items: Vec<_> = std::fs::read_dir(&destination.0)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].path().extension().unwrap(), "part");
+        assert_eq!(items[0].metadata().unwrap().len(), limit);
+        assert!(report.accepted_bytes <= limit);
+        let receipts = journal.receipts().unwrap();
+        drop(journal);
+        let journal = BackupObservationJournal::open(journal_root.dir(), receipts).unwrap();
+        assert_eq!(journal.receipts().unwrap()[0].report(), report);
+        assert_eq!(
+            service.capture_backup_monitored(destination.dir(), true, &mut monitor),
+            Err(BackupError::Refused)
+        );
+        assert_eq!(items[0].metadata().unwrap().len(), limit);
+        let mut output = Vec::new();
+        service
+            .download(token.bearer(), &uploaded.file, &mut output)
+            .unwrap();
+        assert_eq!(output, b"abc");
+    }
+
     #[test]
     fn restore_monitor_preserves_archive_and_verified_partial_outputs_when_capacity_falls() {
         use crate::backup::{BackupError, BackupMonitor, BackupPhase};
