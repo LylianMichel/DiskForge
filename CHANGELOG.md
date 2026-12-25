@@ -3,24 +3,28 @@
 Les entrées ci-dessous décrivent les jalons de la roadmap, pas des tags Git,
 ni des releases publiées. La version technique du socle reste `0.1.0`.
 
-## Non publié — candidat de validation S5–S7 (0.1.0)
+## Non publié — candidat de validation P07 (0.1.0), état au 25/12/2026
 
 - S5 / V0.5 Jeux : détection locale limitée aux manifestes Steam/Epic choisis,
   politique d'aide officielle, distinction conservatrice dossier/application,
-  comparaison de dossiers en lecture seule. #30–33 intégrés dans dev ;
-  #34 conserve son gate manuel. Aucun déplacement autonome.
+  comparaison de dossiers en lecture seule. #30–34 intégrés et clos après preuves historiques de quatre scénarios
+  natifs. Pas de migration arbitraire. Aucun déplacement autonome.
 - S6 / Livraison : fixtures de supports, droits et chemins, benchmark scanner,
   export minimal JSON/CSV et restauration d'une sauvegarde vérifiée dans un
-  dossier vide ; packaging NSIS x64/ARM64 non signé. Les preuves du candidat
-  agrégé doivent être vérifiées sur les cibles et artefacts exacts.
+  dossier vide ; packaging NSIS x64/ARM64 non signé. #35–38 clos pour leurs critères propres ; CI #529 vérifie permissions ACL
+  Windows sur fixture, chemins longs et cas d'erreur. Le run historique
+  51473779895 fournit benchmark et smoke NSIS x64/ARM64 hébergés, pas de test
+  sur Windows vierge/compte standard ni sur les installateurs actuels.
+  #39 demeure NO-GO : rapport/copie ne sont pas preuve d'un déplacement.
 - S7 / Validation finale : scénarios E2E, refus et audit de confidentialité,
-  prévol/installation propre, documentation et grille GO/NO-GO. La branche
-  temporaire réunit les travaux pour exécuter des tests ; elle ne ferme pas
-  les tickets, ne fait pas une release stable et ne se fusionne pas dans
-  dev ou main sans validations.
+  prévol/installation propre, documentation et grille GO/NO-GO. #40 clos (parcours doublon/copie natif historique).
+  #41–44 ouverts au relevé. PR #532 intégrée, deux smoke NSIS x64/ARM64 verts (runs 51844881239 et 51852592651),
+  sans assertion de validation d'installation propre. Modules Ultimate
+  candidats OFF ; aucun tag ni release.
 
-Aucun tag, diffusion stable, signature ou choix de licence n'est déduit de
-cette préparation. Voir [état de préparation](docs/versioning-release-v1.md).
+Tous droits réservés pour le moment, LICENSE vide ; aucun tag, diffusion
+stable ou signature n'est déduit de cette préparation. Version technique
+inchangée à 0.1.0. Voir [état de préparation](docs/versioning-release-v1.md).
 
 ## Socle V0.4 — transfert vérifié
 
