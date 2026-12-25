@@ -336,6 +336,106 @@ impl StorageService {
         })
     }
 
+    /// Explicit local maintenance + separate redacted journal capability.
+    /// No default logging, scheduler, route or IPC. The backup outcome is
+    /// preserved even if the subsequent observation publication is uncertain.
+    pub(crate) fn capture_backup_journaled(
+        &mut self,
+        destination: Dir,
+        credential_free: bool,
+        confirmed: bool,
+        monitor: &mut crate::backup::BackupMonitor,
+        journal: &mut crate::backup_journal::BackupObservationJournal,
+    ) -> Result<
+        crate::backup_journal::ObservedOutcome<crate::backup::BackupReceipt>,
+        crate::backup_journal::JournalError,
+    > {
+        use crate::backup_journal::{JournalError, ObservedBackup, ObservedOutcome};
+        if !confirmed {
+            // Journal selection does not consent to the backup itself.
+            // No monitor run, publication or durable observation on refusal.
+            return Err(JournalError::Refused);
+        }
+        let destination_scope =
+            BlobStore::from_dir(destination.try_clone().map_err(|_| JournalError::Refused)?)
+                .map_err(|_| JournalError::Refused)?;
+        journal.preflight(&[&self.blobs, &destination_scope])?;
+        let (kind, operation) = if credential_free {
+            (
+                ObservedBackup::CaptureCredentialFree,
+                self.capture_credential_free_backup_monitored(destination, confirmed, monitor),
+            )
+        } else {
+            (
+                ObservedBackup::CaptureFixture,
+                self.capture_backup_monitored(destination, confirmed, monitor),
+            )
+        };
+        let observation = journal
+            .preflight(&[&self.blobs, &destination_scope])
+            .and_then(|_| journal.record(kind, monitor));
+        Ok(ObservedOutcome {
+            operation,
+            observation,
+        })
+    }
+
+    pub(crate) fn restore_backup_journaled(
+        accounts: AccountStore,
+        archive: Dir,
+        destination: Dir,
+        receipt: &crate::backup::BackupReceipt,
+        credential_free: bool,
+        confirmed: bool,
+        monitor: &mut crate::backup::BackupMonitor,
+        journal: &mut crate::backup_journal::BackupObservationJournal,
+    ) -> Result<crate::backup_journal::ObservedOutcome<Self>, crate::backup_journal::JournalError>
+    {
+        use crate::backup_journal::{JournalError, ObservedBackup, ObservedOutcome};
+        if !confirmed {
+            return Err(JournalError::Refused);
+        }
+        let archive_scope =
+            BlobStore::from_dir(archive.try_clone().map_err(|_| JournalError::Refused)?)
+                .map_err(|_| JournalError::Refused)?;
+        let destination_scope =
+            BlobStore::from_dir(destination.try_clone().map_err(|_| JournalError::Refused)?)
+                .map_err(|_| JournalError::Refused)?;
+        journal.preflight(&[&archive_scope, &destination_scope])?;
+        let (kind, operation) = if credential_free {
+            (
+                ObservedBackup::RestoreCredentialFree,
+                Self::restore_credential_free_backup_monitored(
+                    accounts,
+                    archive,
+                    destination,
+                    receipt,
+                    confirmed,
+                    monitor,
+                ),
+            )
+        } else {
+            (
+                ObservedBackup::RestoreFixture,
+                Self::restore_backup_monitored(
+                    accounts,
+                    archive,
+                    destination,
+                    receipt,
+                    confirmed,
+                    monitor,
+                ),
+            )
+        };
+        let observation = journal
+            .preflight(&[&archive_scope, &destination_scope])
+            .and_then(|_| journal.record(kind, monitor));
+        Ok(ObservedOutcome {
+            operation,
+            observation,
+        })
+    }
+
     fn restored_fixture(
         accounts: AccountStore,
         metadata: crate::metadata::MetadataStore,
@@ -1000,6 +1100,244 @@ pub(crate) mod tests {
             service.local.metadata.seed_quota(owner, 64).unwrap();
         }
         (service, a, b, fa, fb)
+    }
+
+    #[test]
+    fn backup_journal_persists_actual_capture_restore_and_capacity_refusal() {
+        use crate::backup::{BackupError, BackupMonitor, BackupPhase};
+        use crate::backup_journal::BackupObservationJournal;
+        let root = RootFixture::new();
+        let archive = RootFixture::new();
+        let target = RootFixture::new();
+        let insufficient = RootFixture::new();
+        let journal_root = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let token = service.login(&a, PASSWORD_A).unwrap();
+        let uploaded = service
+            .upload(
+                token.bearer(),
+                &fa,
+                "private-snapshot.txt",
+                3,
+                proof(b"abc").as_str(),
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        let mut journal = BackupObservationJournal::open(journal_root.dir(), vec![]).unwrap();
+        let mut monitor = BackupMonitor::default();
+        assert!(matches!(
+            service.capture_backup_journaled(
+                archive.dir(),
+                false,
+                false,
+                &mut monitor,
+                &mut journal
+            ),
+            Err(crate::backup_journal::JournalError::Refused)
+        ));
+        assert_eq!(monitor.report().phase, BackupPhase::Idle);
+        assert!(archive.store().empty_root().unwrap());
+        assert!(journal_root.store().empty_root().unwrap());
+        let captured = service
+            .capture_backup_journaled(archive.dir(), false, true, &mut monitor, &mut journal)
+            .unwrap();
+        let receipt = captured.operation.unwrap();
+        let report = captured.observation.unwrap().report();
+        assert_eq!(report.phase, BackupPhase::Complete);
+        assert!(report.observations > 0);
+        assert_eq!(report.accepted_bytes, receipt.size);
+        assert_eq!(report.published_objects, 1);
+
+        let mut refused_accounts = AccountStore::new().unwrap();
+        refused_accounts.provision(a.clone(), PASSWORD_A).unwrap();
+        refused_accounts.provision(b.clone(), PASSWORD_B).unwrap();
+        assert!(matches!(
+            StorageService::restore_backup_journaled(
+                refused_accounts,
+                archive.dir(),
+                target.dir(),
+                &receipt,
+                false,
+                false,
+                &mut monitor,
+                &mut journal
+            ),
+            Err(crate::backup_journal::JournalError::Refused)
+        ));
+        assert!(target.store().empty_root().unwrap());
+        assert_eq!(journal.receipts().unwrap().len(), 1);
+        let mut accounts = AccountStore::new().unwrap();
+        accounts.provision(a.clone(), PASSWORD_A).unwrap();
+        accounts.provision(b, PASSWORD_B).unwrap();
+        let restored = StorageService::restore_backup_journaled(
+            accounts,
+            archive.dir(),
+            target.dir(),
+            &receipt,
+            false,
+            true,
+            &mut monitor,
+            &mut journal,
+        )
+        .unwrap();
+        let report = restored.observation.unwrap().report();
+        assert_eq!(report.phase, BackupPhase::Complete);
+        assert_eq!(report.accepted_bytes, 3);
+        let mut restored = restored.operation.unwrap();
+        let restored_token = restored.login(&a, PASSWORD_A).unwrap();
+        let mut output = Vec::new();
+        restored
+            .download(restored_token.bearer(), &uploaded.file, &mut output)
+            .unwrap();
+        assert_eq!(output, b"abc");
+
+        // Inject only the existing test-only capacity observation; the
+        // actual capture preflight refuses and writes no archive bytes.
+        let mut low = BackupMonitor::with_capacity_fixture(|_| Ok((64 << 20, 1)));
+        let refused = service
+            .capture_backup_journaled(insufficient.dir(), false, true, &mut low, &mut journal)
+            .unwrap();
+        assert_eq!(refused.operation, Err(BackupError::Limit));
+        let report = refused.observation.unwrap().report();
+        assert_eq!(report.error, Some(BackupError::Limit));
+        assert_eq!(report.phase, BackupPhase::Preflight);
+        assert!(!report.latest_space.unwrap().sufficient);
+        assert!(!report.destination_started);
+        assert!(insufficient.store().empty_root().unwrap());
+
+        let receipts = journal.receipts().unwrap();
+        assert_eq!(receipts.len(), 3);
+        drop(journal);
+        assert!(matches!(
+            BackupObservationJournal::open(journal_root.dir(), vec![]),
+            Err(crate::backup_journal::JournalError::Integrity)
+        ));
+        assert!(matches!(
+            BackupObservationJournal::open(journal_root.dir(), vec![receipts[0].clone(); 129]),
+            Err(crate::backup_journal::JournalError::Full)
+        ));
+        assert!(matches!(
+            BackupObservationJournal::open(journal_root.dir(), vec![receipts[0].clone(); 2]),
+            Err(crate::backup_journal::JournalError::Integrity)
+        ));
+        let reopened =
+            BackupObservationJournal::open(journal_root.dir(), receipts.clone()).unwrap();
+        assert_eq!(reopened.receipts().unwrap(), receipts);
+        for file in std::fs::read_dir(&journal_root.0).unwrap() {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            let text = std::str::from_utf8(&bytes).unwrap();
+            assert!(text.starts_with("DFHC-OBS1"));
+            assert!(!text.contains("private-snapshot.txt"));
+            assert!(!text.contains("fixture-a"));
+            assert!(!text.contains(std::str::from_utf8(PASSWORD_A).unwrap()));
+            assert!(!text.contains(proof(b"abc").as_str()));
+        }
+    }
+
+    #[test]
+    fn backup_journal_refuses_alias_tamper_and_unknown_artifacts_without_effect() {
+        use crate::backup::BackupMonitor;
+        use crate::backup_journal::{BackupObservationJournal, JournalError};
+        let root = RootFixture::new();
+        let archive = RootFixture::new();
+        let journal_root = RootFixture::new();
+        let (mut service, _, _, _, _) = setup(&root);
+        let mut journal = BackupObservationJournal::open(journal_root.dir(), vec![]).unwrap();
+        let mut monitor = BackupMonitor::default();
+        assert!(matches!(
+            service.capture_backup_journaled(
+                journal_root.dir(),
+                false,
+                true,
+                &mut monitor,
+                &mut journal
+            ),
+            Err(JournalError::Refused)
+        ));
+        assert!(journal_root.store().empty_root().unwrap());
+
+        // A genuine descendant capability must also refuse before either
+        // the journal or archive is created. The child is only a fixture.
+        let nested = journal_root.0.join("nested-target");
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&nested)
+                .unwrap();
+        }
+        let nested_dir =
+            cap_std::fs::Dir::open_ambient_dir(&nested, cap_std::ambient_authority()).unwrap();
+        assert!(matches!(
+            service.capture_backup_journaled(nested_dir, false, true, &mut monitor, &mut journal),
+            Err(JournalError::Refused)
+        ));
+        assert!(std::fs::read_dir(&nested).unwrap().next().is_none());
+        std::fs::remove_dir(&nested).unwrap();
+        assert!(journal_root.store().empty_root().unwrap());
+        let captured = service
+            .capture_backup_journaled(archive.dir(), false, true, &mut monitor, &mut journal)
+            .unwrap();
+        assert!(captured.operation.is_ok());
+        let receipt = captured.observation.unwrap();
+        let path = std::fs::read_dir(&journal_root.0)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[0] ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+        let clean = RootFixture::new();
+        assert!(matches!(
+            service.capture_backup_journaled(clean.dir(), false, true, &mut monitor, &mut journal),
+            Err(JournalError::Integrity)
+        ));
+        assert!(clean.store().empty_root().unwrap());
+        drop(journal);
+        assert!(matches!(
+            BackupObservationJournal::open(journal_root.dir(), vec![receipt]),
+            Err(JournalError::Integrity)
+        ));
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn backup_success_is_not_fabricated_rollback_when_observation_cannot_publish() {
+        use crate::backup::BackupMonitor;
+        use crate::backup_journal::{BackupObservationJournal, JournalError};
+        let root = RootFixture::new();
+        let archive = RootFixture::new();
+        let journal_root = RootFixture::new();
+        let (mut service, _, _, _, _) = setup(&root);
+        let mut journal = BackupObservationJournal::open(journal_root.dir(), vec![]).unwrap();
+        let marker = journal_root.0.join("unexpected-fixture-marker");
+        let injection_path = marker.clone();
+        let mut injected = false;
+        let mut monitor = BackupMonitor::with_capacity_fixture(move |_| {
+            if !injected {
+                std::fs::write(&injection_path, b"keep").unwrap();
+                injected = true;
+            }
+            Ok((64 << 20, 32 << 20))
+        });
+        let result = service
+            .capture_backup_journaled(archive.dir(), false, true, &mut monitor, &mut journal)
+            .unwrap();
+        let receipt = result.operation.unwrap();
+        assert_eq!(result.observation, Err(JournalError::Integrity));
+        assert_eq!(std::fs::read(&marker).unwrap(), b"keep");
+        assert!(archive
+            .store()
+            .read_verified(&receipt.id, receipt.size, &receipt.hash)
+            .is_ok());
+        let clean = RootFixture::new();
+        assert!(matches!(
+            service.capture_backup_journaled(clean.dir(), false, true, &mut monitor, &mut journal),
+            Err(JournalError::Integrity)
+        ));
+        assert!(clean.store().empty_root().unwrap());
     }
 
     #[test]
@@ -2848,6 +3186,11 @@ pub(crate) mod tests {
         let target = RootFixture::new();
         let partial = RootFixture::new();
         let occupied = RootFixture::new();
+        let journal_root = RootFixture::new();
+        let mut journal =
+            crate::backup_journal::BackupObservationJournal::open(journal_root.dir(), vec![])
+                .unwrap();
+        let mut monitor = crate::backup::BackupMonitor::default();
         let mut durable = DurableService::initialize(&root.0).unwrap();
         let a = AccountId::new("recover-a").unwrap();
         let b = AccountId::new("recover-b").unwrap();
@@ -2919,9 +3262,14 @@ pub(crate) mod tests {
                 true,
             )
             .unwrap();
-        let receipt = original
-            .capture_credential_free_backup(archive.dir(), true)
+        let captured = original
+            .capture_backup_journaled(archive.dir(), true, true, &mut monitor, &mut journal)
             .unwrap();
+        let receipt = captured.operation.unwrap();
+        assert_eq!(
+            captured.observation.unwrap().report().accepted_bytes,
+            receipt.size
+        );
         let inventory = original.local.metadata.backup_inventory().unwrap();
         let new_accounts = || {
             let mut accounts = AccountStore::new().unwrap();
@@ -3024,14 +3372,23 @@ pub(crate) mod tests {
         ));
         assert_eq!(std::fs::read_dir(&partial.0).unwrap().count(), 1);
 
-        let mut restored = StorageService::restore_credential_free_backup(
+        let restored = StorageService::restore_backup_journaled(
             new_accounts(),
             archive.dir(),
             target.dir(),
             &receipt,
             true,
+            true,
+            &mut monitor,
+            &mut journal,
         )
         .unwrap();
+        assert_eq!(
+            restored.observation.unwrap().report().phase,
+            crate::backup::BackupPhase::Complete
+        );
+        let mut restored = restored.operation.unwrap();
+        assert_eq!(journal.receipts().unwrap().len(), 2);
         assert!(!restored.local.is_durable());
         assert_eq!(
             restored.local.metadata.backup_inventory().unwrap(),

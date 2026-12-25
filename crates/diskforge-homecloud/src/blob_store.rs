@@ -83,6 +83,44 @@ impl BlobStore {
     pub(crate) fn same_root(&self, other: &Self) -> bool {
         self.root_identity == other.root_identity
     }
+    /// Metadata-only, descriptor-relative disjoint-root check for the
+    /// separate observation journal. Reject either root being the other
+    /// root or its ancestor; no parent contents, names or writable
+    /// capability are exposed. A bounded/unknown walk is a refusal.
+    pub(crate) fn disjoint_root(&self, other: &Self) -> Result<bool, BlobError> {
+        self.check_root()?;
+        other.check_root()?;
+        fn has_ancestor(store: &BlobStore, target: Identity) -> Result<bool, BlobError> {
+            use rustix::fs::{openat, Mode, OFlags};
+            let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let mut cursor = openat(&store.root, ".", flags, Mode::empty())
+                .map_err(|_| BlobError::Unavailable)?;
+            let mut current = store.root_identity;
+            for _ in 0..64 {
+                let stat = rustix::fs::fstat(&cursor).map_err(|_| BlobError::Unavailable)?;
+                if (stat.st_dev as u64, stat.st_ino as u64) != (current.device, current.inode) {
+                    return Err(BlobError::Refused);
+                }
+                if current == target {
+                    return Ok(true);
+                }
+                let parent = openat(&cursor, "..", flags, Mode::empty())
+                    .map_err(|_| BlobError::Unavailable)?;
+                let stat = rustix::fs::fstat(&parent).map_err(|_| BlobError::Unavailable)?;
+                let next = Identity {
+                    device: stat.st_dev as u64,
+                    inode: stat.st_ino as u64,
+                };
+                if current == next {
+                    return Ok(false);
+                }
+                cursor = parent;
+                current = next;
+            }
+            Err(BlobError::Refused)
+        }
+        Ok(!has_ancestor(self, other.root_identity)? && !has_ancestor(other, self.root_identity)?)
+    }
     pub(crate) fn empty_root(&self) -> Result<bool, BlobError> {
         self.check_root()?;
         match self
