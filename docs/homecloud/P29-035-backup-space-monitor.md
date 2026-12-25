@@ -81,3 +81,27 @@ La persistance et conservation des reçus par un hôte approuvé, la
 mutualisation avec le journal SyncForge en production, le suivi continu,
 l'UI de maintenance, la recette physique et le GO restent PENDING.
 Aucun IPC, déploiement, accès au PC ou clôture automatique.
+
+## Recette d'erreur d'écriture du noyau Linux
+
+Un processus de test enfant isolé, sans injection de capacité, hérite d'une
+limite POSIX `RLIMIT_FSIZE` d'un bloc et ignore `SIGXFSZ` pour permettre au
+noyau de retourner `EFBIG`. Une écriture de calibration dans une fixture
+distincte vérifie l'erreur système et la limite effective. Il n'y a pas de
+remplissage de volume ni de changement de droits du système ou d'un fichier
+utilisateur. La sauvegarde fixture est ensuite réellement interrompue par
+le même mécanisme : observation de capacité suffisante, erreur de stockage
+`Interrupted`, erreur métier `Unavailable`, phase `Streaming`, aucun objet
+publié, seul partiel de taille bornée et vérifiée. Le journal distinct
+contient le rapport vérifié et se rouvre avec les reçus indépendants ;
+la tentative de réutiliser la destination est refusée et la source reste
+lisible avec son contenu exact. Le test enfant est ignoré lors des appels
+ordinaires et exécuté par son parent strictement sélectionné, qui vérifie
+qu'un test a réellement passé.
+
+Cette recette prouve une erreur réelle de syscall d'écriture, et non une
+saturation physique (`ENOSPC`), panne du matériel, interruption électrique
+ou validation Windows. Elle ne modifie aucun comportement de production et
+ne valide ni la rétention durable des reçus par un hôte approuvé, ni le
+journal SyncForge commun. Le ticket #348 et ses gates non démontrés restent
+ouverts.
