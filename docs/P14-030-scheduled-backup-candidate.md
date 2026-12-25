@@ -13,3 +13,13 @@ Le contrôle d'annulation est à usage unique et sérialise le passage attente/w
 - Le candidat n'a pas d'interface de sélection/confirmation native intégrée, ni de planification de dossier, service autonome, réplication distante ou programmation récurrente.
 - Tests Linux synthétiques du cœur commun : délai de bloc, bornes du débit, annulation à usage unique, copie réelle de fixture et vérification SHA-256, annulation sans renommage final.
 - Les checks Windows doivent encore compiler et exercer la chaîne de bout en bout avec le véritable dialogue natif, les handles NTFS, une collision tardive, l'expiration, le changement de capacité, le contrôle d'annulation et la publication. Ne pas activer l'interface ni fermer le ticket P14-030 sur ce candidat seul.
+
+## Candidat de preuve Windows hébergée (à exécuter)
+
+Quatre tests `transfer::tests::scheduled_backup_ntfs` utilisent uniquement des répertoires isolés construits par la fixture existante. Ils appellent le préparateur, le permis de sélection partagé et le vrai worker Windows avec la publication NTFS du crate natif. La confirmation est un acteur de test de confiance qui vérifie la prévisualisation exacte de la fixture ; aucun dialogue graphique n'est simulé ni déclaré validé, et aucune commande IPC n'est ajoutée.
+
+- Sauvegarde d'un fichier après un vrai délai de 15 s, pause de l'attente, exclusion d'une ouverture concurrente en écriture, aucun effet avant déclenchement, SHA-256 et journal durable, copie distincte et conservation de l'original/version précédente ; l'annulation après publication est refusée.
+- Annulation réelle pendant l'attente : aucun journal ou fichier créé, permis libéré.
+- Collision tardive, expiration forcée exclusivement par un crochet `cfg(test)` qui peut seulement raccourcir l'autorité, et refus de la limite absolue 64 Mio malgré un quota supérieur ; aucun écrasement ni relance automatique.
+
+Les vérifications Windows restent **à prouver par la CI hébergée**. La sélection graphique native et le comportement sur le PC final ne sont pas prouvés par ces fixtures ; conserver le runtime désactivé et le ticket ouvert.
