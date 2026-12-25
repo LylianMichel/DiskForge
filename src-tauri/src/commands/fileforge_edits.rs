@@ -1,5 +1,6 @@
 //! Native effect command. No free path or renderer approval flag.
 use diskforge_native::{
+    NativeScanState,
     fileforge_edits::{NativeEditRequest, NativeEditResult},
     fileforge_live::NativeFileForgeState,
 };
@@ -11,10 +12,12 @@ pub async fn fileforge_edit_native(
     app: AppHandle,
     request: NativeEditRequest,
     state: State<'_, NativeFileForgeState>,
+    scans: State<'_, NativeScanState>,
 ) -> Result<NativeEditResult, String> {
     let state = state.inner().clone();
+    let scans = scans.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        state.edit(request, |preview| {
+        state.edit(&scans, request, |preview| {
             app.dialog()
                 .message(preview.text())
                 .title("FileForge — confirmation de l’opération locale")

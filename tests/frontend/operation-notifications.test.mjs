@@ -45,6 +45,7 @@ test("Centre local : opt-in, observations exactes, filtre, déduplication et con
     const screenClick=async label=>{const b=[...document.querySelectorAll("main button, header button")].find(b=>b.textContent.trim()===label);assert.ok(b,label);await act(async()=>b.click());};
     await navigate("dashboard");
     assert.deepEqual(calls,["volumes"]);
+    assert.equal(rows().length,0,"La première activation du moteur ne signale pas une observation inexistante.");
     await screenClick("Choisir un dossier");
     assert.ok(calls.includes("scan-picker")&&calls.includes("scan-status"));
     assert.equal(rows().length,1);assert.match(rows()[0].textContent,/Analyse partielle/);

@@ -35,7 +35,7 @@ function ScanPanel({state,explorer}:{state:NativeState;explorer:boolean}) {
         <p className={"text-body-sm "+muted}>Lecture seule. Sélectionnez le dossier à analyser.</p>
       </div>
       <div className="flex gap-gutter-sm">
-        <button type="button" className={button} disabled={choosing||active||state.cacheBusy||state.duplicateBusy} onClick={()=>void choose()}><FolderOpen className="w-4 h-4" aria-hidden="true"/>{choosing?"Sélection en cours…":"Choisir un dossier"}</button>
+        <button type="button" className={button} disabled={choosing||active||state.cacheBusy||state.duplicateBusy||state.fileForge.busy} onClick={()=>void choose()}><FolderOpen className="w-4 h-4" aria-hidden="true"/>{choosing?"Sélection en cours…":"Choisir un dossier"}</button>
         {active&&<button type="button" className={secondary} disabled={cancelling} onClick={()=>void cancel()}>{cancelling?"Annulation…":"Annuler l’analyse"}</button>}
       </div>
     </header>
@@ -140,7 +140,7 @@ function CachePanel({state}:{state:NativeState}) {
   const [now,setNow]=useState(Date.now);
   useEffect(()=>{const timer=window.setInterval(()=>setNow(Date.now()),60000);return()=>window.clearInterval(timer);},[]);
   const report=state.report;
-  const disabled=state.choosing||state.active||state.cacheBusy||state.duplicateBusy;
+  const disabled=state.choosing||state.active||state.cacheBusy||state.duplicateBusy||state.fileForge.busy;
   return <section aria-label="Cache de scan" className={surface+" p-gutter-md flex flex-col gap-gutter-sm"}>
     <div className="flex items-center justify-between flex-wrap gap-gutter-md">
       <div className="flex gap-gutter-sm items-start"><Clock className="w-5 h-5 text-accent shrink-0" aria-hidden="true"/><div>

@@ -481,13 +481,14 @@ impl NativeFileForgeState {
     /// caller is the native dialog, never a renderer-supplied confirmation.
     pub fn edit(
         &self,
+        scans: &NativeScanState,
         request: crate::fileforge_edits::NativeEditRequest,
         confirm: impl FnOnce(&crate::fileforge_edits::EditPreview) -> bool,
     ) -> Result<crate::fileforge_edits::NativeEditResult, String> {
         let name = request.validated_name()?;
         #[cfg(not(windows))]
         {
-            let _ = (name, confirm);
+            let _ = (name, scans, confirm);
             return Err("Création et renommage natifs réservés à Windows NTFS local.".into());
         }
         #[cfg(windows)]
@@ -511,6 +512,7 @@ impl NativeFileForgeState {
                     root_id,
                     status: "cancelled",
                     selection_revoked: false,
+                    invalidated_analysis: Default::default(),
                     message: "Action annulée avant toute écriture.",
                 });
             }
@@ -520,10 +522,14 @@ impl NativeFileForgeState {
                 .as_ref()
                 .filter(|c| c.root_id().as_str() == root_id)
                 .ok_or("Sélection FileForge absente ou obsolète.")?;
-            plan.revalidate(catalog)?;
+            // Catalog -> scan lock order, also used by the search projection.
+            // Revalidate the exact prepared plan AFTER both locks are held.
+            // Invalidate shared memory before the effect, even when the
+            // kernel attempt is refused or publication cannot be confirmed.
+            let (success, invalidated_analysis) =
+                scans.with_fileforge_edit(|| plan.revalidate(catalog), || plan.apply().is_ok())?;
             // After any attempted kernel mutation, invalidate the entire
             // catalog, including when publication cannot be verified.
-            let success = plan.apply().is_ok();
             session.catalog = None;
             drop(session);
             drop(permit);
@@ -531,10 +537,11 @@ impl NativeFileForgeState {
                 root_id,
                 status: if success { "applied" } else { "uncertain" },
                 selection_revoked: true,
+                invalidated_analysis,
                 message: if success {
-                    "Action vérifiée. Sélectionnez de nouveau la racine."
+                    "Action vérifiée. Sélectionnez de nouveau la racine. Si une analyse était chargée, relancez-la explicitement."
                 } else {
-                    "Résultat non confirmé ou action refusée. Resélectionnez la racine et vérifiez les noms ; aucun second essai automatique."
+                    "Résultat non confirmé ou action refusée. Resélectionnez la racine et vérifiez les noms ; aucun second essai automatique. Relancez explicitement une analyse si nécessaire."
                 },
             })
         }

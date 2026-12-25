@@ -22,8 +22,8 @@ test("FileForge: formulaire de nom, sélection explicite, confirmation native d�
     },
     fileForgeEditApi:{
       async edit(request){calls.push(request);return calls.length===1?
-        {root_id:"root-12",status:"cancelled",selection_revoked:false,message:"Action annulée avant toute écriture."}:
-        {root_id:"root-12",status:"applied",selection_revoked:true,message:"Action vérifiée. Sélectionnez de nouveau la racine."};}
+        {root_id:"root-12",status:"cancelled",selection_revoked:false,invalidated_analysis:{scan_id:null,duplicate_job_id:null},message:"Action annulée avant toute écriture."}:
+        {root_id:"root-12",status:"applied",selection_revoked:true,invalidated_analysis:{scan_id:null,duplicate_job_id:null},message:"Action vérifiée. Sélectionnez de nouveau la racine."};}
     }
   };
   const button=(label)=>Array.from(document.querySelectorAll("button")).find(b=>b.textContent.includes(label));

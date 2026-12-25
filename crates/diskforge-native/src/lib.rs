@@ -272,6 +272,41 @@ impl NativeScanState {
         })
     }
 
+    /// Called only from the already confirmed handle-based FileForge edit.
+    /// Callers hold the catalog reservation first (catalog -> scan lock order).
+    /// Refuse rather than interfere with another picker/worker. Revalidate the
+    /// prepared edit under both locks before invalidating anything. A rename
+    /// or directory creation changes observed metadata; root aliases/ancestor
+    /// identity cannot be inferred safely from the scan's display path, so
+    /// conservatively discard the whole current RAM projection before the
+    /// kernel attempt, even if its publication subsequently cannot be verified.
+    /// Holding the scan lock through the attempt prevents a new worker from
+    /// observing an intermediate state. No cache I/O, auto scan or ID reuse.
+    #[cfg(any(windows, test))]
+    pub(crate) fn with_fileforge_edit<T>(
+        &self,
+        revalidate: impl FnOnce() -> Result<(), String>,
+        effect: impl FnOnce() -> T,
+    ) -> Result<(T, fileforge_edits::InvalidatedAnalysis), String> {
+        let mut inner = self.lock()?;
+        inner.refresh();
+        if inner.selecting || inner.active.is_some() || inner.duplicate_active.is_some() {
+            return Err(
+                "Attendez la fin du scan ou de la vérification avant cette opération.".into(),
+            );
+        }
+        revalidate()?;
+        let invalidated = fileforge_edits::InvalidatedAnalysis {
+            scan_id: inner.latest.take().map(|report| report.scan_id),
+            duplicate_job_id: inner.duplicate_result.take().map(|(id, _, _)| id),
+        };
+        inner.index = ScanIndexData::default();
+        inner.duplicate_decisions.clear();
+        let result = effect();
+        drop(inner);
+        Ok((result, invalidated))
+    }
+
     /// Metadata-only shared reader; no picker, filesystem or cache mutation.
     pub fn index_reader(&self) -> ScanIndexReader<'_> {
         ScanIndexReader::new(self)
@@ -639,6 +674,218 @@ mod tests {
             .review_duplicate_group(job.job_id, 0, Some(0), true)
             .is_err());
         assert_eq!(fs::read(fixture.0.join("third.txt")).unwrap(), b"modified");
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn fileforge_edit_invalidates_live_ids_even_if_effect_is_uncertain() {
+        use crate::{
+            fileforge_live::{AnalysisOrigin, NativeFileForgeState},
+            fileforge_search::{NativeFileForgeSearchState, SearchQuery},
+        };
+        let fixture = Fixture::new();
+        let cache_dir = Fixture::new();
+        let db = cache_dir.0.join("scan.sqlite3");
+        fs::write(fixture.0.join("copy.txt"), b"abc").unwrap();
+        let scans = NativeScanState::default();
+        let old = scans
+            .begin_selection()
+            .unwrap()
+            .start(fixture.0.clone())
+            .unwrap()
+            .scan_id;
+        assert!(wait_finished(&scans, old).complete);
+        scans.save_cache(old, &db).unwrap();
+        let saved = fs::read(&db).unwrap();
+        let ff = NativeFileForgeState::default();
+        let root = ff
+            .begin_selection()
+            .unwrap()
+            .finish(&fixture.0, None, &scans)
+            .unwrap()
+            .root_id;
+        let search = NativeFileForgeSearchState::default();
+        let scope = search.enable(root.clone(), old, &ff, &scans).unwrap();
+        let query = || SearchQuery {
+            scope: scope.clone(),
+            sort: "path-asc".into(),
+            page: 0,
+            filters: FileFilters::default(),
+        };
+        assert_eq!(search.query(query(), 1, &ff, &scans).unwrap().page.total, 2);
+        let job = scans.start_duplicates(old).unwrap().job_id;
+        let start = Instant::now();
+        loop {
+            let summary = scans.duplicate_summary(job).unwrap();
+            if summary.status != "running" {
+                assert!(summary.complete);
+                assert_eq!(summary.group_count, 1);
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        scans.review_duplicate_group(job, 0, Some(0), true).unwrap();
+        // Pre-effect rejection must preserve the existing observations.
+        let pending = scans.begin_selection().unwrap();
+        assert!(scans
+            .with_fileforge_edit(
+                || panic!("busy must refuse before revalidation"),
+                || panic!("busy must refuse before effect")
+            )
+            .is_err());
+        drop(pending);
+        assert!(scans
+            .with_fileforge_edit(
+                || Err("prepared identity changed".into()),
+                || panic!("invalid identity must not effect")
+            )
+            .is_err());
+        assert!(scans.snapshot(old).unwrap().complete);
+        assert!(scans.duplicate_groups(job, 0).unwrap().groups[0]
+            .decision
+            .is_some());
+        // Synthetic kernel-uncertain result: no actual mutation on Linux.
+        let (confirmed, invalidated) = scans
+            .with_fileforge_edit(
+                || Ok(()),
+                || {
+                    assert!(scans.0.try_lock().is_err(), "effect holds scan exclusion");
+                    false
+                },
+            )
+            .unwrap();
+        assert!(!confirmed);
+        assert_eq!(invalidated.scan_id, Some(old));
+        assert_eq!(invalidated.duplicate_job_id, Some(job));
+        assert!(scans.snapshot(old).is_err());
+        assert!(scans
+            .files(old, "path-asc", 0, false, &FileFilters::default())
+            .is_err());
+        assert!(scans.start_duplicates(old).is_err());
+        assert!(scans.duplicate_summary(job).is_err());
+        assert!(scans.duplicate_paths(job, 0, 0).is_err());
+        assert!(scans.review_duplicate_group(job, 0, None, true).is_err());
+        assert!(search.query(query(), 2, &ff, &scans).is_err());
+        assert!(search.enable(root, old, &ff, &scans).is_err());
+        assert!(ff
+            .begin_selection()
+            .unwrap()
+            .finish(
+                &fixture.0,
+                Some(AnalysisOrigin::FileResult {
+                    scan_id: old,
+                    sort: "path-asc".into(),
+                    page: 0,
+                    large_only: false,
+                    filters: FileFilters::default(),
+                    row_index: 0,
+                }),
+                &scans
+            )
+            .is_err());
+        {
+            let inner = scans.lock().unwrap();
+            assert_eq!(inner.last_id, old);
+            assert_eq!(inner.last_duplicate_id, job);
+            assert!(inner.latest.is_none() && inner.active.is_none());
+            assert!(inner.index.files.is_empty() && inner.index.directories().is_empty());
+            assert!(inner.duplicate_result.is_none() && inner.duplicate_decisions.is_empty());
+        }
+        assert!(scans.snapshot(old + 1).is_err(), "no hidden scan");
+        assert_eq!(fs::read(&db).unwrap(), saved, "historical cache unchanged");
+        let cached = scans.load_cache(&db).unwrap().unwrap();
+        assert!(cached.cached);
+        assert_eq!(cached.scan_id, old + 1);
+        assert!(scans.start_duplicates(cached.scan_id).is_err());
+        let selected = ff
+            .begin_selection()
+            .unwrap()
+            .finish(&fixture.0, None, &scans)
+            .unwrap();
+        assert!(search
+            .enable(selected.root_id, cached.scan_id, &ff, &scans)
+            .is_err());
+        let explicit = scans
+            .begin_selection()
+            .unwrap()
+            .start(fixture.0.clone())
+            .unwrap();
+        assert_eq!(explicit.scan_id, cached.scan_id + 1);
+        assert!(wait_finished(&scans, explicit.scan_id).complete);
+    }
+
+    #[test]
+    fn fileforge_edit_refuses_active_workers_without_cancelling_them() {
+        use std::{sync::mpsc, thread};
+        let scans = NativeScanState::default();
+        let (release, wait) = mpsc::channel();
+        let cancel = CancellationToken::default();
+        let worker = thread::spawn(move || {
+            wait.recv().unwrap();
+            ScanReport {
+                root: PathBuf::from("fixture"),
+                status: ScanStatus::Completed,
+                complete: true,
+                entries: vec![],
+                issues: vec![],
+                allocations: vec![],
+            }
+        });
+        {
+            let mut inner = scans.lock().unwrap();
+            inner.last_id = 1;
+            inner.active = Some(ActiveScan {
+                id: 1,
+                root: "fixture".into(),
+                cancel: cancel.clone(),
+                worker,
+            });
+        }
+        assert!(scans
+            .with_fileforge_edit(|| panic!("active scan"), || panic!("effect"))
+            .is_err());
+        assert!(!cancel.is_cancelled());
+        assert_eq!(scans.snapshot(1).unwrap().status, "running");
+        release.send(()).unwrap();
+        assert!(wait_finished(&scans, 1).complete);
+        let (release, wait) = mpsc::channel();
+        let cancel = CancellationToken::default();
+        let worker = thread::spawn(move || {
+            wait.recv().unwrap();
+            diskforge_scanner::DuplicateReport {
+                complete: true,
+                candidate_count: 0,
+                hashed_count: 0,
+                groups: vec![],
+                issues: vec![],
+            }
+        });
+        {
+            let mut inner = scans.lock().unwrap();
+            inner.last_duplicate_id = 1;
+            inner.duplicate_active = Some(duplicates::ActiveDuplicates {
+                id: 1,
+                scan_id: 1,
+                cancel: cancel.clone(),
+                worker,
+            });
+        }
+        assert!(scans
+            .with_fileforge_edit(|| panic!("active duplicate"), || panic!("effect"))
+            .is_err());
+        assert!(!cancel.is_cancelled());
+        assert_eq!(scans.duplicate_summary(1).unwrap().status, "running");
+        assert!(scans.snapshot(1).unwrap().complete);
+        release.send(()).unwrap();
+        let start = Instant::now();
+        loop {
+            if scans.duplicate_summary(1).unwrap().status != "running" {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
