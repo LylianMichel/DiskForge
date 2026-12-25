@@ -27,7 +27,7 @@ export function fileForgeScopeKey(catalog:FileCatalog,rootId:string,mode:"fixtur
   const origin=isEntryRef(initialParent,rootId)?initialParent.id:null;
   return JSON.stringify([catalogKey(catalog),rootId,mode,origin]);
 }
-type PaginationProps={catalog:FileCatalog;rootId:string;mode:"fixture"|"native";detailsCatalog?:FileDetailsCatalog;initialParent?:EntryRef|null;edits?:EditControls;copyIntent?:CopyIntentControls};
+type PaginationProps={catalog:FileCatalog;rootId:string;mode:"fixture"|"native";detailsCatalog?:FileDetailsCatalog;initialParent?:EntryRef|null;edits?:EditControls;copyIntent?:CopyIntentControls;viewMode?:FileForgeViewMode;onViewModeChange?:(mode:FileForgeViewMode)=>void};
 type Outcome={catalog:FileCatalog;requestKey:string;page:ListPage;error?:never}|{catalog:FileCatalog;requestKey:string;page?:never;error:string};
 
 /** Pure renderer, supplied with an explicit read-only adapter. No default
@@ -36,7 +36,7 @@ export function FileForgePagination(props:PaginationProps) {
   // A replaced catalogue, root or mode revokes old references even when IDs coincide.
   return <ScopedPagination key={fileForgeScopeKey(props.catalog,props.rootId,props.mode,props.initialParent)} {...props}/>;
 }
-function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null,edits,copyIntent}:PaginationProps) {
+function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null,edits,copyIntent,viewMode,onViewModeChange}:PaginationProps) {
   const activeDetails=detailsCatalog===catalog?detailsCatalog:undefined;
   const [initialRef]=useState<EntryRef|null>(()=>isEntryRef(initialParent,rootId)?initialParent:null);
   const [history,setHistory]=useState<Visit|null>(null);
@@ -54,7 +54,9 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
   const [favorites,setFavorites]=useState<FileItem[]>([]);
   const scopedFavorites=favorites.filter(item=>item.entry_ref.root_id===rootId);
   const toggleFavorite=(item:FileItem)=>setFavorites(v=>v.some(old=>old.entry_ref.root_id===item.entry_ref.root_id&&old.entry_ref.id===item.entry_ref.id)?v.filter(old=>old.entry_ref.root_id!==item.entry_ref.root_id||old.entry_ref.id!==item.entry_ref.id):[...v,{...item}]);
-  const [presentationMode,setPresentationMode]=useState<FileForgeViewMode>("list");
+  const [localMode,setLocalMode]=useState<FileForgeViewMode>("list");
+  const presentationMode=viewMode??localMode;
+  const setPresentationMode=(mode:FileForgeViewMode)=>{setLocalMode(mode);onViewModeChange?.(mode);};
   const [selected,setSelected]=useState<EntryRef|null>(null);
   const [detailRevision,setDetailRevision]=useState(0);
   const [retry,setRetry]=useState(0);
