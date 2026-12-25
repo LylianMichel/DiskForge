@@ -90,9 +90,19 @@ test("dual pane independent list/grid projections keep tools after catalogues",a
       assert.ok(body.compareDocumentPosition(ops)&dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
       assert.equal(body.querySelectorAll('[data-fileforge-name]').length,2);
     }
+    const inspector=left.querySelector('aside[aria-label="Détails de l’entrée"]');
+    await act(async()=>left.querySelector('[data-fileforge-details="0"]').click());
+    assert.match(inspector.textContent,/alpha.txt/);
     const category=[...left.querySelectorAll("select")].find(s=>[...s.options].some(o=>o.value==="projects"));
     await act(async()=>{category.value="projects";category.dispatchEvent(new Event("change",{bubbles:true}));});
     assert.equal(left.querySelectorAll('[data-fileforge-name]').length,1);
+    assert.doesNotMatch(inspector.textContent,/alpha.txt/,"hidden selection cannot display stale metadata");
+    assert.equal(inspector.querySelector('[data-fileforge-observed-path]'),null);
+    assert.match(inspector.textContent,/Sélectionnez une entrée/);
+    assert.equal(left.querySelector('form[aria-label="Renommer l’entrée"] input').disabled,true);
+    await act(async()=>{category.value="all";category.dispatchEvent(new Event("change",{bubbles:true}));});
+    assert.equal(left.querySelectorAll('[data-fileforge-name]').length,2);
+    assert.match(inspector.textContent,/alpha.txt/);
     assert.equal(right.querySelectorAll('[data-fileforge-name]').length,2);
     assert.equal(reads,2);assert.equal(edits,0);
   }finally{if(reactRoot)await act(async()=>reactRoot.unmount());await server.close();dom.window.close();}
