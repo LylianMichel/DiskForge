@@ -22,7 +22,7 @@ seules données créées sont des fixtures synthétiques isolées, sans compte,
 mot de passe, port, réseau, service système ou activation du produit. Le
 répertoire temporaire est automatiquement supprimé.
 
-Succès : deux lignes PASS et un manifeste JSON dans la sortie. Échec :
+Succès : trois lignes PASS et un manifeste JSON dans la sortie. Échec :
 code non nul, aucun PASS final; contrôler prérequis, cache verrouillé, espace
 disque et compatibilité du système de fichiers de /tmp. Ne jamais contourner
 les protections ni exécuter en tant que root. Les sorties des sous-processus
@@ -54,3 +54,37 @@ Les autres vérifications habituelles restent identiques. Pas de step
 supplémentaire pour les PR ordinaires, pushes ou forks. Le manifeste identifie
 le commit effectivement testé (y compris le commit de fusion de test GitHub),
 et ne vaut pas validation d'installation réelle.
+
+## Extension : installation portable en préfixe privé synthétique
+
+La recette vérifie désormais le paquet et le manifeste avant toute écriture
+d'installation. Aucun chemin d'installation fourni par l'utilisateur : le script
+crée deux préfixes neufs privés dans sa fixture temporaire. Il installe une
+arborescence portable `homecloud-portable/bin/homecloud-service` et
+`homecloud-portable/share/manifest.json`, dans un répertoire de staging
+privé de chaque préfixe, avec les permissions 0700/0600. Il vérifie les
+empreintes, les fichiers réguliers, la structure, l'identité de build et
+le manifeste, puis publie atomiquement **sans remplacement** via
+`renameat2(RENAME_NOREPLACE)` (Linux, système de fichiers compatible).
+Pas de repli vers une écriture en place. Si l'opération n'est pas prise en
+charge, la recette échoue. Cette atomicité de renommage dans le même
+préfixe n'est pas une garantie de durabilité après panne électrique.
+
+Un second préfixe reçoit exactement le même paquet et le script compare
+les octets/empreintes et l'arborescence installés. C'est la reproduction
+de l'installation d'un **même artefact verrouillé**, pas la comparaison de
+deux compilations indépendantes. Une nouvelle installation au premier préfixe refuse les écrasements,
+et une destination occupée conserve son marqueur. Paquet altéré, manifeste
+modifié et lien symbolique sont refusés avant écriture d'installation.
+Le binaire **installé** est exécuté pour init/check/refus et les deux
+binaires installés présentent l'usage attendu. Les préfixes sont nettoyés
+avec la fixture, sans toucher de vrais dossiers.
+
+Le CI opt-in accepte aussi précisément la branche interne
+`test/homecloud-portable-install-350` vers dev (mêmes contraintes hosted,
+12 minutes, checkout exact privé ; pas de PR ordinaire).
+La preuve de succès comprend les trois lignes PASS. Cela ne constitue
+ni un installateur généraliste, ni Docker, ni installation serveur réelle,
+enregistrement système, PATH, service, administration, Windows, mise à niveau,
+redémarrage ou autorisation de diffusion. La validation de ces périmètres
+reste séparée ; ce test ne suffit pas à lui seul à clôturer #350.

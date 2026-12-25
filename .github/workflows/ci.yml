@@ -82,7 +82,7 @@ jobs:
       # Explicit diagnostic PR only; no extra work on ordinary PRs or pushes.
       # The earlier standard tests populate the existing Cargo registry cache.
       - name: P29-037 - paquet Linux privé (fixture opt-in)
-        if: github.event_name == 'pull_request' && github.repository == 'LylianMichel/DiskForge' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/homecloud-package-350' && github.base_ref == 'dev'
+        if: github.event_name == 'pull_request' && github.repository == 'LylianMichel/DiskForge' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'test/homecloud-package-350' || github.head_ref == 'test/homecloud-portable-install-350') && github.base_ref == 'dev'
         timeout-minutes: 12
         shell: bash
         env:
