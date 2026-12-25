@@ -89,7 +89,7 @@ function Require-Focus([string]$name) {
     do {
         Require-Interactive
         if ([HostedUiDesktop]::GetAncestor([HostedUiDesktop]::GetForegroundWindow(),3) -ne $script:hwnd) {
-            throw 'NON VALIDÉ : la fenêtre DiskForge n’est pas au premier plan.'
+            throw "NON VALIDÉ : la fenêtre DiskForge n’est pas au premier plan."
         }
         $focused = [Windows.Automation.AutomationElement]::FocusedElement
         if ($null -ne $focused -and (Is-InApp $focused) -and $focused.Current.Name -ceq $name -and
@@ -162,7 +162,7 @@ try {
     Write-Output ("HOSTED_UI viewport_observe={0}x{1} (rectangle UIA; pas résolution physique)" -f $bounds.Width,$bounds.Height)
     $menu = Find-AppControl 'Explorateur' ([Windows.Automation.ControlType]::Hyperlink)
     Invoke-Exact $menu
-    Observe 'Aucun accès FileForge tant qu’un dossier n’a pas été choisi.'
+    Observe "Aucun accès FileForge tant qu’un dossier n’a pas été choisi."
     $stage = 'sélection positive native de la racine synthétique'
     Click-Button 'Choisir la racine FileForge'
     # Match the exact app-owned folder dialog. No desktop-wide input or title guess.
@@ -187,7 +187,7 @@ try {
     $value=[Windows.Automation.ValuePattern]$candidates[0].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
     if ($value.Current.IsReadOnly) { throw 'Champ dossier natif non modifiable.' }
     $value.SetValue($root)
-    if ($value.Current.Value -cne $root) { throw 'La racine synthétique n’est pas confirmée dans le dialogue.' }
+    if ($value.Current.Value -cne $root) { throw "La racine synthétique n’est pas confirmée dans le dialogue." }
     $id=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'1')
     $button=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
     Invoke-Exact (Wait-One $dialog ([Windows.Automation.AndCondition]::new($id,$button)))
@@ -244,7 +244,7 @@ try {
     Observe 'Aucune entrée disponible sur cette page.'
     $stage = 'fermeture de la racine et témoin intégrité'
     Click-Button 'Fermer la racine FileForge'
-    Observe 'Aucun accès FileForge tant qu’un dossier n’a pas été choisi.'
+    Observe "Aucun accès FileForge tant qu’un dossier n’a pas été choisi."
     if ((Get-FileHash -LiteralPath $rootFile -Algorithm SHA256).Hash -cne $hashRoot -or
         (Get-FileHash -LiteralPath $child -Algorithm SHA256).Hash -cne $hashChild -or
         @(Get-ChildItem -LiteralPath $root -Force).Count -ne 3 -or
@@ -255,7 +255,7 @@ try {
 } catch {
     Write-Output ("HOSTED_UI NOT_VALIDATED stage={0}" -f $stage)
     # Labels and fixture facts only, no UI tree dump, user/profile information, or logs of arbitrary data.
-    throw ('Recette hébergée non validée à l’étape : '+$stage)
+    throw ("Recette hébergée non validée à l’étape : "+$stage)
 } finally {
     if ($null -ne $app) {
         $app.Refresh()
