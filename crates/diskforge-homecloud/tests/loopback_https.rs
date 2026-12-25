@@ -1803,3 +1803,217 @@ async fn actual_https_admission_counts_before_body_and_ignores_spoofed_peer() {
     assert!(tx.send(()).is_ok());
     task.await.unwrap().unwrap();
 }
+
+#[cfg(feature = "loopback-client")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typed_reader_upload_tls_bounds_eof_hash_cancel_and_acl() {
+    use diskforge_domain::syncforge::sync_contract::Digest as SourceDigest;
+    use diskforge_homecloud::remote_client::{
+        ClientError, HomeCloudClient, PreparedUpload, UploadError, MAX_UPLOAD_BYTES,
+    };
+    use std::{
+        pin::Pin,
+        task::{Context, Poll},
+    };
+    use tokio::io::{AsyncRead, ReadBuf};
+
+    // A genuinely incremental fixture source, including short reads and a
+    // pending source that never reaches EOF. It opens no ambient path.
+    struct Reader {
+        bytes: Vec<u8>,
+        offset: usize,
+        stall: Option<oneshot::Sender<()>>,
+        pending: bool,
+    }
+    impl AsyncRead for Reader {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            out: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            assert!(out.remaining() <= 64 * 1024, "bounded reader request");
+            if self.pending {
+                return Poll::Pending;
+            }
+            if self.offset >= 64 * 1024 && self.stall.is_some() {
+                self.pending = true;
+                self.stall.take().unwrap().send(()).unwrap();
+                return Poll::Pending;
+            }
+            let end = (self.offset + out.remaining().min(17_017)).min(self.bytes.len());
+            out.put_slice(&self.bytes[self.offset..end]);
+            self.offset = end;
+            Poll::Ready(Ok(()))
+        }
+    }
+    let reader = |bytes, stall| Reader {
+        bytes,
+        offset: 0,
+        stall,
+        pending: false,
+    };
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
+    let fixture = Fixture::new();
+    let root = fixture.dir("store");
+    let certificates = certs(&fixture);
+    let bytes: Vec<u8> = (0..196_625usize).map(|i| (i % 251) as u8).collect();
+    let size = bytes.len() as u64;
+    let digest = SourceDigest::new(&hex(&Sha256::digest(&bytes))).unwrap();
+    let wrong = SourceDigest::new(&hex(&Sha256::digest(b"independently wrong"))).unwrap();
+    let a = AccountId::new("fixture-reader-a").unwrap();
+    let b = AccountId::new("fixture-reader-b").unwrap();
+    let mut store = DurableService::initialize(&root).unwrap();
+    for (account, pw) in [(&a, PASSWORD_A), (&b, PASSWORD_B)] {
+        store
+            .provision_account(
+                account,
+                pw.as_bytes(),
+                &DisplayName::new(account.as_str()).unwrap(),
+                size,
+            )
+            .unwrap();
+    }
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let ca = fs::read(certificates.join("ca.pem")).unwrap();
+    let mut client = HomeCloudClient::new(address, &ca, true).unwrap();
+    let mut other = HomeCloudClient::new(address, &ca, true).unwrap();
+    client.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    other.login(&b, PASSWORD_B.as_bytes()).await.unwrap();
+    let root_a = client.roots().await.unwrap()[0].id.clone();
+    let root_b = other.roots().await.unwrap()[0].id.clone();
+    let label = DisplayName::new("stream.bin").unwrap();
+    let payload =
+        |data, expected| PreparedUpload::from_reader(reader(data, None), size, expected).unwrap();
+    assert!(matches!(
+        PreparedUpload::from_reader(
+            tokio::io::empty(),
+            (MAX_UPLOAD_BYTES + 1) as u64,
+            digest.clone()
+        ),
+        Err(ClientError::Limit)
+    ));
+    assert_eq!(
+        client
+            .upload_new(&root_a, &label, payload(bytes.clone(), digest.clone()))
+            .await,
+        Err(UploadError::Rejected(ClientError::Refused))
+    );
+    assert!(client.files(&root_a).await.unwrap().is_empty());
+    assert!(other.files(&root_b).await.unwrap().is_empty());
+    assert_eq!(
+        other
+            .upload_new(&root_a, &label, payload(bytes.clone(), digest.clone()))
+            .await,
+        Err(UploadError::Rejected(ClientError::Refused))
+    );
+    // Three failures, each before the final Content-Length byte. Reconnect
+    // explicitly; no staged named file, metadata or quota may remain.
+    let mut extra = bytes.clone();
+    extra.push(0);
+    for (data, hash) in [
+        (bytes[..bytes.len() - 1].to_vec(), digest.clone()),
+        (extra, digest.clone()),
+        (bytes.clone(), wrong),
+    ] {
+        assert_eq!(
+            client
+                .upload_new(&root_a, &label, payload(data, hash))
+                .await,
+            Err(UploadError::OutcomeUnconfirmed)
+        );
+        assert!(!client.has_session());
+        // Observe worker release without spending another auth attempt.
+        for attempt in 0..50 {
+            match other.files(&root_b).await {
+                Ok(files) => {
+                    assert!(files.is_empty());
+                    break;
+                }
+                Err(ClientError::Busy) if attempt < 49 => {
+                    tokio::time::sleep(Duration::from_millis(20)).await
+                }
+                other => panic!("expected idle worker, got {other:?}"),
+            }
+        }
+        assert_eq!(fs::read_dir(root.join("blobs")).unwrap().count(), 0);
+        client.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+        client.roots().await.unwrap();
+        assert!(client.files(&root_a).await.unwrap().is_empty());
+    }
+    let (reached, stopped) = oneshot::channel();
+    let payload =
+        PreparedUpload::from_reader(reader(bytes.clone(), Some(reached)), size, digest.clone())
+            .unwrap();
+    let mut operation = Box::pin(client.upload_new(&root_a, &label, payload));
+    tokio::select! {
+        result = &mut operation => panic!("unexpected early result {result:?}"),
+        reached = timeout(Duration::from_secs(5), stopped) => reached.unwrap().unwrap(),
+    }
+    drop(operation);
+    assert!(!client.has_session());
+    for attempt in 0..50 {
+        match other.files(&root_b).await {
+            Ok(files) => {
+                assert!(files.is_empty());
+                break;
+            }
+            Err(ClientError::Busy) if attempt < 49 => {
+                tokio::time::sleep(Duration::from_millis(20)).await
+            }
+            other => panic!("expected idle worker, got {other:?}"),
+        }
+    }
+    assert_eq!(fs::read_dir(root.join("blobs")).unwrap().count(), 0);
+    client.login(&a, PASSWORD_A.as_bytes()).await.unwrap();
+    client.roots().await.unwrap();
+    assert!(client.files(&root_a).await.unwrap().is_empty());
+    let committed =
+        PreparedUpload::from_reader(reader(bytes.clone(), None), size, digest.clone()).unwrap();
+    let receipt = client.upload_new(&root_a, &label, committed).await.unwrap();
+    assert_eq!(receipt.size_bytes, size);
+    assert_eq!(receipt.source_digest, digest);
+    assert_eq!(client.files(&root_a).await.unwrap().len(), 1);
+    let download = client.download(&receipt.id).await.unwrap();
+    assert_eq!(&download.bytes[..], &bytes[..]);
+    assert_eq!(download.digest, digest);
+    assert!(other.files(&root_b).await.unwrap().is_empty());
+    assert!(matches!(
+        other.download(&receipt.id).await,
+        Err(ClientError::Refused)
+    ));
+    let one = SourceDigest::new(&hex(&Sha256::digest(b"x"))).unwrap();
+    let overflow = PreparedUpload::from_reader(reader(vec![b'x'], None), 1, one).unwrap();
+    assert_eq!(
+        client
+            .upload_new(
+                &root_a,
+                &DisplayName::new("overquota.bin").unwrap(),
+                overflow
+            )
+            .await,
+        Err(UploadError::Rejected(ClientError::Limit))
+    );
+    assert!(!client.has_session());
+    assert_eq!(fs::read_dir(root.join("blobs")).unwrap().count(), 1);
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    // Reopen refuses orphaned named stages or reservations; exact quota
+    // success demonstrates the interrupted requests consumed none.
+    let mut reopened = DurableService::reopen(&root).unwrap();
+    let token = reopened.service().login(&a, PASSWORD_A.as_bytes()).unwrap();
+    let mut restored = Vec::new();
+    reopened
+        .service()
+        .download(token.bearer(), &receipt.id, &mut restored)
+        .unwrap();
+    assert_eq!(restored, bytes);
+}

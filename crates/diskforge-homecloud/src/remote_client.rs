@@ -5,9 +5,9 @@ use diskforge_domain::{
     homecloud::contract::{AccountId, DisplayName, FileId, FolderId},
     syncforge::sync_contract::Digest,
 };
-use http_body_util::{BodyExt, Full};
+use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full};
 use hyper::{
-    body::Bytes,
+    body::{Body, Bytes, Frame, SizeHint},
     client::conn::http1,
     header::{self, HeaderMap, HeaderValue},
     Method, Request, StatusCode,
@@ -18,12 +18,21 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Cursor,
+    io::{self, Cursor},
     net::{Ipv4Addr, SocketAddr},
-    sync::Arc,
+    pin::Pin,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    task::{Context, Poll},
     time::Duration,
 };
-use tokio::{net::TcpStream, time::timeout};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, ReadBuf},
+    net::TcpStream,
+    time::timeout,
+};
 use tokio_rustls::TlsConnector;
 use zeroize::Zeroizing;
 
@@ -61,12 +70,18 @@ pub struct VerifiedDownload {
     pub digest: Digest,
     pub bytes: Zeroizing<Vec<u8>>,
 }
-/// A consumed, memory-only payload. The caller must acquire the bytes through
-/// an independently authorized native selection; this type never opens a path.
+/// A consumed, bounded payload (memory or trusted asynchronous reader). The
+/// caller must acquire the source through an independently authorized native
+/// selection; this type never opens a path.
 /// A renderer cannot deserialize this as a source permission.
 pub struct PreparedUpload {
-    bytes: Zeroizing<Vec<u8>>,
+    source: UploadSource,
+    size: usize,
     source_digest: Digest,
+}
+enum UploadSource {
+    Bytes(Zeroizing<Vec<u8>>),
+    Reader(Box<dyn AsyncRead + Send + Unpin>),
 }
 impl PreparedUpload {
     pub fn from_verified_bytes(
@@ -80,7 +95,27 @@ impl PreparedUpload {
             return Err(ClientError::Integrity);
         }
         Ok(Self {
-            bytes,
+            size: bytes.len(),
+            source: UploadSource::Bytes(bytes),
+            source_digest: expected,
+        })
+    }
+
+    /// A one-shot reader supplied by trusted Rust after independently
+    /// authorizing/revalidating its source and obtaining the expected size
+    /// and digest. This method never opens a path. Reader must start at byte
+    /// zero; it is consumed and re-verified during the transfer. No rewind,
+    /// retry, path or renderer authority is inferred from this type.
+    pub fn from_reader<R>(reader: R, size: u64, expected: Digest) -> Result<Self, ClientError>
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+    {
+        if size > MAX_UPLOAD_BYTES as u64 {
+            return Err(ClientError::Limit);
+        }
+        Ok(Self {
+            size: size as usize,
+            source: UploadSource::Reader(Box::new(reader)),
             source_digest: expected,
         })
     }
@@ -122,6 +157,116 @@ impl AsRef<[u8]> for SecretBody {
         self.0.as_slice()
     }
 }
+type RequestBody = UnsyncBoxBody<Bytes, io::Error>;
+fn full_body(bytes: Zeroizing<Vec<u8>>) -> RequestBody {
+    Full::new(Bytes::from_owner(SecretBody(bytes)))
+        .map_err(|never| match never {})
+        .boxed_unsync()
+}
+
+const UPLOAD_CHUNK: usize = 64 * 1024;
+/// Yield bounded frames only under transport backpressure. In particular,
+/// withhold the last frame until an independent EOF and digest check pass:
+/// sending Content-Length bytes earlier would let the peer commit even if
+/// this source later proved oversized or corrupt.
+struct VerifiedUploadBody {
+    reader: Box<dyn AsyncRead + Send + Unpin>,
+    remaining: usize,
+    chunk: Zeroizing<Vec<u8>>,
+    filled: usize,
+    hasher: Sha256,
+    expected: Digest,
+    completed: Arc<AtomicBool>,
+    stopped: bool,
+}
+impl VerifiedUploadBody {
+    fn new(
+        reader: Box<dyn AsyncRead + Send + Unpin>,
+        size: usize,
+        expected: Digest,
+        completed: Arc<AtomicBool>,
+    ) -> Self {
+        debug_assert!(size > 0);
+        Self {
+            reader,
+            remaining: size,
+            chunk: Zeroizing::new(vec![0; size.min(UPLOAD_CHUNK)]),
+            filled: 0,
+            hasher: Sha256::new(),
+            expected,
+            completed,
+            stopped: false,
+        }
+    }
+    fn failed(&mut self) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        self.stopped = true;
+        // Never propagate an ambient path or arbitrary reader error text.
+        Poll::Ready(Some(Err(io::Error::from(io::ErrorKind::InvalidData))))
+    }
+}
+impl Body for VerifiedUploadBody {
+    type Data = Bytes;
+    type Error = io::Error;
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        let this = self.get_mut();
+        if this.stopped {
+            return Poll::Ready(None);
+        }
+        if this.filled < this.chunk.len() {
+            let mut read = ReadBuf::new(&mut this.chunk[this.filled..]);
+            match Pin::new(&mut this.reader).poll_read(cx, &mut read) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(_)) => return this.failed(),
+                Poll::Ready(Ok(())) => {
+                    let n = read.filled().len();
+                    if n == 0 {
+                        return this.failed();
+                    }
+                    this.filled += n;
+                    if this.filled < this.chunk.len() {
+                        cx.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
+                }
+            }
+        }
+        if this.remaining == this.chunk.len() {
+            let mut extra = Zeroizing::new([0u8; 1]);
+            let mut read = ReadBuf::new(&mut *extra);
+            match Pin::new(&mut this.reader).poll_read(cx, &mut read) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(_)) => return this.failed(),
+                Poll::Ready(Ok(())) if !read.filled().is_empty() => return this.failed(),
+                Poll::Ready(Ok(())) => {}
+            }
+            this.hasher.update(&*this.chunk);
+            if encode_hex(&this.hasher.clone().finalize()).as_str() != this.expected.as_str() {
+                return this.failed();
+            }
+            this.completed.store(true, Ordering::Release);
+            this.stopped = true;
+        } else {
+            this.hasher.update(&*this.chunk);
+        }
+        this.remaining -= this.chunk.len();
+        let bytes = std::mem::replace(
+            &mut this.chunk,
+            Zeroizing::new(vec![0; this.remaining.min(UPLOAD_CHUNK)]),
+        );
+        this.filled = 0;
+        Poll::Ready(Some(Ok(Frame::data(Bytes::from_owner(SecretBody(bytes))))))
+    }
+    fn is_end_stream(&self) -> bool {
+        self.stopped
+    }
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.remaining as u64)
+    }
+}
+
 enum BodyFormat<'a> {
     Empty,
     Json,
@@ -375,6 +520,30 @@ impl HomeCloudClient {
         expected: StatusCode,
         max: usize,
     ) -> Result<NetworkResponse, ClientError> {
+        let size = body.len();
+        self.request_body(
+            method,
+            path,
+            bearer,
+            full_body(body),
+            size,
+            format,
+            expected,
+            max,
+        )
+        .await
+    }
+    async fn request_body(
+        &self,
+        method: Method,
+        path: &str,
+        bearer: Option<&[u8]>,
+        body: RequestBody,
+        size: usize,
+        format: BodyFormat<'_>,
+        expected: StatusCode,
+        max: usize,
+    ) -> Result<NetworkResponse, ClientError> {
         // Only internal typed callers construct routes; never expose raw route API.
         if !path.starts_with("/v1/") || path.contains(['?', '#', '%', '\\']) {
             return Err(ClientError::Refused);
@@ -419,12 +588,12 @@ impl HomeCloudClient {
                     label,
                     digest,
                 } => {
-                    if body.len() > MAX_UPLOAD_BYTES {
+                    if size > MAX_UPLOAD_BYTES {
                         return Err(ClientError::Limit);
                     }
                     request
                         .header(header::CONTENT_TYPE, "application/octet-stream")
-                        .header(header::CONTENT_LENGTH, body.len().to_string())
+                        .header(header::CONTENT_LENGTH, size.to_string())
                         .header("x-homecloud-folder", folder.as_str())
                         .header("x-homecloud-label", label.as_str())
                         .header("x-homecloud-sha256", digest.as_str())
@@ -438,9 +607,7 @@ impl HomeCloudClient {
                 hdr.set_sensitive(true);
                 request = request.header(header::AUTHORIZATION, hdr);
             }
-            let request = request
-                .body(Full::new(Bytes::from_owner(SecretBody(body))))
-                .map_err(|_| ClientError::Protocol)?;
+            let request = request.body(body).map_err(|_| ClientError::Protocol)?;
             let response = sender
                 .send_request(request)
                 .await
@@ -674,17 +841,45 @@ impl HomeCloudClient {
         session.observed_folder = None;
         let previous = std::mem::take(&mut session.files);
         let PreparedUpload {
-            bytes,
+            source,
+            size,
             source_digest,
         } = payload;
-        let expected_size = bytes.len() as u64;
+        let expected_size = size as u64;
         let result = async {
+            let completed = Arc::new(AtomicBool::new(false));
+            let body = match source {
+                UploadSource::Bytes(bytes) => {
+                    completed.store(true, Ordering::Release);
+                    full_body(bytes)
+                }
+                UploadSource::Reader(mut reader) if size == 0 => {
+                    // Hyper may never poll a zero-length body. Verify EOF
+                    // and the independent empty hash before any HTTP request.
+                    let mut extra = Zeroizing::new([0u8; 1]);
+                    let n = timeout(REQUEST_TIMEOUT, reader.read(&mut *extra))
+                        .await
+                        .map_err(|_| ClientError::Offline)?
+                        .map_err(|_| ClientError::Integrity)?;
+                    if n != 0 || encode_hex(&Sha256::digest([])).as_str() != source_digest.as_str()
+                    {
+                        return Err(ClientError::Integrity);
+                    }
+                    completed.store(true, Ordering::Release);
+                    full_body(Zeroizing::new(vec![]))
+                }
+                UploadSource::Reader(reader) => {
+                    VerifiedUploadBody::new(reader, size, source_digest.clone(), completed.clone())
+                        .boxed_unsync()
+                }
+            };
             let response = self
-                .request(
+                .request_body(
                     Method::POST,
                     "/v1/upload",
                     Some(&*session.bearer),
-                    bytes,
+                    body,
+                    size,
                     BodyFormat::Upload {
                         folder,
                         label,
@@ -694,6 +889,9 @@ impl HomeCloudClient {
                     MAX_JSON,
                 )
                 .await?;
+            if !completed.load(Ordering::Acquire) {
+                return Err(ClientError::Integrity);
+            }
             parse_upload_reply(&response, expected_size, &previous, source_digest)
         }
         .await;
@@ -758,6 +956,65 @@ impl HomeCloudClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn reader_body_withholds_final_frame_until_exact_eof_and_hash() {
+        let bytes = vec![b'x'; UPLOAD_CHUNK + 3];
+        let digest = Digest::new(encode_hex(&Sha256::digest(&bytes)).as_str()).unwrap();
+        let wrong = Digest::new(encode_hex(&Sha256::digest(b"wrong")).as_str()).unwrap();
+        let mut extra = bytes.clone();
+        extra.push(b'y');
+        for (contents, hash) in [
+            (bytes[..bytes.len() - 1].to_vec(), digest.clone()),
+            (extra, digest.clone()),
+            (bytes.clone(), wrong),
+        ] {
+            let proof = Arc::new(AtomicBool::new(false));
+            let mut body = VerifiedUploadBody::new(
+                Box::new(Cursor::new(contents)),
+                bytes.len(),
+                hash,
+                proof.clone(),
+            );
+            assert_eq!(
+                body.frame()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .into_data()
+                    .unwrap()
+                    .len(),
+                UPLOAD_CHUNK
+            );
+            assert!(body.frame().await.unwrap().is_err());
+            assert!(!proof.load(Ordering::Acquire));
+            assert!(body.frame().await.is_none());
+        }
+        let proof = Arc::new(AtomicBool::new(false));
+        let mut body = VerifiedUploadBody::new(
+            Box::new(Cursor::new(bytes.clone())),
+            bytes.len(),
+            digest,
+            proof.clone(),
+        );
+        assert_eq!(
+            body.frame()
+                .await
+                .unwrap()
+                .unwrap()
+                .into_data()
+                .unwrap()
+                .len(),
+            UPLOAD_CHUNK
+        );
+        assert!(!proof.load(Ordering::Acquire));
+        assert_eq!(
+            &body.frame().await.unwrap().unwrap().into_data().unwrap()[..],
+            b"xxx"
+        );
+        assert!(proof.load(Ordering::Acquire));
+        assert!(body.frame().await.is_none());
+    }
+
     #[test]
     fn upload_payload_and_receipt_validate_exact_size_hash_and_id() {
         let expected = Digest::new(encode_hex(&Sha256::digest(b"abc")).as_str()).unwrap();
