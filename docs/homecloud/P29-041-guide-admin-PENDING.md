@@ -22,7 +22,8 @@ CARGO_NET_OFFLINE=true bash crates/diskforge-homecloud/scripts/test-credential-f
 
 Ne fournir ni chemin, compte réel ni secret à ces scripts. Le premier
 compile hors ligne sans features réseau, vérifie le binaire copié,
-le manifeste, les permissions et les refus, puis nettoie son propre
+le manifeste, les permissions et les refus, installe dans deux préfixes
+privés synthétiques sans écrasement, puis nettoie son propre
 répertoire temporaire. Les autres vérifient le crate et les récupérations
 logiques dans des fixtures privées. Pour ces commandes, aucune ouverture
 de port ni installation n'est nécessaire. L'option d'environnement de la
@@ -31,7 +32,7 @@ passe pas lui-même `--offline`.
 
 Contrôler le code retour et l'exécution effective du test ciblé
 (`running 1 test`, puis `1 passed`), pas seulement un retour 0 avec zéro
-test sélectionné. Attendre les deux lignes PASS du script de paquet.
+test sélectionné. Attendre les trois lignes PASS du script de paquet et de préfixe portable.
 Si le cache Rust, la chaîne de compilation ou l'espace est insuffisant,
 arrêter et consigner le diagnostic. Ne pas déplacer ni effacer des
 fichiers personnels pour poursuivre. Voir les [preuves de paquet](P29-037-package-linux-fixture.md)
