@@ -43,13 +43,14 @@ test("FileForge metadata and breadcrumb use scoped identifiers, refuse malformed
     assert.ok(details().textContent.includes("vide.txt"));
     assert.ok(details().textContent.includes("0 octets"));
     assert.ok(details().querySelector("time"));
-    assert.ok(!details().textContent.includes("X:\\"));
+    assert.ok(!details().querySelector("dl").textContent.includes("X:\\"),"metadata response remains pathless");
+    assert.equal(details().querySelector("[data-fileforge-observed-path]").textContent,"X:\\FileForgeFixture\\vide.txt","the selected path comes only from the scoped page");
     await click('[data-fileforge-details="unknown"]');
     assert.ok(details().textContent.includes("Indisponible"));
     assert.ok(!details().querySelector("time"));
     await click('[data-fileforge-details="denied-folder"]');
     assert.equal(details().querySelector('[role="alert"]').textContent,"Métadonnées indisponibles.");
-    const folder=[...document.querySelectorAll("button")].find(b=>b.textContent.endsWith("\\Dossiers"));
+    const folder=[...document.querySelectorAll("button")].find(b=>b.title?.endsWith("\\Dossiers")&&b.textContent.includes("Dossiers"));
     assert.ok(folder);await act(async()=>folder.click());
     assert.equal(trail().querySelector('[aria-current="location"]').textContent,"Dossiers");
     await click('[data-fileforge-details="unicode"]');

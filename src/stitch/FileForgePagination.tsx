@@ -4,10 +4,10 @@ import {ChevronLeft, ChevronRight, Folder, File, Link2} from "lucide-react";
 import {fixtureCatalog,FIXTURE_ROOT,isEntryRef,isFileItem,type EntryRef,type FileCatalog,type FileDetailsCatalog,type FileItem,type ListPage} from "./fileForgeCatalog";
 import {displayedEntries,entryName,pageRecommendations,type LibraryFilter,type PageSort} from "./fileForgeIntelligence";
 import {FileForgeMetadata} from "./FileForgeMetadata";
-import {FileForgePresentation,type FileForgeViewMode} from "./fileforge/FileForgePresentation";
+import {FileForgePresentation,navigateFileForgeEntries,type FileForgeViewMode} from "./fileforge/FileForgePresentation";
 
 const surface="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container dark:bg-dark-surface-container";
-const button="px-gutter-sm py-gutter-xs rounded-md border border-light-outline-variant dark:border-dark-outline-variant disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent";
+const button="min-h-6 min-w-6 max-w-full px-gutter-sm py-gutter-xs rounded-md border border-light-outline-variant dark:border-dark-outline-variant disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent [overflow-wrap:anywhere]";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 const pageSize=50;
 type CopyIntentControls={start(event:PointerEvent<HTMLButtonElement>):void;choose(event:MouseEvent<HTMLButtonElement>):void};
@@ -114,11 +114,13 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
   // Both projections use exactly the same validated page and capabilities.
   const grid=presentationMode==="grid";
   const inspect=(ref:EntryRef)=>{setSelected(ref);setDetailRevision(v=>v+1);};
+  const selectedEntry=visible.find(item=>item.entry_ref.id===selected?.id&&item.entry_ref.root_id===selected?.root_id)??null;
+  const selectedIndex=selectedEntry?visible.indexOf(selectedEntry):0;
   const secondaryActions=(item:FileItem)=><>
     {item.kind==="directory"&&<button type="button" className={button} aria-label={"Favori "+entryName(item)} aria-pressed={scopedFavorites.some(f=>f.entry_ref.id===item.entry_ref.id)} onClick={()=>toggleFavorite(item)}>★</button>}
     {mode==="native"&&copyIntent&&item.kind==="file"&&<button type="button" className={button+" cursor-grab active:cursor-grabbing touch-none select-none"} data-copy-intent-source="" draggable={false} onPointerDown={copyIntent.start} onClick={copyIntent.choose} aria-label={"Marquer une intention de copie : "+entryName(item)}>Intention de copie</button>}
   </>;
-  return <section className={surface+" flex flex-col gap-gutter-md p-gutter-md"} aria-label="FileForge navigation">
+  return <section className={surface+" min-w-0 flex flex-col gap-gutter-md p-gutter-md"} aria-label="FileForge navigation">
     <header className="flex items-start justify-between gap-gutter-md flex-wrap">
       <div><h2 ref={heading} tabIndex={-1} className="font-headline text-headline-md focus-visible:ring-2 focus-visible:ring-accent">Navigation FileForge</h2><p className={muted+" text-body-sm"}>{mode==="fixture"?"Données fictives • aucune lecture du disque":"Navigation locale • lecture seule"}</p></div>
       <div className="flex flex-wrap gap-gutter-xs">
@@ -143,26 +145,32 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
       {page&&<p role="status">{visible.length} résultat(s) sur {page.items.length} entrées de la page.</p>}
       {scopedFavorites.length>0&&<div role="group" aria-label="Favoris de la session" className="flex flex-wrap gap-gutter-xs">{scopedFavorites.map(item=><span key={item.entry_ref.id} className="inline-flex gap-gutter-xs"><button className={button} type="button" onClick={()=>enter(item.entry_ref)}>{entryName(item)}</button><button className={button} type="button" aria-label={"Retirer le favori "+entryName(item)} onClick={()=>toggleFavorite(item)}>×</button></span>)}</div>}
     </div>
-    {mode==="native"&&edits&&page&&<FileForgeEditControls controls={edits} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={visible.find(item=>item.entry_ref.id===selected?.id&&item.entry_ref.root_id===selected?.root_id)??null}/>}
-    {page&&<FileForgeMetadata catalog={activeDetails} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={selected?.root_id===rootId?selected:null} onNavigate={enter} revision={detailRevision}/>}
     {!result&&<p role="status" aria-busy="true">Chargement…</p>}
     {result?.error&&<div role="alert" className="p-gutter-md rounded border border-light-error dark:border-dark-error"><p>{result.error}</p><button className={button} type="button" onClick={renew}>Réessayer</button>{history&&<button className={button} type="button" onClick={returnToLastVisit}>Revenir au dernier dossier validé</button>}</div>}
-    {mode==="native"&&recommendations.length>0&&<section aria-label="Recommandations de vérification" className={surface+" p-gutter-md"}>
-      <h3 className="font-headline text-title-md">À examiner • fichiers volumineux observés</h3>
-      <p className={muted+" text-body-sm"}>Risque : usage et impact inconnus. Taille logique observée, espace récupérable non estimable. Aucune action automatique ni suppression.</p>
-      <ul>{recommendations.map(item=><li key={item.entry_ref.id} className="break-all">{entryName(item)} — {item.size_bytes?.toLocaleString("fr-FR")} octets</li>)}</ul>
-    </section>}
     {page&&<>
+      <FileForgeMetadata catalog={activeDetails} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={selectedEntry?.entry_ref??null} onNavigate={enter} revision={detailRevision} observedPath={selectedEntry?.display_path}>
       {!grid&&visible.length===0&&<p role="status">Aucune entrée disponible sur cette page.</p>}
-      {grid?<FileForgePresentation state={{kind:"ready",items:visible}} mode="grid" onModeChange={setPresentationMode} showModePicker={false} selectedRef={selected} onSelect={inspect} onEnter={enter} onInspect={activeDetails?inspect:undefined} provenance={mode} renderActions={secondaryActions}/>:<div className="overflow-auto"><table className="w-full text-left text-body-sm">
-        <thead className={muted+" text-label-sm"}><tr><th scope="col" className="p-gutter-sm">Nom affiché</th><th scope="col" className="p-gutter-sm">Type</th><th scope="col" className="p-gutter-sm">Taille logique</th><th scope="col" className="p-gutter-sm">Métadonnées</th></tr></thead>
-        <tbody>{visible.map(item=><tr data-fileforge-row="" key={item.entry_ref.id} className={"border-t border-light-outline-variant dark:border-dark-outline-variant"+(selected?.root_id===item.entry_ref.root_id&&selected?.id===item.entry_ref.id?" bg-light-primary-container dark:bg-dark-primary-container":"")}>
-          <td className="p-gutter-sm break-all">{item.kind==="directory"?<button type="button" className="text-accent flex items-center gap-gutter-sm text-left focus-visible:ring-2 focus-visible:ring-accent" onClick={()=>enter(item.entry_ref)}><Folder aria-hidden="true" className="w-4 h-4 shrink-0"/>{item.display_path}</button>:<span className="flex items-center gap-gutter-sm">{item.kind==="symlink"?<Link2 aria-hidden="true" className="w-4 h-4"/>:<File aria-hidden="true" className="w-4 h-4"/>}{item.display_path}</span>}</td>
-          <td className="p-gutter-sm">{item.kind==="directory"?"Dossier":item.kind==="file"?"Fichier":item.kind==="symlink"?"Lien non suivi":"Autre"}</td>
-          <td className="p-gutter-sm font-mono">{item.size_bytes===null?"Indisponible":item.size_bytes.toLocaleString("fr-FR")+" octets"}</td>
-          <td className="p-gutter-sm"><button type="button" data-fileforge-details={item.entry_ref.id} aria-pressed={selected?.root_id===item.entry_ref.root_id&&selected?.id===item.entry_ref.id} className={button} disabled={!activeDetails} aria-label={"Métadonnées de l’entrée "+item.entry_ref.id} onClick={()=>inspect(item.entry_ref)}>Détails</button>{secondaryActions(item)}</td>
-        </tr>)}</tbody>
+      {grid?<FileForgePresentation state={{kind:"ready",items:visible}} mode="grid" onModeChange={setPresentationMode} showModePicker={false} selectedRef={selected} onSelect={inspect} onEnter={enter} onInspect={activeDetails?inspect:undefined} provenance={mode} renderActions={secondaryActions}/>:<div className="min-w-0 overflow-auto"><table className="fileforge-list-table w-full table-fixed text-left text-body-sm">
+        <thead className={muted+" text-label-sm"}><tr><th scope="col" className="p-gutter-sm">Nom affiché</th><th scope="col" className="fileforge-list-wide-meta p-gutter-sm">Type</th><th scope="col" className="fileforge-list-wide-meta p-gutter-sm">Taille logique</th><th scope="col" className="p-gutter-sm">Métadonnées</th></tr></thead>
+        <tbody>{visible.map((item,index)=>{
+          const isSelected=selected?.root_id===item.entry_ref.root_id&&selected?.id===item.entry_ref.id;
+          const Icon=item.kind==="directory"?Folder:item.kind==="symlink"?Link2:File;
+          const kind=item.kind==="directory"?"Dossier":item.kind==="file"?"Fichier":item.kind==="symlink"?"Lien non suivi":"Autre";
+          const size=item.size_bytes===null?"Indisponible":item.size_bytes.toLocaleString("fr-FR")+" octets";
+          return <tr data-fileforge-row="" key={item.entry_ref.id} className={"border-t border-light-outline-variant dark:border-dark-outline-variant"+(isSelected?" bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container":"")}>
+            <td className="p-gutter-sm min-w-0 [overflow-wrap:anywhere]">
+              <button type="button" title={item.display_path} aria-label={(item.kind==="directory"?"Ouvrir le dossier ":"Sélectionner ")+item.display_path} aria-pressed={item.kind==="directory"?undefined:isSelected} data-fileforge-list-item="" tabIndex={index===selectedIndex?0:-1} className={"min-h-6 min-w-6 w-full flex items-center gap-gutter-xs rounded text-left focus-visible:ring-2 focus-visible:ring-accent "+(item.kind==="directory"&&!isSelected?"text-accent":"")} onKeyDown={event=>navigateFileForgeEntries(event,index,visible,"tbody","[data-fileforge-list-item]",entry=>inspect(entry.entry_ref))} onClick={()=>item.kind==="directory"?enter(item.entry_ref):inspect(item.entry_ref)}>
+                <Icon aria-hidden="true" className="w-4 h-4 shrink-0"/><span data-fileforge-name="" className="min-w-0 font-semibold [overflow-wrap:anywhere]">{entryName(item)}</span>
+              </button>
+              <span className={"fileforge-list-compact-meta text-body-sm [overflow-wrap:anywhere] "+(isSelected?"":muted)}>{kind} • {size}</span>
+            </td>
+            <td className="fileforge-list-wide-meta p-gutter-sm [overflow-wrap:anywhere]">{kind}</td>
+            <td className="fileforge-list-wide-meta p-gutter-sm font-mono [overflow-wrap:anywhere]">{size}</td>
+            <td className="p-gutter-sm"><div className="flex flex-wrap gap-gutter-xs"><button type="button" data-fileforge-details={item.entry_ref.id} aria-pressed={isSelected} className={button} disabled={!activeDetails} aria-label={"Métadonnées de l’entrée "+item.entry_ref.id} onClick={()=>inspect(item.entry_ref)}>Détails</button>{secondaryActions(item)}</div></td>
+          </tr>;
+        })}</tbody>
       </table></div>}
+      </FileForgeMetadata>
       <footer className="flex justify-between items-center flex-wrap gap-gutter-sm">
         <span role="status" className={muted+" text-body-sm"}>{page.items.length?offset+1:0}–{offset+page.items.length} / {page.total} entrées</span>
         <div className="flex items-center gap-gutter-sm">
@@ -171,6 +179,12 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
         </div>
       </footer>
     </>}
+    {mode==="native"&&recommendations.length>0&&<section aria-label="Recommandations de vérification" className={surface+" p-gutter-md"}>
+      <h3 className="font-headline text-title-md">À examiner • fichiers volumineux observés</h3>
+      <p className={muted+" text-body-sm"}>Risque : usage et impact inconnus. Taille logique observée, espace récupérable non estimable. Aucune action automatique ni suppression.</p>
+      <ul>{recommendations.map(item=><li key={item.entry_ref.id} className="break-all">{entryName(item)} — {item.size_bytes?.toLocaleString("fr-FR")} octets</li>)}</ul>
+    </section>}
+    {mode==="native"&&edits&&page&&<FileForgeEditControls controls={edits} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={selectedEntry}/>}
   </section>;
 }
 export function FileForgePaginationDemo() {
