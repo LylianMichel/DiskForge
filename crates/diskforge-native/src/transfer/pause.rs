@@ -26,7 +26,7 @@ struct State {
     revalidate: bool,
 }
 #[derive(Clone)]
-pub(super) struct PauseControl(Arc<(Mutex<State>, Condvar)>);
+pub(super) struct PauseControl(Arc<(Mutex<State>, Condvar)>, Option<u64>);
 impl Default for PauseControl {
     fn default() -> Self {
         Self::with_limit(Duration::from_secs(120))
@@ -42,8 +42,15 @@ impl PauseControl {
                 revalidate: false,
             }),
             Condvar::new(),
-        )))
+        )), None)
     }
+    #[cfg(any(windows, test))]
+    pub(super) fn with_copy_rate(rate: u64) -> Self {
+        let mut control = Self::default();
+        control.1 = Some(rate);
+        control
+    }
+    pub(super) fn copy_rate(&self) -> Option<u64> { self.1 }
     #[cfg(test)]
     pub(super) fn test_limit(duration: Duration) -> Self {
         Self::with_limit(duration)

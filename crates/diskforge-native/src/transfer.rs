@@ -14,6 +14,7 @@ mod session;
 pub mod sync_conflicts;
 pub mod sync_preview;
 pub mod sync_schedule;
+pub mod scheduled_backup;
 pub mod sync_versions;
 pub mod sync_watch;
 pub use journal::{TransferOrigin, TransferRecord};
@@ -184,6 +185,7 @@ fn copy_to_partial_controlled(
             cancel,
             &mut copied,
             &mut progress,
+            pause.and_then(|gate| gate.copy_rate()),
             |source, part, count, finishing| {
                 if let Some(pause) = pause {
                     pause.checkpoint(cancel, finishing, || {
@@ -254,6 +256,7 @@ fn copy_stream(
         cancel,
         copied,
         progress,
+        None,
         |_, _, _, _| Ok(()),
     )
 }
@@ -264,6 +267,7 @@ fn copy_stream_controlled<R: Read, W: Write>(
     cancel: &CancellationToken,
     copied: &mut u64,
     progress: &mut impl FnMut(CopyProgress),
+    rate: Option<u64>,
     mut checkpoint: impl FnMut(&R, &W, u64, bool) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut buffer = vec![0; BLOCK_BYTES];
@@ -274,6 +278,20 @@ fn copy_stream_controlled<R: Read, W: Write>(
     while *copied < expected {
         checkpoint(source, destination, *copied, false)?;
         let length = (expected - *copied).min(BLOCK_BYTES as u64) as usize;
+        if let Some(rate) = rate {
+            // Reserve the next block before reading/writing; never accumulate
+            // transferable credit while idle or paused. The checkpoint remains
+            // responsive to cancel and revalidates the held handles on resume.
+            let delay = scheduled_backup::block_delay(length, rate)?;
+            let until = std::time::Instant::now() + delay;
+            loop {
+                checkpoint(source, destination, *copied, false)?;
+                cancelled(cancel)?;
+                let remaining = until.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() { break; }
+                std::thread::sleep(remaining.min(std::time::Duration::from_millis(25)));
+            }
+        }
         let count = read_block(source, &mut buffer[..length], cancel)?;
         if count == 0 {
             return Err(io::Error::new(
