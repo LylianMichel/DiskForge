@@ -32,3 +32,63 @@ séparée, aucune installation/téléchargement/auto-update ici.
 Transport distant, patching du serveur, signature et recette de mise à jour
 restent DEV PENDING. La recette locale ne valide pas un transport distant.
 #160/#170/#171/#176.
+
+## Tranche vérification offline des mises à jour signées (#352)
+
+L'audit du dépôt ne trouve pas de vérificateur de manifeste de release ou
+Forge Store actif ; les notes de distribution laissent la signature en
+attente. Aucun updater en ligne n'est donc introduit. Le module Rust
+`update_validation` est un contrat local, uniquement compilé avec les
+features HomeCloud TLS opt-in existantes (OFF par défaut). Il réutilise
+Ed25519 de `ring = 0.17.14`, version déjà verrouillée transitivement par
+rustls ; seuls les liens directs du paquet et les deux lockfiles sont
+modifiés, aucune nouvelle version ni transitivité de distribution.
+
+La clé publique Ed25519 de 32 octets doit être provisionnée et vérifiée
+**séparément** par l'opérateur de confiance ; le contrat ne contient ni clé
+ni magasin de secrets ni accès à un fichier de clé. Le manifeste binaire
+canonique, signé octet pour octet par signature détachée de 64 octets,
+a exactement les champs dans cet ordre :
+
+| Champ | Encodage exact |
+| --- | --- |
+| Domaine | octets ASCII `DiskForge/UpdateManifest/v1` suivis d'un NUL |
+| Cible | u8 : 1 desktop Windows x64, 2 desktop Windows ARM64, 3 HomeCloud Linux x64, 4 HomeCloud Linux ARM64 |
+| Canal | u8 : 1 stable, 2 preview |
+| Version | quatre u32 big-endian : majeur, mineur, patch, révision (0 stable ; >0 preview) |
+| Taille | u64 big-endian, strictement positive et ≤256 Mio |
+| Empreinte | 32 octets SHA-256 du paquet entier |
+
+Aucune autre longueur, magic, valeur ou champ accepté. Ni chemin, URL,
+commande, certificat ni clé déclarés par le manifeste. La signature ne
+suffit pas : même cible/produit, architecture, canal explicite, version
+strictement supérieure au maximum de la version installée et de la plus
+haute version déjà acceptée (les deux valeurs doivent être provisionnées
+indépendamment et la seconde ne peut être plus basse). Aucun changement de
+canal implicite, version symbolique, écrasement ou rollback automatique.
+Le contrat ne gère pas la persistance transactionnelle du plafond, la
+rotation/révocation des clés ou l'anti-rollback après perte de cet état.
+
+Après authenticité et périmètre, un lecteur local fourni par l'appelant
+natif vérifié est consommé : blocs de 64 Kio maximum, taille exacte,
+lecture d'un octet supplémentaire pour EOF, puis SHA-256 signé. Erreurs
+sources réduites à des catégories statiques ; aucun chemin ou contenu
+journalisé. Le lecteur doit être local et borné dans le temps par son
+appelant. Le descripteur résultat ne contient ni chemin, handle ou paquet,
+ni autorisation d'installation. Le futur opérateur doit conserver et
+revalider le handle réel avant toute mutation. Ce module n'ouvre aucun
+fichier, n'installe rien et ne télécharge rien ; aucune route, IPC, service,
+feature runtime, release ou configuration de transport n'est activée.
+
+Tests synthétiques avec des clés Ed25519 éphémères, non stockées dans le
+dépôt : vérification réelle de signature (pas de chiffrement), manifeste altéré,
+clé/signature incorrecte, magic/longueur incongrus, mauvaise cible/canal,
+rollback/rejeu/version ambiguë, taille nulle/excessive, lecteur court/long,
+SHA faux, lecture défaillante et succès multi-fragments. Canal preview et
+cible Windows ARM64 vérifiés comme contrat sur données fictives, pas comme
+installation Windows physique. Vérifier la CI des cibles et les preuves
+réelles avant clôture. Rotation/révocation de clés, source native attestée,
+paquet de production signé, sauvegarde vérifiée et plan de migration,
+recette de mise à jour/rollback séparée, GO release restent distincts et
+PENDING ; les critères #351 et #352 de transport et diffusion ne sont pas
+validés par une fixture offline.

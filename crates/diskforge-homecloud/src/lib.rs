@@ -26,6 +26,10 @@ pub mod transport_policy;
 
 pub mod rate_limit;
 
+// Local verification contract only; no downloader, updater or trust key.
+#[cfg(any(feature = "loopback-server", feature = "loopback-client"))]
+pub mod update_validation;
+
 #[cfg(target_os = "linux")]
 pub mod durable;
 

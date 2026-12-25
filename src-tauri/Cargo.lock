@@ -693,6 +693,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rand_core",
+ "ring",
  "rusqlite",
  "rustix",
  "rustls",
