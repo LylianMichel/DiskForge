@@ -65,8 +65,26 @@ pub struct PreparedTransfer {
     backup_quota: Option<BackupQuota>,
     #[cfg(windows)]
     selected_at: std::time::Instant,
+    #[cfg(windows)]
+    scheduled_digest: Option<[u8; 32]>,
 }
 impl PreparedTransfer {
+    #[cfg(windows)]
+    pub(super) fn attach_schedule_digest(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        if self.backup_quota.is_none() || self.size > 64 * 1024 * 1024 {
+            return Err("Sauvegarde planifiée limitée à un fichier de 64 Mio.".into());
+        }
+        windows::revalidate_source(&self.source, &self.source_path, self.size)?;
+        self.scheduled_digest = Some(
+            super::scheduled_backup::snapshot_digest(&mut self.source, self.size, cancel)
+                .map_err(|e| e.to_string())?,
+        );
+        Ok(())
+    }
+
     /// Queue accepts only ordinary copies. No backup/restore or mutation.
     pub(super) fn queue_copy_info(&self) -> Result<(u64, std::time::Instant), String> {
         #[cfg(windows)]
@@ -219,6 +237,7 @@ fn prepare_transfer_mode(
             },
             backup_quota,
             selected_at: std::time::Instant::now(),
+            scheduled_digest: None,
         })
     }
     #[cfg(not(windows))]
@@ -306,19 +325,41 @@ impl Drop for SelectionPermit {
     }
 }
 impl SelectionPermit {
+    #[cfg(windows)]
+    pub(super) fn owner(&self) -> NativeTransferState {
+        self.state.clone()
+    }
     /// Call only after explicit native confirmation of the preview.
     pub fn start(
+        self,
+        plan: PreparedTransfer,
+        journal_path: &Path,
+    ) -> Result<TransferSnapshot, String> {
+        self.start_with_rate(plan, journal_path, None)
+    }
+    pub(super) fn start_with_rate(
         mut self,
         mut plan: PreparedTransfer,
         journal_path: &Path,
+        scheduled_rate: Option<u64>,
     ) -> Result<TransferSnapshot, String> {
         #[cfg(not(windows))]
         {
-            let _ = (&mut self, &mut plan, journal_path);
+            let _ = (&mut self, &mut plan, journal_path, scheduled_rate);
             return Err("Transfert natif non disponible sur ce système.".into());
         }
         #[cfg(windows)]
         {
+            if scheduled_rate.is_some() != plan.scheduled_digest.is_some() {
+                return Err("Plan de sauvegarde planifiée incohérent.".into());
+            }
+            if scheduled_rate.is_some() {
+                super::scheduled_backup::check_rate(scheduled_rate.unwrap())
+                    .map_err(|e| e.to_string())?;
+                if plan.selected_at.elapsed() >= std::time::Duration::from_secs(180) {
+                    return Err("Sélection planifiée expirée.".into());
+                }
+            }
             windows::revalidate_source(&plan.source, &plan.source_path, plan.size)?;
             let available = windows::available(&plan.destination, &plan.dest_path)?;
             journal::require_absent(&plan.destination, &plan.name)
@@ -346,7 +387,9 @@ impl SelectionPermit {
             let mut active_record = record.clone();
             active_record.status = "copying".into();
             let cancel = CancellationToken::default();
-            let pause = PauseControl::default();
+            let pause = scheduled_rate
+                .map(PauseControl::with_copy_rate)
+                .unwrap_or_default();
             active_record.phase = Some(TransferPhase::Copying);
             let worker_pause = pause.clone();
             let state = self.state.clone();
@@ -366,6 +409,14 @@ impl SelectionPermit {
                     // before any content write, never trust the earlier free
                     // space snapshot. A refused preflight is journalled with
                     // no part, no write, no new destination.
+                    if let Some(expected_digest)=plan.scheduled_digest {
+                        if plan.selected_at.elapsed() >= std::time::Duration::from_secs(180)
+                            || super::scheduled_backup::snapshot_digest(&mut plan.source,plan.size,&cancel_worker).ok()!=Some(expected_digest)
+                            || plan.selected_at.elapsed() >= std::time::Duration::from_secs(180)
+                        {
+                            return journal::fail_preflight(&journal,record,"Sélection planifiée expirée ou empreinte modifiée.",cancel_worker.is_cancelled());
+                        }
+                    }
                     let free=if let Some(quota)=plan.backup_quota{
                         let check=windows::revalidate_source(&plan.source,&plan.source_path,plan.size)
                             .and_then(|_|windows::available(&plan.destination,&plan.dest_path))
@@ -381,6 +432,7 @@ impl SelectionPermit {
                     let source_path=&plan.source_path;
                     let final_name=&plan.name;
                     let expected=plan.size;
+                    let scheduled_digest=plan.scheduled_digest;
                     journal::execute_with_pause(&journal,record,&mut plan.source,&plan.destination,final_name,free,&cancel_worker,Some(&worker_pause),|source,dir,part|{
                         // Revalidation after every resumed checkpoint, using
                         // only the held, independently confirmed native handles.
@@ -399,6 +451,11 @@ impl SelectionPermit {
                         }
                         journal::require_absent(dir,final_name)
                     },|p| {if let Ok(mut inner)=worker_state.0.lock(){if let Some(current)=inner.current.as_mut().filter(|r|r.id==id){current.copied_bytes=p.copied_bytes;}}},|part,dir,_name|{
+                        if let Some(expected_digest)=scheduled_digest {
+                            if super::scheduled_backup::snapshot_digest(&mut part.file,expected,&cancel_worker)?!=expected_digest {
+                                return Err(io::Error::new(io::ErrorKind::InvalidData,"Empreinte planifiée différente avant publication."));
+                            }
+                        }
                         // Confirm the same destination/part again before the
                         // unchanged no-replacement publisher, after any pause.
                         let free=windows::available(dir,dest_path).map_err(io::Error::other)?;
