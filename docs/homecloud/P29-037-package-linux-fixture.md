@@ -41,7 +41,12 @@ de cette recette.
 La recette est également exécutée par le job Linux hébergé de la CI existante
 uniquement pour une PR interne du dépôt `LylianMichel/DiskForge`, branche
 source exacte `test/homecloud-package-350`, base `dev`. Elle utilise le
-cache de dépendances déjà alimenté par les tests standard. La compilation du
+cache de dépendances déjà alimenté par les tests standard. Le job utilise un worktree local détaché et privé du commit exact de CI;
+les sorties générées par les tests précédents ne sont pas un build source.
+Le contrôle du checkout propre reste exigé et le worktree est retiré sans
+force, même en cas d'échec. Les erreurs affichent uniquement les libellés
+statiques des assertions (aucun chemin, résultat brut ou secret).
+La compilation du
 paquet utilise une cible temporaire neuve et reste hors ligne : si le cache
 verrouillé est incomplet, le test échoue sans téléchargement de secours.
 La limite du step est de 12 minutes (compilation bornée à 10 minutes).
