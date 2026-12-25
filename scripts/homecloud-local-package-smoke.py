@@ -14,9 +14,13 @@ REPO = Path(__file__).resolve().parents[1]
 CRATE = REPO / "crates/diskforge-homecloud"
 
 
+class FixtureRefused(Exception):
+    """Only fixed, source-defined assertion labels may be published."""
+
+
 def require(condition, message):
     if not condition:
-        raise RuntimeError(message)
+        raise FixtureRefused(message)
 
 
 def digest(path):
@@ -76,7 +80,7 @@ def main():
         except FileExistsError:
             pass
         else:
-            raise RuntimeError("stage overwrite was accepted")
+            raise FixtureRefused("stage overwrite was accepted")
         require(digest(binary) == checksum, "stage overwritten")
         build = {
             "commit": checked(["git", "rev-parse", "HEAD"]),
@@ -134,7 +138,11 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except FixtureRefused as error:
+        # The assertion labels above are static strings, never path/CLI data.
+        print("FAIL: " + str(error))
+        raise SystemExit(1) from None
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-        # Never print paths or subprocess output.
+        # Never print paths or subprocess output from external commands.
         print("FAIL: fixture refused or prerequisite unavailable (" + type(error).__name__ + ")")
         raise SystemExit(1) from None
