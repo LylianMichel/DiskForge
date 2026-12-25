@@ -287,6 +287,387 @@ impl Journal {
     }
 }
 
+/// Reuse the transfer journal's existing SQLite format and durability on a
+/// distinct, native-owned HomeCloud maintenance file. Do not mix these
+/// redacted observations with the ordinary copy/restore journal. No origin
+/// migration, path, account, token, remote identifier, or digest is persisted.
+#[cfg(any(windows, test))]
+const REMOTE_JOURNAL_NAME: &str = "homecloud-restore-journal.sqlite3";
+#[cfg(any(windows, test))]
+const REMOTE_SOURCE: &str = "homecloud_remote_download";
+#[cfg(any(windows, test))]
+const REMOTE_DESTINATION: &str = "native_selected_destination";
+#[cfg(any(windows, test))]
+const REMOTE_PART_INTENT: &str = ".diskforge-homecloud-restore.part";
+
+/// No production constructor: the writable SQLite path capability of a
+/// future app-owned HomeCloud host is not yet attested. Only fresh isolated
+/// test fixtures can construct this dormant journal. Its held file handle
+/// outlives the connection; no existing DB is ever opened writable here.
+#[cfg(any(windows, test))]
+pub(super) struct RemoteRestoreJournal {
+    journal: Journal,
+    _fixture_file: std::fs::File,
+}
+
+#[cfg(test)]
+fn remote_fixture_path(path: &Path) -> Result<(), String> {
+    if !path.is_absolute()
+        || !safe_display_path(path)
+        || path.file_name().and_then(|name| name.to_str()) != Some(REMOTE_JOURNAL_NAME)
+    {
+        return Err(ERR.into());
+    }
+    let parent = path.parent().ok_or(ERR)?;
+    // Every existing ancestor must be ordinary. The tests allocate their
+    // own private root; a name alone does not grant filesystem authority.
+    for ancestor in parent.ancestors() {
+        let metadata = std::fs::symlink_metadata(ancestor).map_err(|_| ERR)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(ERR.into());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if metadata.file_attributes() & 0x400 != 0 {
+                return Err(ERR.into());
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::symlink_metadata(parent).map_err(|_| ERR)?.mode() & 0o777 != 0o700 {
+            return Err(ERR.into());
+        }
+    }
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let sidecar = parent.join(format!("{REMOTE_JOURNAL_NAME}{suffix}"));
+        match std::fs::symlink_metadata(sidecar) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            _ => return Err(ERR.into()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn remote_fixture_file(path: &Path, create: bool) -> Result<std::fs::File, String> {
+    remote_fixture_path(path)?;
+    if !create {
+        let metadata = std::fs::symlink_metadata(path).map_err(|_| ERR)?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err(ERR.into());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if crate::path_policy::forbidden_content_attributes(metadata.file_attributes()) {
+                return Err(ERR.into());
+            }
+        }
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    if create {
+        // Atomic exclusive creation; a pre-existing regular file, alias,
+        // reparse point or symlink is refused before SQLite is called.
+        options.write(true).create_new(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    }
+    let file = options.open(path).map_err(|_| ERR)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata().map_err(|_| ERR)?;
+        let observed = std::fs::symlink_metadata(path).map_err(|_| ERR)?;
+        if !meta.is_file()
+            || !observed.is_file()
+            || observed.file_type().is_symlink()
+            || meta.nlink() != 1
+            || observed.nlink() != 1
+            || meta.mode() & 0o777 != 0o600
+            || (meta.dev(), meta.ino()) != (observed.dev(), observed.ino())
+        {
+            return Err(ERR.into());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: held file handle and writable fixed-size structure.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
+            || info.nNumberOfLinks != 1
+            || crate::path_policy::forbidden_content_attributes(info.dwFileAttributes)
+            || info.dwFileAttributes & 0x10 != 0
+        {
+            return Err(ERR.into());
+        }
+    }
+    if file.metadata().map_err(|_| ERR)?.len() > 64 * 1024 * 1024
+        || (create && file.metadata().map_err(|_| ERR)?.len() != 0)
+    {
+        return Err(ERR.into());
+    }
+    Ok(file)
+}
+
+#[cfg(any(windows, test))]
+impl RemoteRestoreJournal {
+    #[cfg(test)]
+    pub(super) fn fixture_create_new(path: &Path) -> Result<Self, String> {
+        let file = remote_fixture_file(path, true)?;
+        // This is a new exclusively created file in a synthetic private
+        // directory. Do not pass an existing DB to Journal::open/new.
+        // On Windows the held handle denies delete sharing. A production
+        // SQLite VFS/path-capability proof (including same-UID races) is
+        // deliberately not claimed; this constructor is test-only.
+        let connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(|_| ERR)?;
+        // A nonempty or versioned DB cannot enter Journal::new here.
+        // In particular, never invoke the shared legacy migration.
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|_| ERR)?;
+        let objects: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|_| ERR)?;
+        if version != 0 || objects != 0 {
+            return Err(ERR.into());
+        }
+        let journal = Journal::new(connection)?;
+        Ok(Self {
+            journal,
+            _fixture_file: file,
+        })
+    }
+
+    /// Read-only inspection of a completed synthetic fixture. No schema
+    /// creation, migration, PRAGMA journal mode change, WAL or replay.
+    #[cfg(test)]
+    pub(super) fn fixture_read_rows(path: &Path) -> Result<Vec<TransferRecord>, String> {
+        use std::io::Read;
+        let mut file = remote_fixture_file(path, false)?;
+        // SQLite read-only mode can still need WAL/SHM sidecars for a WAL
+        // database. Refuse non-rollback journal versions before SQLite opens.
+        let mut header = [0u8; 100];
+        file.read_exact(&mut header).map_err(|_| ERR)?;
+        if &header[..16] != b"SQLite format 3\0" || header[18] != 1 || header[19] != 1 {
+            return Err(ERR.into());
+        }
+        let connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(|_| ERR)?;
+        connection
+            .execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")
+            .map_err(|_| ERR)?;
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|_| ERR)?;
+        if version != 2 {
+            return Err(ERR.into());
+        }
+        let objects: i64 = connection.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND NOT (type='table' AND name='transfers')",
+            [], |r| r.get(0),
+        ).map_err(|_| ERR)?;
+        if objects != 0 {
+            return Err(ERR.into());
+        }
+        let mut columns = connection
+            .prepare("PRAGMA table_info(transfers)")
+            .map_err(|_| ERR)?;
+        let names = columns
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|_| ERR)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| ERR)?;
+        if names
+            != [
+                "id",
+                "source",
+                "destination",
+                "total_bytes",
+                "copied_bytes",
+                "status",
+                "partial_name",
+                "sha256",
+                "error",
+                "updated_at",
+                "origin",
+            ]
+        {
+            return Err(ERR.into());
+        }
+        let foreign: i64 = connection.query_row(
+            "SELECT count(*) FROM transfers WHERE source!=?1 OR destination!=?2 OR origin!='unknown' OR sha256 IS NOT NULL",
+            params![REMOTE_SOURCE, REMOTE_DESTINATION], |r| r.get(0),
+        ).map_err(|_| ERR)?;
+        if foreign != 0 {
+            return Err(ERR.into());
+        }
+        let mut query = connection
+            .prepare(&format!("{SELECT} ORDER BY id DESC LIMIT 100"))
+            .map_err(|_| ERR)?;
+        let rows = query.query_map([], row_record).map_err(|_| ERR)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|_| ERR.into())
+    }
+
+    pub(super) fn begin(&self, total: u64) -> Result<RemoteRestoreAttempt<'_>, String> {
+        let record = self
+            .journal
+            .plan(REMOTE_SOURCE, REMOTE_DESTINATION, total)?;
+        let mut attempt = RemoteRestoreAttempt {
+            journal: &self.journal,
+            id: record.id,
+            total,
+            status: "planned",
+            copied: 0,
+        };
+        // Persist intent before creating any part. No journal entry can
+        // ever act as authority for the local destination or remote data.
+        attempt.transition("copying", 0, true, None)?;
+        Ok(attempt)
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_rows(&self) -> Vec<TransferRecord> {
+        self.journal.recent().unwrap()
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_refuse_verification_record(&self) {
+        self.journal
+            .0
+            .execute_batch(
+                "CREATE TEMP TRIGGER fixture_fail_verification BEFORE UPDATE ON main.transfers
+             WHEN NEW.status='verified' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+            )
+            .unwrap();
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_refuse_publication_record(&self) {
+        // Inject a real SQLite failure only in the isolated test connection.
+        // A successful filesystem publication must not become a false receipt.
+        self.journal
+            .0
+            .execute_batch(
+                "CREATE TEMP TRIGGER fixture_fail_publication BEFORE UPDATE ON main.transfers
+             WHEN NEW.status='published' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+            )
+            .unwrap();
+    }
+}
+
+/// A consumed, single-use attempt; no API to resume by an existing ID.
+/// The CAS also refuses a stale observation or a second terminal update.
+#[cfg(any(windows, test))]
+pub(super) struct RemoteRestoreAttempt<'a> {
+    journal: &'a Journal,
+    id: u64,
+    total: u64,
+    status: &'static str,
+    copied: u64,
+}
+
+#[cfg(any(windows, test))]
+impl RemoteRestoreAttempt<'_> {
+    fn transition(
+        &mut self,
+        status: &'static str,
+        copied: u64,
+        part_intended: bool,
+        error: Option<&'static str>,
+    ) -> Result<(), String> {
+        let part = part_intended.then_some(REMOTE_PART_INTENT);
+        let changed = self.journal.0.execute(
+            "UPDATE transfers SET copied_bytes=?2,status=?3,partial_name=?4,error=?5,updated_at=?6
+             WHERE id=?1 AND status=?7 AND copied_bytes=?8 AND total_bytes=?9 AND source=?10 AND destination=?11
+             AND origin='unknown' AND sha256 IS NULL AND error IS NULL",
+            params![self.id as i64, copied as i64, status, part, error, now(),
+                    self.status, self.copied as i64, self.total as i64, REMOTE_SOURCE, REMOTE_DESTINATION],
+        ).map_err(|_| ERR)?;
+        if changed != 1 {
+            return Err(ERR.into());
+        }
+        self.status = status;
+        self.copied = copied;
+        Ok(())
+    }
+
+    /// The caller has successfully re-read the entire staged file with the
+    /// independently expected digest. Do not persist the sensitive digest:
+    /// ordinary journal reports cannot treat this row as a restore candidate.
+    pub(super) fn verified(&mut self) -> Result<(), String> {
+        if self.status != "copying" {
+            return Err(ERR.into());
+        }
+        self.transition("verified", self.total, true, None)
+    }
+
+    pub(super) fn refused(mut self, cancelled: bool) -> Result<(), String> {
+        if self.status != "copying" {
+            return Err(ERR.into());
+        }
+        self.transition(
+            if cancelled { "interrupted" } else { "failed" },
+            0,
+            false,
+            Some("Refus avant création du partiel."),
+        )
+    }
+
+    /// Do not invent failure rollback or claim a verified part still exists.
+    /// Keep a nonterminal, manual-review state plus a static reason.
+    pub(super) fn uncertain(mut self) -> Result<(), String> {
+        if !matches!(self.status, "copying" | "verified") {
+            return Err(ERR.into());
+        }
+        self.transition(
+            self.status,
+            self.copied,
+            true,
+            Some("Résultat non confirmé."),
+        )
+    }
+
+    pub(super) fn published(mut self) -> Result<u64, String> {
+        if self.status != "verified" {
+            return Err(ERR.into());
+        }
+        self.transition("published", self.total, false, None)?;
+        Ok(self.id)
+    }
+}
+
 #[cfg(any(windows, test))]
 fn describe(error: &io::Error) -> String {
     format!("{:?} : {}", error.kind(), error)

@@ -82,3 +82,61 @@ MSVC `lib.exe` dans le cloud. Ce n'est pas une validation Windows ; la CI
 native et la recette physique restent requises. Le code de publication
 Windows n'a pas été exécuté ici. Le contenu principal est restauré seul ;
 aucune promesse de préserver ACL ou métadonnées étendues.
+
+## Complément : journal de l'effet local (candidat non activé)
+
+La préparation native est reliée à un journal HomeCloud distinct et
+interne (`homecloud-restore-journal.sqlite3`) dont le constructeur est
+**exclusivement compilé en test**, sur un nouveau fichier synthétique dans
+un préfixe privé. Le constructeur de capacité app-owned réelle reste
+absent : la preuve de chemin/handle VFS du futur hôte n'est pas suffisante.
+Il réutilise le format SQLite, les IDs, les limites et la durabilité du
+journal de transfert existant, sans modifier son schéma ni mêler les
+opérations de copie/SyncForge. Création exclusive, refus d'un fichier
+préexistant, alias/hardlink, lien/reparse, ancêtre non ordinaire ou sidecar.
+Jamais d'ouverture mutable d'un DB existant, ni migration v1. Le fichier
+de fixture demeure tenu ouvert (Windows : partage sans suppression).
+La réinspection de la fixture après fermeture est exclusivement read-only,
+sans WAL/SHM (entête journal classique exigé), sans initialisation ou
+migration, avec contrôle du schéma v2 et des marqueurs redacted. Aucune
+promesse de résistance aux courses d'un autre processus même UID sur
+Linux, ni d'accès en écriture à un journal app-owned de production. Les lignes ont uniquement des marqueurs de
+rôle fixes, tailles, état, ID et temps ; aucun compte, token, identifiant
+distant, chemin, nom distant, digest ou message système n'est persisté.
+L'empreinte reste dans la preuve de vérification Rust, pas dans le journal.
+Une ligne publiée sans digest n'est jamais candidate à la restauration
+générique. Pas de route ni projection de ce journal vers le desktop.
+
+Chaque tentative crée son ID neuf et consomme sa préparation ; il n'existe
+aucune reprise ou autorisation à partir d'une ligne. Elle persiste l'intention
+`copying` avant la création du partiel, puis `verified` seulement après
+relecture SHA/longueur exacte. Si l'écriture du journal échoue avant
+publication, ne pas publier. Le renommage natif demeure no-replace avec
+revalidation du handle et de l'autorité ; `published` et le reçu ne sont
+rendus qu'après le succès de la primitive **et** de l'écriture finale.
+Les transitions conditionnelles exigent état, ID, octets et marqueurs
+attendus. Les refus avant création terminent sans partiel ni octets ;
+après création ou publication incertaine, conserver l'intention et
+l'état non terminal pour revue : aucun rollback, aucune suppression,
+aucun retry automatique, aucune preuve d'autorité distribuée.
+
+Tests ajoutés : fichier synthétique réel et journal SQLite réinspecté
+en lecture seule (publié/refusé/collision tardive préservée), contrôle de
+l'état verified avant effet, IDs distincts et absence de données sensibles ;
+refus de DB ordinaire ou v1 préexistante, hardlink/symlink et parent alias,
+octets/ancienne version inchangés ; erreur
+SQLite injectée **uniquement en test** avant publication (aucun nom final),
+et au moment de la publication du record (fichier réellement publié mais
+aucun reçu de succès).
+Le test Windows ARM64 existant est enrichi du journal durable et garde
+son vrai renommage NTFS et son refus de collision. Côté Linux, le lien
+sans remplacement et la suppression du seul partiel de la fixture sont
+strictement compilés en test ; ce n'est pas un publisher de production.
+
+La compilation et ces nouvelles fixtures doivent être vérifiées sur la CI
+du candidat exact ; les anciennes preuves CI #493/#513/#518 démontrent
+déjà le téléchargement autorisé, l'intégrité et la publication native,
+pas ce complément journalisé. L'hôte réellement autorisé, la preuve
+indépendante de révision générique, la recette Windows physique, la
+connexion privée et le lifecycle complet restent PENDING. Aucun IPC,
+activation, changement sur le PC ou autorisation de diffusion.
