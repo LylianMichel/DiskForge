@@ -3,6 +3,8 @@
 //! A trusted desktop owner must supply a fresh native modal confirmation
 //! for EACH dispatch. Pending entries are not transfers and never grant
 //! FileForge catalogue/renderer authority. This module is not wired to UI.
+pub mod owner;
+
 use super::{
     operations::{active_operation, Observation, OperationSnapshot, OperationStatus},
     NativeTransferState, PreparedTransfer,
@@ -20,10 +22,17 @@ const TTL: Duration = Duration::from_secs(120);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Session-only queue identity. Deliberately not a journal ID or IPC contract.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(transparent)]
 pub struct QueueId(u64);
+impl QueueId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum QueuePhase {
     WaitingForConfirmation,
     Running,
@@ -39,7 +48,7 @@ pub enum QueuePhase {
     Uncertain,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 pub struct QueueSnapshot {
     pub id: QueueId,
     pub phase: QueuePhase,
@@ -140,6 +149,12 @@ impl<T> Pending<T> {
             entered: selected_at,
         });
         Ok(id)
+    }
+    fn require_head(&self, expected: QueueId) -> Result<(), String> {
+        if self.waiting.front().map(|row| row.id) != Some(expected) {
+            return Err("Copie en attente inconnue ou expirée.".into());
+        }
+        Ok(())
     }
     fn cancel(&mut self, id: QueueId, now: Instant) -> Result<(), String> {
         self.reap(now);
@@ -281,10 +296,32 @@ impl NativeCopyQueue {
         journal_path: &Path,
         confirm_native: impl FnOnce(&str) -> bool,
     ) -> Result<Option<QueueSnapshot>, String> {
+        self.dispatch_selected(journal_path, None, confirm_native)
+    }
+
+    /// Native owner must never dispatch a different head than the observed id.
+    pub(crate) fn dispatch_expected_with_native_confirmation(
+        &mut self,
+        id: QueueId,
+        journal_path: &Path,
+        confirm_native: impl FnOnce(&str) -> bool,
+    ) -> Result<Option<QueueSnapshot>, String> {
+        self.dispatch_selected(journal_path, Some(id), confirm_native)
+    }
+
+    fn dispatch_selected(
+        &mut self,
+        journal_path: &Path,
+        expected: Option<QueueId>,
+        confirm_native: impl FnOnce(&str) -> bool,
+    ) -> Result<Option<QueueSnapshot>, String> {
         self.pending.reap(Instant::now());
         self.reconcile()?;
         if self.active.is_some() {
             return Err("Une copie de la file est déjà active.".into());
+        }
+        if let Some(id) = expected {
+            self.pending.require_head(id)?;
         }
         if self.pending.waiting.is_empty() {
             return Ok(None);
@@ -403,6 +440,22 @@ mod tests {
         assert_eq!(pending.recent.len(), MAX_PENDING);
         assert!(pending.enqueue(9, 1, now, now + TTL).is_err());
         assert!(pending.enqueue(9, 1, now + TTL, now).is_err());
+    }
+
+    #[test]
+    fn expired_expected_head_never_authorizes_successor() {
+        let now = Instant::now();
+        let mut pending = Pending::default();
+        let first = pending.enqueue("first", 1, now, now).unwrap();
+        let later = now + Duration::from_secs(1);
+        let second = pending.enqueue("second", 1, later, later).unwrap();
+        assert!(pending.require_head(first).is_ok());
+        assert!(pending.require_head(second).is_err());
+        pending.reap(now + TTL);
+        assert!(pending.require_head(first).is_err());
+        assert_eq!(pending.waiting.front().unwrap().id, second);
+        assert!(pending.require_head(second).is_ok());
+        assert_eq!(pending.recent.front().unwrap().phase, QueuePhase::Expired);
     }
 
     fn binding() -> Binding {

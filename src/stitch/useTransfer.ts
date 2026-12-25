@@ -1,3 +1,4 @@
+import {useCopyQueue} from "./useCopyQueue";
 import {useCallback,useEffect,useRef,useState} from "react";
 import {errorText,type NativeApi,type TransferRecord,type BackupQuotaMiB} from "./nativeApi";
 
@@ -41,6 +42,7 @@ export function useTransfer(api:NativeApi|null) {
   // Observe only once a copy panel is visited; dashboard and inactive module
   // deep links retain their existing cold-start IPC behavior.
   const observe=useCallback(()=>{setObserving(true);setRetry(v=>v+1);},[]);
+  const queue=useCopyQueue(api?.fileForgeQueueApi,observe);
   useEffect(()=>{
     if(!api?.transferStatus||!observing||busy||cancelling||pauseBusy)return;
     const currentGeneration=++generation.current;
@@ -60,7 +62,7 @@ export function useTransfer(api:NativeApi|null) {
 
   async function choose(distinct=false,backupQuota:BackupQuotaMiB|null=null):Promise<TransferAttempt> {
     const backup=backupQuota!==null;
-    if(!api||!(backup?backupAvailable:distinct?distinctAvailable:available)||lock.current||cancelLock.current||active||directoryLock.current||syncLock.current)return {kind:"blocked"};
+    if(!api||!(backup?backupAvailable:distinct?distinctAvailable:available)||lock.current||cancelLock.current||active||directoryLock.current||syncLock.current||queue.busy||queue.active)return {kind:"blocked"};
     lock.current=true;generation.current++;setObserving(true);setBusy(true);
     setOperationError("");setStatusError("");setNotice("");setUnconfirmedAttempt(true);
     try{
@@ -112,6 +114,6 @@ export function useTransfer(api:NativeApi|null) {
     if(lock.current||cancelLock.current)return;
     generation.current++;setOperationError("");setStatusError("");setNotice("");setObserving(true);setRetry(v=>v+1);
   };
-  return {available,distinctAvailable,backupAvailable,chooseBackup:(quota:BackupQuotaMiB)=>choose(true,quota),canCancel,pauseAvailable,pauseBusy,requestPause,job,busy,active,cancelling,directoryBusy,syncBusy,error:operationError||statusError,notice,unconfirmedAttempt,observe,choose,cancel,refresh,comparisonBusy,previewBusy};
+  return {queue,available,distinctAvailable,backupAvailable,chooseBackup:(quota:BackupQuotaMiB)=>choose(true,quota),canCancel,pauseAvailable,pauseBusy,requestPause,job,busy,active,cancelling,directoryBusy,syncBusy,error:operationError||statusError,notice,unconfirmedAttempt,observe,choose,cancel,refresh,comparisonBusy,previewBusy};
 }
 export type NativeTransferState=ReturnType<typeof useTransfer>;
