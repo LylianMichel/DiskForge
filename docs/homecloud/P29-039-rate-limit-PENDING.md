@@ -92,3 +92,23 @@ paquet de production signé, sauvegarde vérifiée et plan de migration,
 recette de mise à jour/rollback séparée, GO release restent distincts et
 PENDING ; les critères #351 et #352 de transport et diffusion ne sont pas
 validés par une fixture offline.
+
+## Complément de recette locale ciblée
+
+La recette de capacité globale Content vérifie 8 pairs à 120 requêtes
+chacun, puis 64 pour un neuvième (1024 au total), les refus individuels
+sans consommation supplémentaire, le refus d'une nouvelle adresse IP malgré son
+quota individuel disponible, l'indépendance du quota Authentication,
+l'expiration de la fenêtre et le recul horloge. Les instants sont des
+fixtures déterministes du moteur, pas des observations de LAN.
+
+La recette TLS loopback existante ajoute une requête de connexion
+sur un quota épuisé dont seuls les en-têtes sont transmis : Content-Length
+128 octets, aucun octet du corps et socket TLS en écriture toujours ouverte.
+La réponse 429 vide, privée et Retry-After 60 doit arriver avant le timeout
+applicatif, malgré deux en-têtes de forwarding falsifiés. Cela distingue une
+frontière avant l'extracteur Bytes d'un limiteur tardif, sans ouvrir de port
+public ni simuler un transport distant. Aucun comportement de production
+n'est changé. Les signatures de mise à jour restent une validation offline,
+pas une installation, et la dépendance #351 LAN/distant et le GO de diffusion
+restent ouverts.
