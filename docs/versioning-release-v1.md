@@ -1,31 +1,30 @@
 # P07-043 — Préparation documentaire de la release V1.0
 
-**État : brouillon non publiable — candidat de validation S5–S7.** Base
-`dev` utilisée pour l'agrégat : `5dd922892360d66cbf673e3ac6f73b128aed1eeb`,
-préparation du 24/12/2026. La livraison V0.4 est passée dans
-`main` ; ce n'est pas la validation d'un installateur V1.0. Cette branche
-ne choisit ni la version effective, ni la licence, ni le canal final, ne
-crée aucun tag/release et ne promeut aucun artefact à une distribution
-publique. Le ticket #43 dépend de #42 ; l'agrégation anticipée dans une branche
-temporaire sert uniquement à exécuter la validation cloud. Aucune fusion vers
-dev/main ni décision de publication avant les preuves et validations.
+**État : brouillon non publiable, recommandation bêta interne / NO-GO stable
+au 25/12/2026.** Relevé du commit exact `dev`
+`21c4afa6225130fa34b628a776efb0c41d436c51` ; conserver les preuves historiques
+de la préparation `5dd922892360d66cbf673e3ac6f73b128aed1eeb`.
+Les PR #212 et #214 ont intégré les travaux S5–S7, sans publication.
+#43 dépend de #42, toujours ouvert ; #44 dépend de #43. Le statut du candidat
+n'autorise ni changement des manifests de version ni tag, release ou diffusion.
+Le développeur décide du périmètre, de la version et du canal après les preuves.
 
 Source de vérité : [roadmap §§6–8 et 10](07-diskforge.md), [issues GitHub](https://github.com/LylianMichel/DiskForge/issues),
 [README](../README.md), [CHANGELOG](../CHANGELOG.md) et
 [descripteur provisoire](release-candidate.json).
 
-## État réellement observé à la préparation
+## État historique et actuel réellement observé
 
 | Élément | État vérifié |
 | --- | --- |
 | #204, livraison V0.4 | Fusion dans main (`57d74451956d5aa176ef2cc7685ddf7b95cd157f`). [CI main](https://github.com/LylianMichel/DiskForge/actions/runs/51457654280) : Linux et compilation/tests Windows ARM64 réussis. |
 | #203, transfert | [CI PR](https://github.com/LylianMichel/DiskForge/actions/runs/51442933804) : Linux et Windows ARM64 réussis. [Preuve #29](https://github.com/LylianMichel/DiskForge/issues/29) : copie synthétique 65 octets C: vers D:, empreintes identiques, original préservé, collision suivante refusée, journal publié. Déconnexion simulée seulement. |
 | #206, accélération CI | Fusion sur dev (`ec1bdfe11c403812bed986d0e67260b45ab4c1c9`), [CI dev](https://github.com/LylianMichel/DiskForge/actions/runs/51457759604) : deux jobs verts. Mesures de gain encore attendues sur cache chaud. |
-| Jeux (#30–34) | #30–33 intégrés dans dev et automatisés verts selon le PV #34 ; validation manuelle #34 encore attendue. |
-| Tests matériels et installateurs (#35–39) | Préparation réunie dans le candidat, preuves matérielles et installation restent à valider sur cette version. |
-| E2E, sécurité, VM propre (#40–42) | Contrôles et procédures intégrés au candidat temporaire ; résultats finals et preuve des cibles réelles encore à compléter. |
+| Jeux (#30–34) | #30–34 clos ; #34 : Steam, Epic, comparaison identique et différente, aucun déplacement arbitraire. |
+| Tests matériels et installateurs (#35–39) | #35–38 clos pour critères propres ; run #529 ACL/chemins, run historique 51473779895 benchmark, exports/restauration #37 natifs et NSIS x64/ARM64 ; #39 ouvert, déplacement réel et supports physiques non établis. |
+| E2E, sécurité, VM propre (#40–42) | #40 clos sur parcours natif synthétique. #41 ouvert (contrôles automatiques et heuristiques, audit final distinct) ; #42 ouvert (PR #532), Windows propre/compte standard/artefact exact à confirmer. |
 | Décision #44 | Non prise ; RC/bêta ou V1.0 stable à choisir par le propriétaire. |
-| Licence | Fichier LICENSE vide dans la base. Choix explicite requis. |
+| Licence | LICENSE vide au commit exact ; tous droits réservés pour le moment, droits tiers et autorisation diffusion restent à vérifier. |
 
 Les documents d'anciens sprints sont des rapports historiques et peuvent
 encore signaler des étapes en attente au moment de leur rédaction. Ne pas les
@@ -34,7 +33,7 @@ preuves et ajouter les résultats datés au nouveau candidat.
 
 ## Version technique : constat et proposition
 
-Le contrôle local des manifests au commit de base montre :
+Relevé de lecture seule des manifests et locks applicatifs au commit exact ; historique des crates internes conservé :
 
 | Emplacement | Valeur |
 | --- | --- |
@@ -113,9 +112,11 @@ assert len(set(values)) == 1, values
 print("Version application cohérente :", values[0])
 ```
 
-Le contrôle a été exécuté en lecture seule sur le commit préparatoire ;
-résultat : version application cohérente à **0.1.0**, aucun fichier de
-configuration changé. Si le futur projet utilise un chemin vers package.json
+Contrôle historique exécuté en lecture seule sur le commit préparatoire.
+Sur le commit exact actuel, les six valeurs applicatives consultées directement
+(package.json, package-lock racine et entrée racine, tauri.conf.json,
+src-tauri/Cargo.toml, entrée locale diskforge de Cargo.lock) sont 0.1.0.
+Aucun fichier de version ou configuration n'a été changé. Si le futur projet utilise un chemin vers package.json
 dans le champ version Tauri, adapter le contrôle à cette configuration avant
 de conclure.
 
@@ -138,29 +139,69 @@ des évaluateurs informés et à des environnements autorisés.
 
 | Contrôle | Attendu | État du candidat |
 | --- | --- | --- |
-| #34 | Aucun déplacement arbitraire de jeu géré par DRM/client ; preuve native et fixture répertoire | À renseigner |
-| #35–39 | Essais matériels, droits, temps/RAM, rapport/restauration, installateur et limites | À renseigner |
-| #40 | Parcours doublons puis copie SHA-256 depuis la fenêtre native avec fichier artificiel | À renseigner |
-| #41 | Cas critiques de sécurité/permissions, confidentialité, dépendances et ressources ; aucun blocage masqué | À renseigner |
-| #42 | Installer, démarrer, arrêter, réinstaller et désinstaller sur environnement propre, persistance vérifiée | À renseigner, par architecture |
-| Preuve de version | Identifiant stable, versions synchronisées, mêmes binaires et checksums que le test final | À renseigner |
-| Documentation | README reproductible par une autre personne, limites, captures réelles autorisées, changelog daté, arrêt en cas d'erreur | Brouillon |
-| Licence et notices | Choix du propriétaire, notices des composants redistribués vérifiées | Bloqué en attente de décision |
+| #34 | Aucun déplacement arbitraire de jeu géré par DRM/client ; preuve native et fixture répertoire | Clos, preuves historiques bornées |
+| #35–39 | Essais matériels, droits, temps/RAM, rapport/restauration, installateur et limites | #35–38 clos, #39 NO-GO ; supports physiques/déplacement non établis |
+| #40 | Parcours doublons puis copie SHA-256 depuis la fenêtre native avec fichier artificiel | Clos, historique #40 |
+| #41 | Cas critiques de sécurité/permissions, confidentialité, dépendances et ressources ; aucun blocage masqué | Ouvert ; contrôles automatiques vert, audit/arbitrage à terminer |
+| #42 | Installer, démarrer, arrêter, réinstaller et désinstaller sur environnement propre, persistance vérifiée | Ouvert ; anciens smoke CI et PR #532, pas de Windows vierge/compte standard |
+| Preuve de version | Identifiant stable, versions synchronisées, mêmes binaires et checksums que le test final | 0.1.0 cohérent, nouveaux artefacts exacts à produire |
+| Documentation | README reproductible par une autre personne, limites, captures réelles autorisées, changelog daté, arrêt en cas d'erreur | Actualisé 25/12, vérification par nouvelle personne requise |
+| Licence et notices | Choix du propriétaire, notices des composants redistribués vérifiées | Tous droits réservés ; inventaire lock npm, droits tiers/autorisation diffusion non établis |
 | #44 | Décision RC/bêta/stable, diffusion explicite et tag éventuel après validation | Non décidée |
 
 Ne pas fermer #44 ou déclarer stable si les preuves manquent. Si une
 fonctionnalité est repoussée, l'indiquer explicitement dans le périmètre,
 le README et le changelog ; conserver bêta si un défaut bloquant demeure.
 
+### Éléments probants du candidat et décisions de #44
+
+- [CI PR #529 51844649720](https://github.com/LylianMichel/DiskForge/actions/runs/51844649720) Linux job 160283152689 et Windows ARM64 job 160283153064 verts, arbre `5c3c9e4d1feda9d2a5cbec697754d0ed3ef99d8c` identique au merge dev. Tests frontend, scanner (ACL réellement refusée et restaurée : `WINDOWS_FIXTURE_ACL_DENIAL_AND_RESTORE_PASS`), tests natifs et build sans bundle. Node 22.24.0, Rust 1.101.0. Aucun nouveau package x64/ARM64 attesté par ce run. Voir [matrice #39](validation-v0.9.md).
+- [Run historique 51473779895](https://github.com/LylianMichel/DiskForge/actions/runs/51473779895), commit `f66c9c43b642e3097d40a423f5fb6d0ca84206b8`, six jobs verts ; anciens candidats NSIS, non signés selon dossier de préparation. Résultats `NSIS_SMOKE_PROOF` dans les jobs d'installation 159072811436 (x64) et 159072811396 (ARM64). Les archives et les exécutables sont des objets distincts ; les SHA-256 suivants sont ceux des **installateurs**, pas des ZIP.
+
+| Architecture / artefact historique | SHA-256 installateur | Résultat et réserve |
+|---|---|---|
+| x64, artefact CI 17722686439 | `FB2CA417A14B9AB8372CA8FD06C6A9715177DD927BD576295B502C521F19483C` | Windows build 26100 ; application installée conforme au hash NSIS attendu (transformation Tauri 2.13.1), fenêtre observée, arrêt gracieux, désinstallation/réinstallation et sentinelles inchangées. |
+| ARM64, artefact CI 17721074705 | `76E4A22BE3B40AE82EE90EF58C088751E019A3A8700288E1DE99BA4E3E38F8D1` | Windows build 26200 ; mêmes contrôles et mêmes limites, hash installé distinct du binaire pré-bundle. |
+
+Les deux runners étaient prééquipés, jeton admin même si installation utilisateur courant, sentinelles synthétiques. Ne pas inscrire ces artefacts comme candidats finaux dans le JSON. [PR #532](https://github.com/LylianMichel/DiskForge/pull/532) intégrée dans dev après deux replays du smoke hébergé [51844881239](https://github.com/LylianMichel/DiskForge/actions/runs/51844881239) et [51852592651](https://github.com/LylianMichel/DiskForge/actions/runs/51852592651) x64/ARM64 réussis (installation, lancement, arrêt, désinstallation, réinstallation et sentinelles), pas preuve Windows vierge ou restauration réelle. Une nouvelle preuve est nécessaire par arch sur le commit de la release.
+
+### État P07 (issues GitHub consultées au relevé)
+
+| Tickets P07 | État observé |
+|---|---|
+| #1–38 | 38 clos selon GitHub (y compris #35 après #529). Les preuves historiques et limites demeurent dans les tickets. |
+| #39 | Ouvert : rapport préparé, critère littéral déplacement réel non prouvé ; décision du développeur requise. |
+| #40 | Clos : recette doublon/copie historique ARM64 sur 32 octets, source préservée. |
+| #41 | Ouvert : contrôles statiques verts, refus fichier verrouillé testé en CI Windows par #533 ([51854661045](https://github.com/LylianMichel/DiskForge/actions/runs/51854661045)) ; pas d’audit exhaustif ni arbitrage humain. |
+| #42 | Ouvert : replay hébergé PR #532 ; VM propre/compte standard/artefacts actuels restent non attestés. |
+| #43 | Ouvert : documents actualisés ; dépendance #42 et vérification des droits/installation non satisfaites. |
+| #44 | Ouvert : demande de décision future, aucune publication. |
+
+39/44 tickets P07 clos au relevé, pas 39/44 critères de V1.0 certifiés. Ce décompte ne porte ni sur les autres suites ni sur tous les tickets Ultimate.
+
+### Définition de terminé (§8) et recommandation à présenter au propriétaire
+
+| Critère roadmap §8 | Conclusion de ce relevé |
+|---|---|
+| Inventaire, visualisation, doublons, déplacements validés, journal et exports | Partiel : les preuves de copie préservent l'original ; déplacement effectif non démontré. |
+| Tous les critères de chaque version validés ou fonctionnalité reportée explicitement exclue | Non : #39 et #41–44 ouverts ; proposition d'exclusion à arbitrer, pas d'exclusion unilatérale. |
+| Tests critiques passent, aucune erreur bloquante connue masquée | Partiel : CI exacte verte, contrôle des droits et confidentialité borné ; audit #41 et tests cible manquants. |
+| Nouvelle personne installe et reproduit le parcours principal | Non attesté : anciens smoke sous CI prééquipée, pas de VM vierge compte standard ni recette finale par architecture. |
+| Données et erreurs traçables ; sources externes et limitations indiquées | Partiel : journal et exports synthétiques éprouvés historiquement/automatiquement, recette persistance/installation exacte et notices de tiers à terminer. |
+
+**Recommandation technique : conserver bêta interne, version actuelle 0.1.0, sans tag ni diffusion.** Le propriétaire doit choisir (1) compléter et valider le déplacement réel sur fixture ou reporter explicitement cette fonctionnalité et réviser le critère de #39, (2) confirmer les tests et plateformes retenus, (3) faire valider #41/#42, (4) autoriser le canal et la version, les droits/avis tiers et la distribution, (5) générer et tester les installateurs exacts, puis décider #44 et autoriser explicitement un éventuel tag/push/publication. Ce document n'est pas une décision du développeur et n'effectue aucune de ces actions.
+
 ## Licences des dépendances et ressources : préparation, pas d'avis juridique
 
-Le fichier LICENSE est vide sur la base de travail. Ne pas choisir une
-licence au nom du propriétaire ni considérer le dépôt public comme autorisant
-la copie/modification/redistribution. Demander son choix explicite avant
-publication, puis ajouter le texte approuvé par le propriétaire.
+Le fichier LICENSE est vide sur le commit exact ; le propriétaire a choisi de
+réserver ses droits pour le moment. Ne pas ajouter de licence libre, ne pas
+assimiler dépôt public à autorisation de copie/modification/redistribution.
+Le propriétaire décide séparément d'un éventuel texte de licence et de la
+publication après vérification des notices et droits des tiers.
 
-L'inventaire des **174 entrées dépendances** du package-lock (toutes
-plateformes, production/développement/options confondues) a donné cette
+L'inventaire en lecture seule des **174 entrées dépendances** du package-lock
+au commit exact (toutes plateformes, production/développement/options
+confondues) a donné cette
 distribution des déclarations `license` :
 
 | Déclaration du lock npm | Entrées |

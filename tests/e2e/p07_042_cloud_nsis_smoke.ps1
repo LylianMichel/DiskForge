@@ -14,11 +14,11 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
     $env:GITHUB_REPOSITORY -cne 'LylianMichel/DiskForge' -or
     $env:GITHUB_EVENT_NAME -cne 'pull_request' -or
     $env:GITHUB_REF -cnotmatch '^refs/pull/[0-9]+/merge$' -or
-    $env:GITHUB_HEAD_REF -cne 'test/sprints-5-7-cloud' -or $env:GITHUB_BASE_REF -cne 'dev') {
+    $env:GITHUB_HEAD_REF -cnotin @('test/sprints-5-7-cloud','test/p07-042-clean-install-rc') -or $env:GITHUB_BASE_REF -cne 'dev') {
     throw 'REFUS : ce test est réservé au runner Windows GitHub hébergé de la branche cloud dédiée.'
 }
 $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
-if ($event.pull_request.head.ref -cne 'test/sprints-5-7-cloud' -or
+if ($event.pull_request.head.ref -cnotin @('test/sprints-5-7-cloud','test/p07-042-clean-install-rc') -or
     $event.pull_request.base.ref -cne 'dev' -or
     $event.pull_request.head.repo.full_name -cne $env:GITHUB_REPOSITORY -or
     $event.pull_request.base.repo.full_name -cne $env:GITHUB_REPOSITORY) {
