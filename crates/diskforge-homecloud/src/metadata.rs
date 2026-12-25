@@ -831,6 +831,60 @@ impl MetadataStore {
         Ok(())
     }
 
+    /// Common owner-scoped quota calculation. A read-only preflight can only
+    /// refuse reception early; it is not a reservation or grant. The existing
+    /// authoritative call executes this again inside an immediate transaction.
+    fn check_upload_capacity(
+        db: &Connection,
+        owner: &AccountId,
+        folder: &FolderId,
+        bytes: u64,
+    ) -> Result<(), MetadataError> {
+        if bytes > MAX_BLOB_BYTES {
+            return Err(MetadataError::Quota);
+        }
+        let limit: Option<i64> = db.query_row("SELECT q.limit_bytes FROM account_quotas q INNER JOIN folders f ON f.owner=q.owner WHERE q.owner=?1 AND f.id=?2", params![owner.as_str(),folder.as_str()], |row| row.get(0)).optional().map_err(|_| MetadataError::Unavailable)?;
+        let limit = limit.ok_or(MetadataError::Refused)?;
+        let (count, global): (i64, i64) = db
+            .query_row(
+                "SELECT count(*), coalesce(sum(expected_bytes),0) FROM uploads",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|_| MetadataError::Unavailable)?;
+        let used: i64 = db
+            .query_row(
+                "SELECT coalesce(sum(expected_bytes),0) FROM uploads WHERE owner=?1",
+                [owner.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|_| MetadataError::Unavailable)?;
+        let bytes = bytes as i64;
+        if count >= MAX_UPLOAD_ROWS
+            || limit < 0
+            || limit as u64 > MAX_ACCOUNT_BYTES
+            || used < 0
+            || global < 0
+            || used.checked_add(bytes).is_none_or(|next| next > limit)
+            || global
+                .checked_add(bytes)
+                .is_none_or(|next| next > MAX_GLOBAL_BYTES as i64)
+        {
+            return Err(MetadataError::Quota);
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "loopback-server"))]
+    pub(crate) fn preflight_upload(
+        &self,
+        owner: &AccountId,
+        folder: &FolderId,
+        bytes: u64,
+    ) -> Result<(), MetadataError> {
+        Self::check_upload_capacity(&self.db, owner, folder, bytes)
+    }
+
     /// Atomic quota admission inside one reserved SQLite transaction. Committed
     /// and pending allocations both remain charged, including interrupted uploads.
     pub(crate) fn reserve_upload(
@@ -855,35 +909,8 @@ impl MetadataStore {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| MetadataError::Unavailable)?;
-        let limit: Option<i64> = tx.query_row("SELECT q.limit_bytes FROM account_quotas q INNER JOIN folders f ON f.owner=q.owner WHERE q.owner=?1 AND f.id=?2", params![owner.as_str(),folder.as_str()], |row| row.get(0)).optional().map_err(|_| MetadataError::Unavailable)?;
-        let limit = limit.ok_or(MetadataError::Refused)?;
-        let (count, global): (i64, i64) = tx
-            .query_row(
-                "SELECT count(*), coalesce(sum(expected_bytes),0) FROM uploads",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(|_| MetadataError::Unavailable)?;
-        let used: i64 = tx
-            .query_row(
-                "SELECT coalesce(sum(expected_bytes),0) FROM uploads WHERE owner=?1",
-                [owner.as_str()],
-                |row| row.get(0),
-            )
-            .map_err(|_| MetadataError::Unavailable)?;
+        Self::check_upload_capacity(&tx, owner, folder, bytes)?;
         let bytes = bytes as i64;
-        if count >= MAX_UPLOAD_ROWS
-            || limit < 0
-            || limit as u64 > MAX_ACCOUNT_BYTES
-            || used < 0
-            || global < 0
-            || used.checked_add(bytes).is_none_or(|next| next > limit)
-            || global
-                .checked_add(bytes)
-                .is_none_or(|next| next > MAX_GLOBAL_BYTES as i64)
-        {
-            return Err(MetadataError::Quota);
-        }
         tx.execute("INSERT INTO uploads(blob_id,owner,folder,expected_bytes,state) VALUES (?1,?2,?3,?4,'reserved')",params![id.as_str(),owner.as_str(),folder.as_str(),bytes]).map_err(|_| MetadataError::Refused)?;
         tx.commit().map_err(|_| MetadataError::Unavailable)?;
         Ok(())
@@ -1408,6 +1435,52 @@ mod tests {
             )
             .is_ok());
     }
+    #[cfg(all(target_os = "linux", feature = "loopback-server"))]
+    #[test]
+    fn upload_preflight_does_not_reserve_and_atomic_recheck_has_authority() {
+        let mut store = MetadataStore::isolated().unwrap();
+        let (a, _, fa, fb) = seed(&mut store);
+        assert_eq!(
+            store.preflight_upload(&a, &fa, 5),
+            Err(MetadataError::Refused)
+        );
+        store.seed_quota(&a, 5).unwrap();
+        assert_eq!(
+            store.preflight_upload(&a, &fb, 1),
+            Err(MetadataError::Refused)
+        );
+        assert_eq!(
+            store.preflight_upload(&a, &fa, 6),
+            Err(MetadataError::Quota)
+        );
+        assert_eq!(store.preflight_upload(&a, &fa, 5), Ok(()));
+        assert_eq!(store.preflight_upload(&a, &fa, 5), Ok(()));
+        assert_eq!(store.reservation_count().unwrap(), 0);
+        store
+            .reserve_upload(
+                &a,
+                &fa,
+                &BlobId::new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap(),
+                5,
+            )
+            .unwrap();
+        assert_eq!(
+            store.preflight_upload(&a, &fa, 1),
+            Err(MetadataError::Quota)
+        );
+        // A previously successful preflight supplies no reservation or grant.
+        assert_eq!(
+            store.reserve_upload(
+                &a,
+                &fa,
+                &BlobId::new("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap(),
+                1
+            ),
+            Err(MetadataError::Quota)
+        );
+        assert_eq!(store.reservation_count().unwrap(), 1);
+    }
+
     #[test]
     fn missing_quota_size_and_duplicate_reservation_fail_closed() {
         let mut store = MetadataStore::isolated().unwrap();

@@ -135,6 +135,38 @@ impl BlobStore {
             .ok_or(BlobError::Limit)?;
         Ok((total, available))
     }
+    /// An unnamed, unlinked upload verification spool. Linux O_TMPFILE
+    /// is scoped to the already checked private directory capability; EXCL
+    /// prevents linking the unnamed inode into the filesystem. Drop closes
+    /// the only descriptor; there is no name to remove or recover. An
+    /// unsupported filesystem is a refusal, never an ambient-path fallback.
+    #[cfg(feature = "loopback-server")]
+    pub(crate) fn anonymous_upload_spool(&self) -> Result<std::fs::File, BlobError> {
+        use rustix::fs::{openat, Mode, OFlags};
+        use std::os::unix::fs::MetadataExt as _;
+        self.check_root()?;
+        let fd = openat(
+            &self.root,
+            ".",
+            OFlags::TMPFILE | OFlags::EXCL | OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(|_| BlobError::Unavailable)?;
+        let file = std::fs::File::from(fd);
+        let meta = file.metadata().map_err(|_| BlobError::Unavailable)?;
+        if !meta.is_file()
+            || meta.dev() != self.root_identity.device
+            || meta.uid() != rustix::process::geteuid().as_raw()
+            || meta.nlink() != 0
+            || meta.mode() & 0o777 != 0o600
+            || meta.len() != 0
+        {
+            return Err(BlobError::Refused);
+        }
+        self.check_root()?;
+        Ok(file)
+    }
+
     // Server-generated opaque names, exact lower hex only; no supplied path.
     pub(crate) fn fresh_id() -> Result<BlobId, BlobError> {
         let mut bytes = [0u8; 16];

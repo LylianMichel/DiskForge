@@ -197,6 +197,9 @@ async fn request(
     stream.write_all(message.as_bytes()).await.unwrap();
     stream.write_all(body).await.unwrap();
     stream.flush().await.unwrap();
+    read_reply(stream).await
+}
+async fn read_reply(mut stream: TlsStream<TcpStream>) -> Reply {
     let mut response = Vec::new();
     let result = timeout(Duration::from_secs(12), stream.read_to_end(&mut response))
         .await
@@ -249,6 +252,234 @@ async fn login(
 }
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+async fn begin_streamed_request(
+    trusted: &TlsConnector,
+    address: SocketAddr,
+    authorization: &str,
+    folder: &str,
+    declared: usize,
+    digest: &str,
+) -> TlsStream<TcpStream> {
+    let mut stream = timeout(
+        Duration::from_secs(8),
+        tls_connect(trusted, address, "127.0.0.1"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let headers = Zeroizing::new(format!(
+        "POST /v1/upload HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Length: {declared}\r\nContent-Type: application/octet-stream\r\nAuthorization: {authorization}\r\nX-HomeCloud-Folder: {folder}\r\nX-HomeCloud-Label: stream.bin\r\nX-HomeCloud-SHA256: {digest}\r\n\r\n"
+    ));
+    stream.write_all(headers.as_bytes()).await.unwrap();
+    stream.flush().await.unwrap();
+    stream
+}
+
+async fn observe_store_worker(
+    trusted: &TlsConnector,
+    address: SocketAddr,
+    authorization: &str,
+    folder: &str,
+    expected_status: u16,
+) -> Reply {
+    // The test observes the existing bounded worker admission over real TLS,
+    // not an injected test hook or timing-derived claim of progress.
+    for _ in 0..30 {
+        let reply = request(
+            trusted,
+            address,
+            "GET",
+            &format!("/v1/folders/{folder}"),
+            &[("Authorization", authorization)],
+            b"",
+        )
+        .await;
+        if reply.status == expected_status {
+            return reply;
+        }
+        assert!(matches!(reply.status, 200 | 429));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("expected bounded worker state not observed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streamed_https_body_is_verified_before_any_named_stage_or_quota() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
+    let fixture = Fixture::new();
+    let root = fixture.dir("store");
+    let certificates = certs(&fixture);
+    // Over three 64-KiB chunks, deliberately fragmented on the wire.
+    let payload: Vec<u8> = (0..196_625usize).map(|i| (i % 251) as u8).collect();
+    let digest = hex(&Sha256::digest(&payload));
+    let account = AccountId::new("fixture-stream-a").unwrap();
+    let foreign = AccountId::new("fixture-stream-b").unwrap();
+    let mut store = DurableService::initialize(&root).unwrap();
+    let folder = store
+        .provision_account(
+            &account,
+            PASSWORD_A.as_bytes(),
+            &DisplayName::new("fixture-stream-a").unwrap(),
+            payload.len() as u64,
+        )
+        .unwrap();
+    store
+        .provision_account(
+            &foreign,
+            PASSWORD_B.as_bytes(),
+            &DisplayName::new("fixture-stream-b").unwrap(),
+            payload.len() as u64,
+        )
+        .unwrap();
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let trusted = connector(Some(&certificates.join("ca.pem")));
+    let auth = login(&trusted, address, account.as_str(), PASSWORD_A).await;
+    let other = login(&trusted, address, foreign.as_str(), PASSWORD_B).await;
+    let assert_no_named_stage = || assert_eq!(fs::read_dir(root.join("blobs")).unwrap().count(), 0);
+    // Foreign or oversize requests are rejected even when the peer sends only
+    // headers. No request-body collection before authorization or size guard.
+    let unauthorized = begin_streamed_request(
+        &trusted,
+        address,
+        &other,
+        folder.as_str(),
+        payload.len(),
+        &digest,
+    )
+    .await;
+    assert_eq!(read_reply(unauthorized).await.status, 403);
+    let oversized = begin_streamed_request(
+        &trusted,
+        address,
+        &auth,
+        folder.as_str(),
+        1024 * 1024 + 1,
+        &digest,
+    )
+    .await;
+    assert_eq!(read_reply(oversized).await.status, 413);
+    assert_no_named_stage();
+    // Drop a real TLS connection mid-body. The worker must discard the
+    // unnamed verification spool, not send a synthetic successful EOF or
+    // reserve quota. This body is larger than the first partial chunk.
+    let mut interrupted = begin_streamed_request(
+        &trusted,
+        address,
+        &auth,
+        folder.as_str(),
+        payload.len(),
+        &digest,
+    )
+    .await;
+    interrupted.write_all(&payload[..65_537]).await.unwrap();
+    interrupted.flush().await.unwrap();
+    observe_store_worker(&trusted, address, &auth, folder.as_str(), 429).await;
+    assert_no_named_stage();
+    drop(interrupted);
+    let empty = observe_store_worker(&trusted, address, &auth, folder.as_str(), 200).await;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&empty.body).unwrap(),
+        serde_json::json!({"files":[]})
+    );
+    assert_no_named_stage();
+    // A complete body with wrong digest must also leave no named stage or
+    // permanently charged reservation (the account quota is exactly one payload).
+    let wrong = hex(&Sha256::digest(b"not the payload"));
+    let mut corrupt = begin_streamed_request(
+        &trusted,
+        address,
+        &auth,
+        folder.as_str(),
+        payload.len(),
+        &wrong,
+    )
+    .await;
+    for chunk in payload.chunks(17_017) {
+        corrupt.write_all(chunk).await.unwrap();
+    }
+    corrupt.flush().await.unwrap();
+    assert_eq!(read_reply(corrupt).await.status, 409);
+    assert_no_named_stage();
+    let mut complete = begin_streamed_request(
+        &trusted,
+        address,
+        &auth,
+        folder.as_str(),
+        payload.len(),
+        &digest,
+    )
+    .await;
+    complete.write_all(&payload[..65_537]).await.unwrap();
+    complete.flush().await.unwrap();
+    observe_store_worker(&trusted, address, &auth, folder.as_str(), 429).await;
+    assert_no_named_stage();
+    for chunk in payload[65_537..].chunks(17_017) {
+        complete.write_all(chunk).await.unwrap();
+    }
+    complete.flush().await.unwrap();
+    let receipt = read_reply(complete).await;
+    assert_eq!(receipt.status, 201);
+    let raw: serde_json::Value = serde_json::from_slice(&receipt.body).unwrap();
+    assert_eq!(raw["size"].as_u64(), Some(payload.len() as u64));
+    let id =
+        diskforge_domain::homecloud::contract::FileId::new(raw["id"].as_str().unwrap()).unwrap();
+    let names = fs::read_dir(root.join("blobs"))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(names.len(), 1);
+    assert!(names[0].file_name().to_str().unwrap().ends_with(".blob"));
+    // Exact quota is now consumed. Refuse on headers alone rather than
+    // spending temporary disk space on a request already over quota.
+    let quota_refused = begin_streamed_request(
+        &trusted,
+        address,
+        &auth,
+        folder.as_str(),
+        1,
+        &hex(&Sha256::digest(b"x")),
+    )
+    .await;
+    assert_eq!(read_reply(quota_refused).await.status, 413);
+    assert_eq!(fs::read_dir(root.join("blobs")).unwrap().count(), 1);
+    let downloaded = request(
+        &trusted,
+        address,
+        "GET",
+        &format!("/v1/files/{}", id.as_str()),
+        &[("Authorization", &auth)],
+        b"",
+    )
+    .await;
+    assert_eq!(downloaded.status, 200);
+    assert_eq!(downloaded.body, payload);
+    assert_eq!(hex(&Sha256::digest(&downloaded.body)), digest);
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    // No hidden reservations: exact quota admitted the good stream, and
+    // durable reopen would refuse any orphaned reservation or stray name.
+    let mut reopened = DurableService::reopen(&root).unwrap();
+    let token = reopened
+        .service()
+        .login(&account, PASSWORD_A.as_bytes())
+        .unwrap();
+    let mut restored = Vec::new();
+    reopened
+        .service()
+        .download(token.bearer(), &id, &mut restored)
+        .unwrap();
+    assert_eq!(restored, payload);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

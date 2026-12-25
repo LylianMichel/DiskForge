@@ -36,7 +36,7 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation","Win32_Syste
 [features]
 default = []
 postgres-metadata = ["dep:postgres"]
-loopback-server = ["dep:axum","dep:tokio","dep:tokio-rustls","dep:rustls","dep:rustls-pemfile","dep:hyper","hyper/server","dep:hyper-util","dep:serde","dep:serde_json"]
+loopback-server = ["dep:axum","dep:tokio","dep:tokio-rustls","dep:rustls","dep:rustls-pemfile","dep:hyper","hyper/server","dep:hyper-util","dep:serde","dep:serde_json","dep:http-body-util"]
 
 loopback-client = ["dep:tokio","dep:tokio-rustls","dep:rustls","dep:rustls-pemfile","dep:hyper","hyper/client","dep:hyper-util","dep:serde","dep:serde_json","dep:http-body-util"]
 native-windows-login = ["loopback-client","dep:windows-sys"]
