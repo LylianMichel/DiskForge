@@ -3,24 +3,56 @@
 Les entrées ci-dessous décrivent les jalons de la roadmap, pas des tags Git,
 ni des releases publiées. La version technique du socle reste `0.1.0`.
 
-## Non publié — candidat de validation S5–S7 (0.1.0)
+## Non publié — DiskForge Ultimate intégré sur dev (0.1.0)
 
-- S5 / V0.5 Jeux : détection locale limitée aux manifestes Steam/Epic choisis,
-  politique d'aide officielle, distinction conservatrice dossier/application,
-  comparaison de dossiers en lecture seule. #30–33 intégrés dans dev ;
-  #34 conserve son gate manuel. Aucun déplacement autonome.
-- S6 / Livraison : fixtures de supports, droits et chemins, benchmark scanner,
-  export minimal JSON/CSV et restauration d'une sauvegarde vérifiée dans un
-  dossier vide ; packaging NSIS x64/ARM64 non signé. Les preuves du candidat
-  agrégé doivent être vérifiées sur les cibles et artefacts exacts.
-- S7 / Validation finale : scénarios E2E, refus et audit de confidentialité,
-  prévol/installation propre, documentation et grille GO/NO-GO. La branche
-  temporaire réunit les travaux pour exécuter des tests ; elle ne ferme pas
-  les tickets, ne fait pas une release stable et ne se fusionne pas dans
-  dev ou main sans validations.
+État documentaire du 24/12/2026, base `44e0e39b04f2c4af4d34732d12b47348e1b6a467`.
+[CI de l'arbre #495](https://github.com/LylianMichel/DiskForge/actions/runs/51661236762) : Linux/Windows ARM64 réussies. Aucun tag, artefact final,
+signature ou décision stable n'est créé par cette entrée.
 
-Aucun tag, diffusion stable, signature ou choix de licence n'est déduit de
-cette préparation. Voir [état de préparation](docs/versioning-release-v1.md).
+- FileForge : catalogue de volumes locaux confirmé, métadonnées bornées,
+  double panneau, recherche/tri, création et renommage seulement dans un
+  périmètre d'opération autorisé ; copie native via moteur commun. DnD =
+  intention, sélections natives et confirmation séparées. Aucun déplacement
+  automatique, suppression ni écrasement.
+- Transferts : pause/reprise en session, annulation coopérative et barrière
+  de publication ; pas de reprise persistante après redémarrage.
+- SyncForge local : observations/versionnement, watcher opt-in, comparateur
+  de deux dossiers, résolution humaine et copies distinctes, journal/export,
+  observation planifiée, sauvegarde/restauration mono-fichier. Aucun transport
+  inter-PC, appairage productif ou suppression distante.
+- HomeCloud : mécanismes Rust et fixtures HTTPS loopback, préparation hôte
+  natif et lecture de CA, récupération logique DFHCBK02 vers cible neuve
+  isolée. Aucun service desktop/réseau distant actif, restauration durable v5
+  complète ou chiffrement au repos revendiqué.
+- Jeux : détection Steam/Epic à la demande et sélection manuelle, provenance
+  et taille inconnue/partielle ; aperçu GameForge local. Aucune migration
+  automatique. SMART, inventaire applications/désinstallation et intégrations
+  facultatives n'ont pas été activés.
+- Interface : thème clair/sombre et accessibilité ciblée, tableau de bord
+  personnalisable, aide et notifications opt-in. Recette de l'artefact final
+  encore requise.
+
+## Non publié — validation S5–S7 intégrée dans dev
+
+- S5 / V0.5 Jeux : détection locale Steam/Epic, politique d'aide officielle,
+  distinction conservatrice dossier/application, comparaison de dossiers
+  en lecture seule. #30–34 sont administrativement fermés au relevé ; #32
+  s'appuie sur tests de classification, pas une migration physique.
+- S6 / Livraison : fixtures droits/chemins, benchmark scanner, export
+  JSON/CSV et restauration d'une sauvegarde vérifiée dans un dossier vide ;
+  packages NSIS x64/ARM64 non signés (candidat historique).
+- S7 / Validation : scénario E2E et garde-fous droits/confidentialité,
+  installation/désinstallation sur runners, documentation et grille GO/NO-GO.
+  [PR #212](https://github.com/LylianMichel/DiskForge/pull/212) **fusionnée** ;
+  CI de cet ancien arbre 8/8 jobs ([vérifications](https://github.com/LylianMichel/DiskForge/actions/runs/51473779891),
+  [installateurs/QA](https://github.com/LylianMichel/DiskForge/actions/runs/51473779895)). Les fenêtres principales, désinstallations/réinstallations
+  et témoins synthétiques ont été vérifiés sur les deux runners Windows,
+  prééquipés avec jeton administrateur ; pas une recette d'une VM standard
+  ni de l'Ultimate final.
+
+#35, #39, #41–44 et #198 restent ouverts au relevé. Aucune publication,
+licence, signature ou décision stable ne découle des tests de ces candidats.
+Voir [état de préparation](docs/versioning-release-v1.md).
 
 ## Socle V0.4 — transfert vérifié
 

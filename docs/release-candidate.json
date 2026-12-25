@@ -28,5 +28,39 @@
     "finalInstallerValidated": false
   },
   "releaseDecision": null,
-  "notes": "Branche temporaire test/sprints-5-7-cloud pour validation anticipée, dev/main préservés. Finaliser #34–44 selon preuves réelles, synchroniser manifests/verrouillages selon décision #44, revalider artefacts exacts, licences et signature. Aucun tag ni publication."
+  "notes": "Le candidat temporaire S5–S7 (#212) est intégré dans dev. basisCommit/baselineEvidence restent historiques; documentationSnapshot décrit le relevé actuel, non un candidat approuvé. #35/#39/#41–44/#198 ouverts au relevé, licence vide et installation propre finale non validée. Aucun tag, ni release ni activation des options incomplètes.",
+  "documentationSnapshot": {
+    "devCommit": "44e0e39b04f2c4af4d34732d12b47348e1b6a467",
+    "tree": "229124251d1d6c1e5695b499ae6990c6a7bdc99e",
+    "equivalentPrHead": "ddea88566cec44242c34e5e1b60261d87e2f2172",
+    "prCiRun": "51661236762",
+    "prCiStatus": "success",
+    "licenseFileBytes": 0,
+    "openClassicReleaseTickets": [
+      35,
+      39,
+      41,
+      42,
+      43,
+      44
+    ],
+    "ultimateReviewIssue": 198
+  },
+  "historicalS5S7Evidence": {
+    "mergedPr": 212,
+    "historicalHead": "0a12c73106d57e2f24c681d149afa36fe0db3a27",
+    "mergeCommit": "4580a0d626a7fef78aab903a5658d1dc067697ed",
+    "verificationCiRun": "51473779891",
+    "packagingCiRun": "51473779895",
+    "runnerSmokeArchitectures": [
+      "x64",
+      "arm64"
+    ],
+    "runnerSmokeStatus": "installation-and-window-lifecycle-verified",
+    "historicalInstallerSha256": {
+      "x64": "FB2CA417A14B9AB8372CA8FD06C6A9715177DD927BD576295B502C521F19483C",
+      "arm64": "76E4A22BE3B40AE82EE90EF58C088751E019A3A8700288E1DE99BA4E3E38F8D1"
+    },
+    "limitations": "Runners éphémères prééquipés avec jeton admin; témoins synthétiques seulement; artefacts non signés historiques. Pas de preuve de VM propre standard, du journal/restauration réelle, de l’Ultimate final, ni d’une release approuvée."
+  }
 }
