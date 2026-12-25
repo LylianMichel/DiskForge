@@ -1,3 +1,4 @@
+import {fileForgeQueueApi,NATIVE_QUEUE_CANDIDATE,type FileForgeQueueApi} from "./fileForgeQueueApi";
 import {volumeBrowseApi,type VolumeBrowseApi} from "./volumeBrowseApi";
 import { fileForgeEditApi, type FileForgeEditApi } from "./fileForgeEditApi";
 import { fileForgeNativeApi, type FileForgeNativeApi } from "./fileForgeNativeApi";
@@ -60,6 +61,7 @@ export type GameDiscoveryStatus = "detected"|"no_games_observed"|"not_detected"|
 export interface GameDiscoveryReport { reports:GameLibraryReport[]; clients:Array<{client:"steam"|"epic_games";status:GameDiscoveryStatus}>; issues:Array<{client:"steam"|"epic_games";code:string}> }
 export type BackupQuotaMiB=64|256|1024;
 export interface NativeApi {
+  fileForgeQueueApi?:FileForgeQueueApi;
   volumeBrowseApi?:VolumeBrowseApi;
   fileForgeSearchApi?: FileForgeSearchApi;
   reportsApi?: ReportsApi;
@@ -90,6 +92,7 @@ export interface NativeApi {
   files(scanId: number, sort: FileSort, page: number, largeOnly: boolean, filters?: FileFilters): Promise<FilePage>;
 }
 export const nativeApi: NativeApi = {
+  ...(NATIVE_QUEUE_CANDIDATE?{fileForgeQueueApi}:{}),
   volumeBrowseApi,
   fileForgeSearchApi,
   reportsApi,

@@ -5,6 +5,9 @@ pub mod services;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    use diskforge_native::transfer::{NativeTransferState, queue::owner::QueueOwner};
+    use tauri::Manager;
+    let transfer = NativeTransferState::default();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(diskforge_native::fileforge_search::NativeFileForgeSearchState::default())
@@ -12,41 +15,50 @@ pub fn run() {
         .manage(diskforge_native::NativeScanState::default())
         .manage(diskforge_native::volume_browse::NativeVolumeBrowseState::default())
         .manage(diskforge_native::fileforge_live::NativeFileForgeState::default())
-        .manage(diskforge_native::transfer::NativeTransferState::default())
+        .manage(QueueOwner::new(transfer.clone()))
+        .manage(transfer)
         .manage(
             diskforge_native::transfer::directory_compare::NativeDirectoryComparisonState::default(
             ),
         )
         .manage(diskforge_native::transfer::sync_schedule::NativeScheduleState::default());
     #[cfg(all(windows, feature = "homecloud-native"))]
-    let builder = {
-        use tauri::Manager;
-        builder
-            .manage(services::homecloud_host::HomeCloudState::default())
-            .on_page_load(|webview, payload| {
-                if let Some(state) = webview.try_state::<services::homecloud_host::HomeCloudState>()
-                {
+    let builder = builder.manage(services::homecloud_host::HomeCloudState::default());
+    builder
+        .on_page_load(|webview, payload| {
+            let finished = payload.event() == tauri::webview::PageLoadEvent::Finished;
+            // No state lookup, queue lock, or lifecycle operation while dormant.
+            if commands::fileforge_queue::QUEUE_RUNTIME_ALLOWED {
+                if let Some(state) = webview.try_state::<QueueOwner>() {
                     state.page_load(
                         webview.label(),
-                        payload.event() == tauri::webview::PageLoadEvent::Finished,
-                        payload.url(),
+                        finished,
+                        commands::fileforge_queue::trusted_origin(webview.label(), payload.url()),
                     );
                 }
-            })
-            .on_window_event(|window, event| {
-                if matches!(
-                    event,
-                    tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }
-                ) {
-                    if let Some(state) =
-                        window.try_state::<services::homecloud_host::HomeCloudState>()
-                    {
+            }
+            #[cfg(all(windows, feature = "homecloud-native"))]
+            if let Some(state) = webview.try_state::<services::homecloud_host::HomeCloudState>() {
+                state.page_load(webview.label(), finished, payload.url());
+            }
+        })
+        .on_window_event(|window, event| {
+            if matches!(
+                event,
+                tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }
+            ) {
+                if commands::fileforge_queue::QUEUE_RUNTIME_ALLOWED {
+                    if let Some(state) = window.try_state::<QueueOwner>() {
                         state.close(window.label());
                     }
                 }
-            })
-    };
-    builder
+                #[cfg(all(windows, feature = "homecloud-native"))]
+                if let Some(state) = window.try_state::<services::homecloud_host::HomeCloudState>()
+                {
+                    state.close(window.label());
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::fileforge_search::fileforge_search_enable,
             commands::fileforge_search::fileforge_search_query,
@@ -69,6 +81,10 @@ pub fn run() {
             commands::duplicate_paths,
             commands::review_duplicate_group,
             commands::choose_and_start_transfer,
+            commands::fileforge_queue::fileforge_queue_snapshot,
+            commands::fileforge_queue::fileforge_queue_pick,
+            commands::fileforge_queue::fileforge_queue_dispatch,
+            commands::fileforge_queue::fileforge_queue_cancel,
             commands::choose_and_start_distinct_copy,
             commands::choose_and_start_sync_backup,
             commands::transfer_status,

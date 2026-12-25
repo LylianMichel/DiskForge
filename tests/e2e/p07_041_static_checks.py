@@ -89,6 +89,26 @@ def main():
     for name, expected in homecloud.items():
         actual = re.sub(r"\s+", "", commands[name]).rstrip(",")
         require(actual == expected, f"signature IPC HomeCloud imprévue : {name}")
+    copy_queue = {
+        "fileforge_queue::fileforge_queue_snapshot": "window:WebviewWindow,state:State<'_,QueueOwner>",
+        "fileforge_queue::fileforge_queue_pick": "window:WebviewWindow,state:State<'_,QueueOwner>,epoch:u64,revision:u64",
+        "fileforge_queue::fileforge_queue_dispatch": "window:WebviewWindow,state:State<'_,QueueOwner>,epoch:u64,revision:u64,id:u64",
+        "fileforge_queue::fileforge_queue_cancel": "window:WebviewWindow,state:State<'_,QueueOwner>,epoch:u64,revision:u64,id:u64",
+    }
+    require({name for name in registered if name.startswith("fileforge_queue::")} == set(copy_queue),
+            "surface IPC file candidate exacte")
+    for name, expected in copy_queue.items():
+        actual = re.sub(r"\s+", "", commands[name]).rstrip(",")
+        require(actual == expected, f"signature IPC file imprévue : {name}")
+    require("const QUEUE_RUNTIME_ALLOWED: bool = false;" in (command_root / "fileforge_queue.rs").read_text(encoding="utf-8"),
+            "file candidate : activation interdite sans recette native")
+    require("NATIVE_QUEUE_CANDIDATE=false" in (ROOT / "src/stitch/fileForgeQueueApi.ts").read_text(encoding="utf-8"),
+            "file candidate : pas d’IPC spontané en production")
+    require("QueueOwner::new(transfer.clone())" in handler and ".manage(transfer)" in handler,
+            "file candidate : même worker natif géré")
+    for event_owner in ("webview", "window"):
+        require(re.search(r"if commands::fileforge_queue::QUEUE_RUNTIME_ALLOWED\s*\{\s*if let Some\(state\) = " + event_owner + r"\.try_state::<QueueOwner>\(\)", handler),
+                "file candidate : aucun accès au propriétaire dormant depuis le cycle de vie")
     module = (command_root / "mod.rs").read_text(encoding="utf-8")
     require(cfg + "\npub mod homecloud;" in module, "module HomeCloud doit rester Windows feature-on")
     require(cfg + "\n    let builder =" in handler, "état HomeCloud doit rester Windows feature-on")

@@ -1223,3 +1223,157 @@ fn windows_queue_dispatches_two_verified_copies_and_never_implicitly_starts_pend
         );
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_queue_owner_revokes_modal_and_pending_on_reload_without_undo() {
+    use super::queue::{
+        owner::{Action, QueueOwner},
+        QueuePhase,
+    };
+    use std::time::{Duration, Instant};
+    let fixture = Fixture::new(b"owner source");
+    let root = fixture.root.canonicalize().unwrap();
+    let dest = root.join("dest");
+    let journal = root.join("queue-owner-journal.sqlite3");
+    fs::write(root.join("another.bin"), b"another").unwrap();
+    let state = NativeTransferState::default();
+    let owner = QueueOwner::new(state.clone());
+    owner.page_load("main", true, true);
+    let add = |name: &str| {
+        let seen = owner.snapshot(true).unwrap();
+        owner
+            .begin(true, seen.epoch, seen.revision, Action::Pick)
+            .unwrap()
+            .enqueue(
+                prepare_transfer(root.join(name), dest.clone()).unwrap(),
+                true,
+            )
+            .unwrap()
+    };
+    let _ = add("source.bin");
+    let seen = add("another.bin");
+    let first = seen
+        .rows
+        .iter()
+        .find(|r| r.phase == QueuePhase::WaitingForConfirmation)
+        .unwrap()
+        .id
+        .get();
+    let other = seen.rows.last().unwrap().id.get();
+    assert!(owner
+        .begin(true, seen.epoch, seen.revision, Action::Dispatch(other))
+        .is_err());
+    let seen = owner.snapshot(true).unwrap();
+    let lease = owner
+        .begin(true, seen.epoch, seen.revision, Action::Dispatch(first))
+        .unwrap();
+    assert!(lease
+        .dispatch(
+            &journal,
+            true,
+            |_| {
+                // Represents the native page-load callbacks occurring during a modal.
+                owner.page_load("main", false, true);
+                owner.page_load("main", true, true);
+                true
+            },
+            || true
+        )
+        .is_err());
+    assert!(!journal.exists());
+    assert!(fixture.dest_names().is_empty());
+    let new = owner.snapshot(true).unwrap();
+    assert_ne!(seen.epoch, new.epoch);
+    assert!(!new
+        .rows
+        .iter()
+        .any(|r| r.phase == QueuePhase::WaitingForConfirmation));
+    assert!(owner
+        .begin(true, seen.epoch, seen.revision, Action::Pick)
+        .is_err());
+
+    let seen = add("source.bin");
+    let first = seen.rows.last().unwrap().id.get();
+    let view = owner
+        .begin(true, seen.epoch, seen.revision, Action::Cancel(first))
+        .unwrap()
+        .cancel(true)
+        .unwrap();
+    assert!(view
+        .rows
+        .iter()
+        .any(|r| r.id.get() == first && r.phase == QueuePhase::CancelledBeforeStart));
+    assert!(owner
+        .begin(true, seen.epoch, seen.revision, Action::Cancel(first))
+        .is_err());
+    let seen = add("source.bin");
+    let first = seen.rows.last().unwrap().id.get();
+    let view = owner
+        .begin(true, seen.epoch, seen.revision, Action::Dispatch(first))
+        .unwrap()
+        .dispatch(&journal, true, |_| false, || true)
+        .unwrap();
+    assert!(view
+        .rows
+        .iter()
+        .any(|r| r.id.get() == first && r.phase == QueuePhase::Declined));
+    assert!(!journal.exists());
+
+    let _ = add("source.bin");
+    let seen = add("another.bin");
+    let first = seen
+        .rows
+        .iter()
+        .find(|r| r.phase == QueuePhase::WaitingForConfirmation)
+        .unwrap()
+        .id
+        .get();
+    owner
+        .begin(true, seen.epoch, seen.revision, Action::Dispatch(first))
+        .unwrap()
+        .dispatch(&journal, true, |_| true, || true)
+        .unwrap();
+    // Reload invalidates only pending authority; it must not cancel an already
+    // committed job nor implicitly dispatch the other selection.
+    owner.page_load("main", false, true);
+    owner.page_load("main", true, true);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let seen = owner.snapshot(true).unwrap();
+        assert!(!seen
+            .rows
+            .iter()
+            .any(|r| r.phase == QueuePhase::WaitingForConfirmation));
+        let current = seen.rows.iter().find(|r| r.id.get() == first).unwrap();
+        if current.phase == QueuePhase::CopyPublished {
+            break;
+        }
+        assert_eq!(current.phase, QueuePhase::Running);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fs::read(dest.join("source.bin")).unwrap(), b"owner source");
+    assert_eq!(fs::read(root.join("source.bin")).unwrap(), b"owner source");
+    assert!(!dest.join("another.bin").exists());
+    let seen = add("another.bin");
+    let id = seen.rows.last().unwrap().id.get();
+    fs::write(dest.join("another.bin"), b"collision witness").unwrap();
+    let view = owner
+        .begin(true, seen.epoch, seen.revision, Action::Dispatch(id))
+        .unwrap()
+        .dispatch(&journal, true, |_| true, || true)
+        .unwrap();
+    assert!(view
+        .rows
+        .iter()
+        .any(|r| r.id.get() == id && r.phase == QueuePhase::Refused));
+    assert_eq!(
+        fs::read(dest.join("another.bin")).unwrap(),
+        b"collision witness"
+    );
+    assert_eq!(fs::read(root.join("another.bin")).unwrap(), b"another");
+    assert_eq!(recent_transfers(&journal).unwrap().len(), 1);
+    owner.close("main");
+    assert!(owner.snapshot(true).is_err());
+}
