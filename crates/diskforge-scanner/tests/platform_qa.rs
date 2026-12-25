@@ -114,6 +114,57 @@ fn windows_list_permission_denied_preserves_readable_siblings() {
             output.status.code()
         );
     }
+    // Windows PowerShell's .NET Framework ACL APIs permit a DACL-only
+    // write with WRITE_DAC (normally held by the fixture owner). In contrast,
+    // icacls /restore can demand SeRestorePrivilege (error 1300 for a standard
+    // user). Do not request elevation, modify owner/group/SACL, or remove all
+    // deny ACEs: /deny can also modify existing allow ACEs for the same SID.
+    // These scripts use only fixed paths relative to the unique test directory.
+    const SAVE_DACL: &str = r"
+        $ErrorActionPreference = 'Stop'
+        $access = [System.Security.AccessControl.AccessControlSections]::Access
+        $dir = $env:DISKFORGE_QA_ACL_SCAN_DIR
+        $path = [System.IO.Path]::Combine($dir, 'blocked')
+        $snapshot = [System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($dir), 'original.dacl')
+        $acl = [System.IO.Directory]::GetAccessControl($path, $access)
+        if (-not $acl.AreAccessRulesProtected) { exit 1 }
+        $sddl = $acl.GetSecurityDescriptorSddlForm($access)
+        if ($sddl -notmatch '^D:P.*\(') { exit 1 }
+        [System.IO.File]::WriteAllBytes($snapshot, $acl.GetSecurityDescriptorBinaryForm())
+    ";
+    const RESTORE_DACL: &str = r"
+        $ErrorActionPreference = 'Stop'
+        $access = [System.Security.AccessControl.AccessControlSections]::Access
+        $dir = $env:DISKFORGE_QA_ACL_SCAN_DIR
+        $path = [System.IO.Path]::Combine($dir, 'blocked')
+        $snapshot = [System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($dir), 'original.dacl')
+        $acl = [System.IO.Directory]::GetAccessControl($path, $access)
+        $acl.SetSecurityDescriptorBinaryForm([System.IO.File]::ReadAllBytes($snapshot), $access)
+        if (-not $acl.AreAccessRulesProtected) { exit 1 }
+        [System.IO.Directory]::SetAccessControl($path, $acl)
+    ";
+    fn dacl_only(scan: &Path, script: &str) -> std::io::Result<std::process::Output> {
+        Command::new("powershell.exe")
+            .current_dir(scan)
+            .env("DISKFORGE_QA_ACL_SCAN_DIR", scan)
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script,
+            ])
+            .output()
+    }
+    fn check_dacl_command(scan: &Path, script: &str, phase: &str) {
+        let output = dacl_only(scan, script).expect("Windows PowerShell available");
+        assert!(
+            output.status.success(),
+            "{phase}: DACL-only operation exit {:?}",
+            output.status.code()
+        );
+    }
+
     struct Restore<'a> {
         scan: &'a Path,
         armed: bool,
@@ -121,7 +172,7 @@ fn windows_list_permission_denied_preserves_readable_siblings() {
     impl Drop for Restore<'_> {
         fn drop(&mut self) {
             if self.armed {
-                let _ = icacls(self.scan, &[".", "/restore", "..\\original.acl", "/Q"]);
+                let _ = dacl_only(self.scan, RESTORE_DACL);
             }
         }
     }
@@ -174,6 +225,13 @@ fn windows_list_permission_denied_preserves_readable_siblings() {
     );
     let original = fs::read(fixture.path().join("original.acl")).unwrap();
     assert!(!original.is_empty(), "empty fixture DACL snapshot");
+    check_dacl_command(&scan, SAVE_DACL, "snapshot fixture DACL (access only)");
+    assert!(
+        !fs::read(fixture.path().join("original.dacl"))
+            .unwrap()
+            .is_empty(),
+        "empty binary fixture DACL snapshot"
+    );
 
     // Restore even on assertion failure. RD is list-directory on a directory;
     // no inherited ACE and no change to the volume or any existing directory.
@@ -181,6 +239,17 @@ fn windows_list_permission_denied_preserves_readable_siblings() {
         scan: &scan,
         armed: true,
     };
+    // Prove the current non-elevated caller can round-trip the DACL before
+    // imposing any denial. Keep the same independent byte-level comparison.
+    check_dacl_command(&scan, RESTORE_DACL, "preflight DACL-only restore");
+    check_acl_command(
+        icacls(&scan, &["blocked", "/save", "..\\preflight.acl", "/Q"]),
+        "save DACL after restore preflight",
+    );
+    assert!(
+        fs::read(fixture.path().join("preflight.acl")).unwrap() == original,
+        "DACL-only preflight did not preserve the exact fixture DACL"
+    );
     let deny = format!("*{sid}:(RD)");
     check_acl_command(
         icacls(&scan, &["blocked", "/deny", &deny, "/Q"]),
@@ -193,9 +262,10 @@ fn windows_list_permission_denied_preserves_readable_siblings() {
     );
     let report =
         scan_selected_directory(&scan, ScanLimits::default(), &CancellationToken::default());
-    check_acl_command(
-        icacls(&scan, &[".", "/restore", "..\\original.acl", "/Q"]),
-        "restore original fixture DACL",
+    check_dacl_command(
+        &scan,
+        RESTORE_DACL,
+        "restore original fixture DACL (access only)",
     );
     check_acl_command(
         icacls(&scan, &["blocked", "/save", "..\\restored.acl", "/Q"]),
