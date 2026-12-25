@@ -156,6 +156,18 @@ fn windows_list_permission_denied_preserves_readable_siblings() {
                 .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())),
         "unexpected test SID format"
     );
+    // Give this new synthetic directory a stable, explicit test baseline.
+    // Copy inherited ACEs rather than remove them; do not touch the parent or
+    // an existing user's directory. Windows may normalize inherited ACEs on
+    // /restore, so the baseline must be protected before the first snapshot.
+    check_acl_command(
+        icacls(&scan, &["blocked", "/inheritancelevel:d", "/Q"]),
+        "establish explicit fixture-only DACL baseline",
+    );
+    assert!(
+        fs::read_dir(&blocked).is_ok(),
+        "fixture must be listable before denial"
+    );
     check_acl_command(
         icacls(&scan, &["blocked", "/save", "..\\original.acl", "/Q"]),
         "save original fixture DACL",
@@ -191,7 +203,13 @@ fn windows_list_permission_denied_preserves_readable_siblings() {
     );
     let current = fs::read(fixture.path().join("restored.acl")).unwrap();
     // Exact bytes are compared without printing security metadata.
-    assert!(current == original, "restored fixture DACL differs");
+    assert!(
+        current == original,
+        "restored fixture DACL differs (original bytes {}, restored bytes {}, first difference {:?})",
+        original.len(),
+        current.len(),
+        original.iter().zip(&current).position(|(a, b)| a != b)
+    );
     restore.armed = false;
     drop(restore);
 
