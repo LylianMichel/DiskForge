@@ -101,11 +101,14 @@ export function useNative(api: NativeApi | null, transferAdapter:NativeApi|null=
     if(committedAdapter.current===adapterToken)return;
     committedAdapter.current=adapterToken;volumeRequest.current++;
     const oldScan=shownScan.current,oldJob=shownDuplicate.current;
+    const hadObservation=oldScan!==null||oldJob!==null||shownReport.current!==null;
     if(oldScan)revokedScanThrough.current=Math.max(revokedScanThrough.current,oldScan.scan_id);
     if(oldJob)revokedDuplicateThrough.current=Math.max(revokedDuplicateThrough.current,oldJob.job_id);
     publishScan(null);publishReport(null);publishDuplicate(null);
     setReportReceivedAt(null);setDuplicateReceivedAt(null);setPollError(false);
-    setScanError("Moteur remplacé : choisissez une nouvelle analyse explicite ; les anciennes références sont refusées.");
+    // A cold deep-link activates null → native with no previous observation.
+    // Do not announce a failed/lost scan that never existed.
+    setScanError(hadObservation?"Moteur remplacé : choisissez une nouvelle analyse explicite ; les anciennes références sont refusées.":"");
     setDuplicateError("");setCacheMessage("");setCacheError("");setVolumes(null);setVolumeReceivedAt(null);setVolumeLoading(false);
   },[adapterToken]);
   const refresh = useCallback(async () => {

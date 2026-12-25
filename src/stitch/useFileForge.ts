@@ -18,7 +18,7 @@ export function useFileForge(api:FileForgeNativeApi|null,editApi:FileForgeEditAp
   useLayoutEffect(()=>{
     if(currentAdapter())return;
     committed.current=adapterToken;setSelection(null);setRestoredLayout(null);
-    setError("Moteur remplacé. Choisissez à nouveau la racine FileForge.");setOperationMessage("");
+    setError(selection!==null||lock.current?"Moteur remplacé. Choisissez à nouveau la racine FileForge.":"");setOperationMessage("");
     // Do not release an in-flight edit/picker lock until its own result arrives.
   },[adapterToken]);
   const chooseInternal=async(origin:AnalysisOrigin|null,layout:FileForgeLayout|null)=>{
