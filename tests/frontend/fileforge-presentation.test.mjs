@@ -144,7 +144,7 @@ test("grille native partage page, sélection, actions sûres et refus avec la li
     assert.equal(lists,1);
     assert.ok(!document.body.textContent.includes("données fictives"));
     assert.equal(document.querySelectorAll("[data-fileforge-item]").length,50);
-    const card=file=>[...document.querySelectorAll("[data-fileforge-item]")].find(b=>b.textContent.includes(file));
+    const card=file=>[...document.querySelectorAll("[data-fileforge-item]")].find(b=>b.getAttribute("title")?.endsWith(file));
     const selected=card("épreuve.txt");
     assert.equal(selected.getAttribute("aria-pressed"),"true");
     assert.match(selected.textContent,/0 octets/);

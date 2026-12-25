@@ -1,6 +1,7 @@
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { File, Folder, LayoutGrid, List, Link2, FlaskConical } from "lucide-react";
 import type { EntryRef, FileItem } from "../fileForgeCatalog";
+import { entryName } from "../fileForgeIntelligence";
 
 export type FileForgeViewMode = "list" | "grid";
 export type FileForgePresentationEntry = FileItem;
@@ -12,7 +13,7 @@ export type FileForgePresentationState =
 
 const surface="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container dark:bg-dark-surface-container";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
-const button="inline-flex items-center gap-gutter-xs rounded px-gutter-md py-gutter-xs text-label-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
+const button="inline-flex min-h-6 min-w-6 max-w-full items-center gap-gutter-xs rounded px-gutter-sm py-gutter-xs text-label-lg [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
 const active=" bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container";
 const label={file:"Fichier",directory:"Dossier",symlink:"Lien non suivi",unknown:"Type inconnu"};
 const key=(entry:FileForgePresentationEntry)=>JSON.stringify([entry.entry_ref.root_id,entry.entry_ref.id]);
@@ -23,6 +24,22 @@ function modified(value:number|null){
   if(value===null||!Number.isSafeInteger(value))return "Date indisponible";
   const date=new Date(value*1000);
   return Number.isFinite(date.getTime())?date.toLocaleString("fr-FR",{timeZone:"UTC"})+" UTC":"Date indisponible";
+}
+
+/** Roving selection for both projections. Arrow navigation never opens a folder
+ * or dispatches an operation; it only selects an already observed scoped entry. */
+export function navigateFileForgeEntries(event:KeyboardEvent<HTMLButtonElement>,index:number,items:readonly FileItem[],container:string,selector:string,onSelect:(entry:FileItem)=>void){
+  let target=index;
+  switch(event.key){
+    case "ArrowDown":case "ArrowRight":target=Math.min(items.length-1,index+1);break;
+    case "ArrowUp":case "ArrowLeft":target=Math.max(0,index-1);break;
+    case "Home":target=0;break;
+    case "End":target=items.length-1;break;
+    default:return;
+  }
+  event.preventDefault();
+  const next=event.currentTarget.closest(container)?.querySelectorAll<HTMLButtonElement>(selector)[target];
+  if(next){onSelect(items[target]);next.focus();}
 }
 
 /** Read-only projection of an explicitly supplied, already validated page.
@@ -47,25 +64,7 @@ export function FileForgePresentation({state,mode,onModeChange,showModePicker=tr
   const selected=items.find(entry=>controlled?!!selectedRef&&selectedRef.root_id===entry.entry_ref.root_id&&selectedRef.id===entry.entry_ref.id:key(entry)===picked);
   const select=(entry:FileForgePresentationEntry)=>{if(!controlled)setPicked(key(entry));onSelect?.(entry.entry_ref);};
   const selectedIndex=selected?items.indexOf(selected):0;
-  function navigate(event:KeyboardEvent<HTMLButtonElement>,index:number){
-    let target=index;
-    switch(event.key){
-      case "ArrowDown":case "ArrowRight":target=Math.min(items.length-1,index+1);break;
-      case "ArrowUp":case "ArrowLeft":target=Math.max(0,index-1);break;
-      case "Home":target=0;break;
-      case "End":target=items.length-1;break;
-      default:return;
-    }
-    event.preventDefault();
-    const list=event.currentTarget.closest("ul");
-    const next=list?.querySelectorAll<HTMLButtonElement>("[data-fileforge-item]")[target];
-    if(next){
-      // Arrow navigation moves focus and selection; native callers may inspect metadata, never perform a file operation.
-      select(items[target]);
-      next.focus();
-    }
-  }
-  return <section aria-label="Présentation FileForge" className={surface+" flex flex-col gap-gutter-md p-gutter-md"}>
+  return <section aria-label="Présentation FileForge" className={"min-w-0 flex flex-col gap-gutter-sm "+(native?"":" "+surface+" p-gutter-md")}>
     <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
       <div>
         <h2 className="font-title text-title-md">Présentation des fichiers</h2>
@@ -80,18 +79,18 @@ export function FileForgePresentation({state,mode,onModeChange,showModePicker=tr
     {state.kind==="error"&&<p role="alert" className="text-light-error dark:text-dark-error">Erreur de lecture : aucun résultat disponible.</p>}
     {state.kind==="unavailable"&&<p role="status" className={muted}>Dossier indisponible. Aucune autre donnée ne le remplace.</p>}
     {state.kind==="ready"&&items.length===0&&<p role="status" className={muted}>{native?"Aucune entrée disponible sur cette page.":"Ce dossier fictif est vide."}</p>}
-    {state.kind==="ready"&&items.length>0&&<ul aria-label={native?"Entrées locales observées":"Entrées fictives"} data-fileforge-mode={mode} className={mode==="grid"?"grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-gutter-sm":"flex flex-col gap-gutter-xs"}>
+    {state.kind==="ready"&&items.length>0&&<ul aria-label={native?"Entrées locales observées":"Entrées fictives"} data-fileforge-mode={mode} className={mode==="grid"?"fileforge-card-grid":"flex flex-col gap-gutter-xs"}>
       {items.map((entry,index)=>{
         const Icon=entry.kind==="directory"?Folder:entry.kind==="symlink"?Link2:File;
         const isSelected=selected===entry;
         return <li key={key(entry)} className="min-w-0 flex flex-col gap-gutter-xs">
           <button type="button" data-fileforge-item="" tabIndex={index===selectedIndex?0:-1} aria-pressed={isSelected}
-            aria-label={"Sélectionner "+entry.display_path} onKeyDown={event=>navigate(event,index)} onClick={()=>select(entry)}
-            className={surface+" w-full h-full text-left p-gutter-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent flex gap-gutter-sm "+(mode==="grid"?"flex-col":"items-center")+(isSelected?active:"")}>
-            <Icon className={mode==="grid"?"w-7 h-7 shrink-0 text-accent":"w-5 h-5 shrink-0 text-accent"} aria-hidden="true"/>
+            title={entry.display_path} aria-label={"Sélectionner "+entry.display_path} onKeyDown={event=>navigateFileForgeEntries(event,index,items,"ul","[data-fileforge-item]",select)} onClick={()=>select(entry)}
+            className={surface+" w-full h-full min-w-0 text-left p-gutter-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent flex gap-gutter-sm "+(mode==="grid"?"items-start":"items-center")+(isSelected?active:"")}>
+            <Icon className={(mode==="grid"?"w-6 h-6":"w-5 h-5")+" shrink-0 "+(isSelected?"":"text-accent")} aria-hidden="true"/>
             <span className="min-w-0 flex-1">
-              <span className="font-title text-title-md block break-all">{entry.display_path}</span>
-              <span className={muted+" text-body-sm block"}>{label[entry.kind]} • {size(entry.size_bytes)} • {modified(entry.modified_unix_seconds)}</span>
+              <span data-fileforge-name="" className="font-title text-body-md font-semibold block [overflow-wrap:anywhere]">{entryName(entry)}</span>
+              <span className={(isSelected?"":muted)+" text-body-sm block [overflow-wrap:anywhere]"}>{label[entry.kind]} • {size(entry.size_bytes)} • {modified(entry.modified_unix_seconds)}</span>
             </span>
           </button>
           {(onEnter||onInspect||renderActions)&&<div className="flex flex-wrap gap-gutter-xs">
@@ -102,6 +101,6 @@ export function FileForgePresentation({state,mode,onModeChange,showModePicker=tr
         </li>;
       })}
     </ul>}
-    <p className={muted+" text-body-sm"}>{selected?(native?"Sélection observée : ":"Sélection fictive : ")+selected.display_path:"Aucune action système. Sélection visuelle uniquement."}</p>
+    <p className={muted+" text-body-sm [overflow-wrap:anywhere]"} title={selected?.display_path}>{selected?(native?"Sélection observée : ":"Sélection fictive : ")+entryName(selected):"Aucune action système. Sélection visuelle uniquement."}</p>
   </section>;
 }
