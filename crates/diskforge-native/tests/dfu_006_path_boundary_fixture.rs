@@ -192,16 +192,92 @@ fn selected_folder_reparse_and_stale_binding() {
     eprintln!("FIXTURE_BOUNDARY_CHILD_MISSING_AND_REPLACED_PASS");
     drop(catalog);
 
-    // Separate selected-root binding test. If Windows refuses renaming an open
-    // directory, fail the test and leave the fixture; no simulated absence.
+    // Separate selected-root binding test. Windows may legitimately deny
+    // renaming the selected root while its native catalogue handle is held.
+    // Only the exact sharing violation is acceptable, and only after proving
+    // that the selected binding remained intact and usable.
     let root_catalog = NativeCatalog::from_selected_root(&selected).unwrap();
+    let before = list(&root_catalog, None).unwrap();
+    assert_eq!(before.total, 3);
+    let old_ref = before
+        .items
+        .iter()
+        .find(|item| Path::new(item.display_path()).file_name().unwrap() == "retained")
+        .unwrap()
+        .entry_ref()
+        .clone();
+    assert_eq!(list(&root_catalog, Some(old_ref.clone())).unwrap().total, 0);
+    let old_root_id = root_catalog.root_id().clone();
     let original = root.join("original-selected");
-    fs::rename(&selected, &original).unwrap();
-    assert!(list(&root_catalog, None).is_err());
-    fs::create_dir(&selected).unwrap();
-    assert!(list(&root_catalog, None).is_err());
-    drop(root_catalog);
-    eprintln!("FIXTURE_BOUNDARY_ROOT_MISSING_AND_REPLACED_PASS");
+    match fs::rename(&selected, &original) {
+        Ok(()) => {
+            assert_eq!(
+                fs::symlink_metadata(&selected).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+            assert!(list(&root_catalog, None).is_err());
+            fs::create_dir(&selected).unwrap();
+            assert!(list(&root_catalog, None).is_err());
+            drop(root_catalog);
+            eprintln!("FIXTURE_BOUNDARY_ROOT_MISSING_AND_REPLACED_PASS");
+        }
+        Err(error) => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                assert_eq!(
+                    error.raw_os_error(),
+                    Some(32),
+                    "unexpected Windows root rename failure"
+                );
+                let metadata = fs::symlink_metadata(&selected).unwrap();
+                assert!(metadata.is_dir() && !metadata.file_type().is_symlink());
+                assert_eq!(metadata.file_attributes() & 0x400, 0);
+                assert_eq!(
+                    fs::symlink_metadata(&original).unwrap_err().kind(),
+                    std::io::ErrorKind::NotFound
+                );
+                // The native list revalidates the root identity. The old
+                // observed child remains valid under precisely this binding.
+                assert_eq!(list(&root_catalog, None).unwrap(), before);
+                assert_eq!(
+                    root_catalog.metadata(&old_ref).unwrap().kind(),
+                    EntryKind::Directory
+                );
+                assert_eq!(list(&root_catalog, Some(old_ref.clone())).unwrap().total, 0);
+                drop(root_catalog);
+                // Only after releasing the handle can the fixture be renamed.
+                fs::rename(&selected, &original).unwrap();
+                assert_eq!(
+                    fs::symlink_metadata(&selected).unwrap_err().kind(),
+                    std::io::ErrorKind::NotFound
+                );
+                fs::create_dir(&selected).unwrap();
+                eprintln!("WINDOWS_ROOT_RENAME_BLOCKED_SHARE32");
+            }
+            #[cfg(not(windows))]
+            panic!("unexpected root rename failure: {:?}", error.kind());
+        }
+    }
+    // Both branches now have a genuinely new, explicitly selected empty
+    // directory at the original name. No old catalogue reference is accepted.
+    let fresh = NativeCatalog::from_selected_root(&selected).unwrap();
+    assert_ne!(fresh.root_id(), &old_root_id);
+    assert_eq!(list(&fresh, None).unwrap().total, 0);
+    assert!(matches!(
+        fresh.metadata(&old_ref),
+        Err(FileError::OutsideRoot)
+    ));
+    assert!(matches!(
+        fresh.list(&ListRequest::new(old_root_id, None, 0, 20).unwrap()),
+        Err(FileError::OutsideRoot)
+    ));
+    assert!(matches!(
+        ListRequest::new(fresh.root_id().clone(), Some(old_ref), 0, 20),
+        Err(FileError::OutsideRoot)
+    ));
+    drop(fresh);
+    eprintln!("FIXTURE_BOUNDARY_FRESH_ROOT_REJECTS_OLD_REFERENCE_PASS");
 
     // Explicit, nonrecursive cleanup only after all assertions. A failure
     // leaves evidence for inspection. Target never leaves this dedicated root.
