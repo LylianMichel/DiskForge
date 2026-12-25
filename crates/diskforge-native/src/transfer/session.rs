@@ -67,8 +67,26 @@ pub struct PreparedTransfer {
     selected_at: std::time::Instant,
     #[cfg(windows)]
     scheduled_digest: Option<[u8; 32]>,
+    #[cfg(all(windows, test))]
+    fixture_expired: bool,
 }
 impl PreparedTransfer {
+    // The test-only injection can only expire authority, never extend it. It
+    // avoids a subtraction before the runner's monotonic clock origin.
+    #[cfg(all(windows, test))]
+    pub(super) fn expire_for_fixture(&mut self) {
+        self.fixture_expired = true;
+    }
+
+    #[cfg(windows)]
+    fn schedule_expired(&self) -> bool {
+        #[cfg(test)]
+        if self.fixture_expired {
+            return true;
+        }
+        self.selected_at.elapsed() >= std::time::Duration::from_secs(180)
+    }
+
     #[cfg(windows)]
     pub(super) fn attach_schedule_digest(
         &mut self,
@@ -238,6 +256,8 @@ fn prepare_transfer_mode(
             backup_quota,
             selected_at: std::time::Instant::now(),
             scheduled_digest: None,
+            #[cfg(test)]
+            fixture_expired: false,
         })
     }
     #[cfg(not(windows))]
@@ -356,7 +376,7 @@ impl SelectionPermit {
             if scheduled_rate.is_some() {
                 super::scheduled_backup::check_rate(scheduled_rate.unwrap())
                     .map_err(|e| e.to_string())?;
-                if plan.selected_at.elapsed() >= std::time::Duration::from_secs(180) {
+                if plan.schedule_expired() {
                     return Err("Sélection planifiée expirée.".into());
                 }
             }
@@ -410,9 +430,9 @@ impl SelectionPermit {
                     // space snapshot. A refused preflight is journalled with
                     // no part, no write, no new destination.
                     if let Some(expected_digest)=plan.scheduled_digest {
-                        if plan.selected_at.elapsed() >= std::time::Duration::from_secs(180)
+                        if plan.schedule_expired()
                             || super::scheduled_backup::snapshot_digest(&mut plan.source,plan.size,&cancel_worker).ok()!=Some(expected_digest)
-                            || plan.selected_at.elapsed() >= std::time::Duration::from_secs(180)
+                            || plan.schedule_expired()
                         {
                             return journal::fail_preflight(&journal,record,"Sélection planifiée expirée ou empreinte modifiée.",cancel_worker.is_cancelled());
                         }

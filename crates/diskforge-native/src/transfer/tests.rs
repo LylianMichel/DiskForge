@@ -1435,3 +1435,317 @@ fn scheduled_copy_cancellation_during_throttle_never_completes() {
     assert_eq!(f.source_bytes(), source);
     assert!(f.dest_names().iter().all(|n| n.ends_with(".part")));
 }
+
+#[cfg(windows)]
+mod scheduled_backup_ntfs {
+    use super::*;
+    use crate::transfer::{
+        scheduled_backup::{
+            prepare_scheduled_backup, BackupScheduleControl, PreparedScheduledBackup,
+        },
+        sync_schedule::{NativeScheduleState, ScheduleOptions},
+    };
+    use std::{
+        path::Path,
+        time::{Duration, Instant},
+    };
+
+    // Trusted fixture actor: this checks the actual native preview for the exact
+    // synthetic paths/name and runs the existing Rust permit only when matched.
+    // No renderer boolean, real dialog, account, personal path or production IPC.
+    fn confirm_fixture(
+        plan: &PreparedScheduledBackup,
+        source: &Path,
+        expected_destination: &Path,
+        delay_seconds: u64,
+    ) {
+        let preview = plan.preview();
+        assert!(preview.contains(source.to_str().unwrap()));
+        assert!(preview.contains(expected_destination.to_str().unwrap()));
+        assert!(preview.contains(&format!("après {delay_seconds} secondes actives")));
+        assert!(preview.contains("1 Mio/s"));
+        assert!(preview.contains("Aucun écrasement"));
+    }
+
+    fn await_terminal(state: &NativeTransferState, id: u64) -> TransferSnapshot {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let record = state.snapshot().unwrap().unwrap();
+            assert_eq!(record.id, id);
+            if !matches!(record.status.as_str(), "planned" | "copying" | "verified") {
+                return record;
+            }
+            assert!(Instant::now() < deadline, "native scheduled backup timeout");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn windows_scheduled_backup_wait_pauses_then_publishes_verified_distinct_copy() {
+        let data = vec![0x71; BLOCK_BYTES * 3];
+        let f = Fixture::new(&data);
+        let root = f.root.canonicalize().unwrap();
+        let source = root.join("source.bin");
+        let dest = root.join("dest");
+        let previous = dest.join("source - copie distincte 001.bin");
+        fs::write(&previous, b"preserve prior version").unwrap();
+        let target = dest.join("source - copie distincte 002.bin");
+        let journal = root.join("scheduled-journal.sqlite3");
+        let state = NativeTransferState::default();
+        let scheduler = NativeScheduleState::default();
+        let control = BackupScheduleControl::default();
+        let permit = state.begin_selection().unwrap();
+        let plan = prepare_scheduled_backup(
+            source.clone(),
+            dest,
+            BackupQuota::from_mib(64).unwrap(),
+            ScheduleOptions::new(15, 1).unwrap(),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        confirm_fixture(&plan, &source, &target, 15);
+        // No write/truncate request is issued. A competing write-access
+        // open must fail while the native source handle freezes identity/content.
+        assert!(fs::OpenOptions::new().write(true).open(&source).is_err());
+        let worker_scheduler = scheduler.clone();
+        let worker_control = control.clone();
+        let worker_journal = journal.clone();
+        let started_at = Instant::now();
+        let waiting = std::thread::spawn(move || {
+            plan.wait_and_start(permit, &worker_scheduler, &worker_journal, &worker_control)
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if scheduler.set_paused(true).is_ok() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "native wait never became pausable"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let paused_at = Instant::now();
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(state.begin_selection().is_err());
+        assert!(state.snapshot().unwrap().is_none());
+        assert!(!journal.exists());
+        assert!(!target.exists());
+        assert_eq!(f.dest_names().len(), 1);
+        let pause_duration = paused_at.elapsed();
+        scheduler.set_paused(false).unwrap();
+        let started = waiting.join().unwrap().unwrap().unwrap();
+        assert!(started_at.elapsed() >= Duration::from_secs(15) + pause_duration);
+        let done = await_terminal(&state, started.id);
+        let expected = Sha256::digest(&data);
+        let expected_hex: String = expected.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(done.status, "published", "{:?}", done.error);
+        assert_eq!(done.sha256.as_deref(), Some(expected_hex.as_str()));
+        assert_eq!(done.copied_bytes, data.len() as u64);
+        assert_eq!(done.total_bytes, data.len() as u64);
+        assert_eq!(done.origin, TransferOrigin::SyncForgeDistinct);
+        assert!(done.partial_name.is_none());
+        assert_eq!(fs::read(&target).unwrap(), data);
+        assert_eq!(fs::read(&source).unwrap(), data);
+        assert_eq!(fs::read(&previous).unwrap(), b"preserve prior version");
+        assert_eq!(f.dest_names().len(), 2);
+        let rows = recent_transfers(&journal).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, done.id);
+        assert_eq!(rows[0].status, "published");
+        assert_eq!(rows[0].sha256.as_deref(), Some(expected_hex.as_str()));
+        assert_eq!(rows[0].source, source.to_str().unwrap());
+        assert_eq!(rows[0].destination, target.to_str().unwrap());
+        assert!(control.cancel().is_err()); // publication isn't reversible
+        assert!(state.begin_selection().is_ok());
+    }
+
+    #[test]
+    fn windows_scheduled_backup_wait_cancel_never_dispatches() {
+        let f = Fixture::new(b"scheduled cancellation fixture");
+        let root = f.root.canonicalize().unwrap();
+        let source = root.join("source.bin");
+        let dest = root.join("dest");
+        let target = dest.join("source - copie distincte 001.bin");
+        let journal = root.join("scheduled-cancel-journal.sqlite3");
+        let state = NativeTransferState::default();
+        let scheduler = NativeScheduleState::default();
+        let control = BackupScheduleControl::default();
+        let permit = state.begin_selection().unwrap();
+        let plan = prepare_scheduled_backup(
+            source.clone(),
+            dest,
+            BackupQuota::from_mib(64).unwrap(),
+            ScheduleOptions::new(15, 1).unwrap(),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        confirm_fixture(&plan, &source, &target, 15);
+        let worker_control = control.clone();
+        let worker_journal = journal.clone();
+        let waiting = std::thread::spawn(move || {
+            plan.wait_and_start(permit, &scheduler, &worker_journal, &worker_control)
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if control.cancel().is_ok() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "waiting cancel never became available"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(waiting.join().unwrap().unwrap().is_none());
+        assert!(!journal.exists());
+        assert!(!target.exists());
+        assert!(f.dest_names().is_empty());
+        assert_eq!(
+            fs::read(&source).unwrap(),
+            b"scheduled cancellation fixture"
+        );
+        assert!(state.snapshot().unwrap().is_none());
+        assert!(control.cancel().is_err());
+        assert!(state.begin_selection().is_ok());
+    }
+
+    #[test]
+    fn windows_scheduled_backup_worker_cancel_respects_publication_barrier() {
+        let data = vec![0xA6; 8 * 1024 * 1024];
+        let f = Fixture::new(&data);
+        let root = f.root.canonicalize().unwrap();
+        let source = root.join("source.bin");
+        let dest = root.join("dest");
+        let target = dest.join("source - copie distincte 001.bin");
+        let journal = root.join("scheduled-active-cancel-journal.sqlite3");
+        let state = NativeTransferState::default();
+        let scheduler = NativeScheduleState::default();
+        let control = BackupScheduleControl::default();
+        let permit = state.begin_selection().unwrap();
+        let plan = prepare_scheduled_backup(
+            source.clone(),
+            dest,
+            BackupQuota::from_mib(64).unwrap(),
+            ScheduleOptions::test_option(Duration::ZERO),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        confirm_fixture(&plan, &source, &target, 0);
+        let started = plan
+            .wait_and_start(permit, &scheduler, &journal, &control)
+            .unwrap()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let current = state.snapshot().unwrap().unwrap();
+            assert_eq!(current.id, started.id);
+            assert_eq!(current.status, "copying");
+            if current.copied_bytes >= BLOCK_BYTES as u64 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "paced worker never copied first block"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // This is the schedule control after its native-worker handoff, not
+        // access to the raw cancellation token. Accepted cancel cannot publish.
+        control.cancel().unwrap();
+        let done = await_terminal(&state, started.id);
+        assert_eq!(done.status, "interrupted", "{:?}", done.error);
+        assert!(done.copied_bytes >= BLOCK_BYTES as u64);
+        assert!(done.copied_bytes < data.len() as u64);
+        let part = done.partial_name.as_ref().unwrap();
+        assert_eq!(f.dest_names(), vec![part.clone()]);
+        assert_eq!(f.dest.metadata(part).unwrap().len(), done.copied_bytes);
+        assert!(!target.exists());
+        assert_eq!(fs::read(&source).unwrap(), data);
+        let rows = recent_transfers(&journal).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, "interrupted");
+        assert!(rows[0].sha256.is_none());
+        assert!(control.cancel().is_err());
+    }
+
+    #[test]
+    fn windows_scheduled_backup_late_collision_expiry_and_absolute_bound_refused() {
+        let f = Fixture::new(b"scheduled refusal fixture");
+        let root = f.root.canonicalize().unwrap();
+        let source = root.join("source.bin");
+        let dest = root.join("dest");
+        let target = dest.join("source - copie distincte 001.bin");
+        let journal = root.join("scheduled-refusal-journal.sqlite3");
+        let state = NativeTransferState::default();
+        let scheduler = NativeScheduleState::default();
+        // Short test-only wait to exercise the exact normal dispatch path
+        // without an artificial 30 seconds in the refusal cases.
+        let make_plan = || {
+            prepare_scheduled_backup(
+                source.clone(),
+                dest.clone(),
+                BackupQuota::from_mib(64).unwrap(),
+                ScheduleOptions::test_option(Duration::ZERO),
+                &CancellationToken::default(),
+            )
+            .unwrap()
+        };
+        let permit = state.begin_selection().unwrap();
+        let plan = make_plan();
+        confirm_fixture(&plan, &source, &target, 0);
+        fs::write(&target, b"late collision witness").unwrap();
+        let control = BackupScheduleControl::default();
+        assert!(plan
+            .wait_and_start(permit, &scheduler, &journal, &control)
+            .is_err());
+        assert!(!journal.exists());
+        assert_eq!(fs::read(&target).unwrap(), b"late collision witness");
+        assert_eq!(f.dest_names().len(), 1);
+        assert!(control.cancel().is_err());
+
+        let permit = state.begin_selection().unwrap();
+        let mut plan = make_plan();
+        let next = dest.join("source - copie distincte 002.bin");
+        confirm_fixture(&plan, &source, &next, 0);
+        plan.expire_for_fixture();
+        let err = plan
+            .wait_and_start(
+                permit,
+                &scheduler,
+                &journal,
+                &BackupScheduleControl::default(),
+            )
+            .err()
+            .unwrap();
+        assert_eq!(err, "Sélection planifiée expirée.");
+        assert!(!journal.exists());
+        assert!(!next.exists());
+        assert_eq!(f.dest_names().len(), 1);
+        assert_eq!(fs::read(&source).unwrap(), b"scheduled refusal fixture");
+        assert!(state.snapshot().unwrap().is_none());
+        assert!(state.begin_selection().is_ok());
+
+        let oversized = root.join("scheduled-oversized.bin");
+        let size = 64 * 1024 * 1024 + 1;
+        let oversized_file = fs::File::create(&oversized).unwrap();
+        oversized_file.set_len(size).unwrap();
+        drop(oversized_file);
+        let refused = prepare_scheduled_backup(
+            oversized.clone(),
+            dest,
+            BackupQuota::from_mib(1024).unwrap(),
+            ScheduleOptions::test_option(Duration::ZERO),
+            &CancellationToken::default(),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(
+            refused,
+            "Sauvegarde planifiée limitée à un fichier de 64 Mio."
+        );
+        assert_eq!(fs::metadata(oversized).unwrap().len(), size);
+        assert!(!journal.exists());
+        assert_eq!(f.dest_names().len(), 1);
+    }
+}

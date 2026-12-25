@@ -126,6 +126,11 @@ pub struct PreparedScheduledBackup {
     options: ScheduleOptions,
 }
 impl PreparedScheduledBackup {
+    #[cfg(all(windows, test))]
+    pub(super) fn expire_for_fixture(&mut self) {
+        self.plan.expire_for_fixture();
+    }
+
     pub fn preview(&self) -> String {
         format!("Sauvegarde distincte unique après {} secondes actives, copie limitée à {} Mio/s. Attente finie (180 secondes depuis la sélection), sans relance ni démarrage automatique. La vérification d'intégrité peut lire plus vite que la copie. Confirmer les chemins ci-dessous.\n\n{}", self.options.delay_seconds(), self.options.rate_mib(), self.plan.preview())
     }
