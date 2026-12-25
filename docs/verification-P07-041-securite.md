@@ -17,7 +17,7 @@ Ne vaut ni audit exhaustif ni autorisation de publier V1.0. Revue à refaire apr
 | Cas | Preuve automatisée existante / nouvelle | Limite et validation RC |
 |---|---|---|
 | Liens cycliques | scanner `symlink_cycles_and_outside_targets_not_followed`, `junction_cycle_not_followed` | Lien Windows peut exiger droits ; ne pas élever. Rejouer journaux CI, vérifier résultat non simulé. |
-| Fichier ouvert | adapter Windows `share_mode(FILE_SHARE_READ)`, refus attendu si writer concurrent | Reproduire sur fixture inédite Windows avec fichier ouvert exclusif ; jamais sur application/jeu réel. |
+| Fichier ouvert | `windows_locked_regular_source_refuses_before_publication_and_releases_selection` : fixture NTFS réelle, handle exclusif `share_mode(0)`, violation de partage Windows constatée indépendamment, refus de `prepare_transfer`, puis préparation possible après libération ; plan excluant un writer, identité et contenu inchangés, ni journal ni fichier cible | Nouveau test exclusivement Windows, à exécuter dans la CI ARM64 au SHA exact avant validation ; ne pas assimiler le test de renommage de répertoire ou une préparation Linux à cette preuve. Jamais sur application/jeu réel. |
 | Accès refusé | scanner `permission_denied_preserves_readable_siblings`, contrôles d'ID/tri/filtre P07-041 | Le test peut signaler permission non reproductible si compte privilégié. Rejouer sur VM utilisateur standard. |
 | Disque plein | `insufficient_space_incorrect_size_and_precancel_refuse_before_write`, `injected_quota_failure_reports_only_accepted_bytes` | Injection seulement ; ne pas remplir le disque réel. |
 | Interruption brutale | deux tests de déconnexion simulée (P07-029), journal état terminal/incomplet | Ne pas débrancher le matériel. Rejouer et noter résultat terminal/partiel ; redémarrage sur VM avec fixture. |
@@ -52,3 +52,18 @@ Relever SHA, architecture, OS et CI ; résultats dynamiques, tests non exécuté
 motifs ; vérification réseau/permissions/export/installation. Aucun défaut bloquant
 ne doit être masqué et aucune permission administrative permanente ne doit être exigée.
 Un échec redaction, écrasement ou accès hors périmètre bloque la publication stable.
+
+
+## Complément P07-041 — fichier source verrouillé Windows
+
+Le run CI de référence `51843654257` sur `bbc511587755378377a2973a59e6c03443e82d9e` est vert Windows ARM64 et Linux, mais le test nommé `nested_creation_directory_rename_and_locked_source` couvre la concurrence de renommage d'un répertoire, pas la préparation d'une copie depuis un fichier déjà ouvert exclusivement. Le nouveau test ci-dessus comble ce manque sans modifier les contrats ou permissions de production.
+
+Recette ciblée sur Windows NTFS (runner hébergé ou fixture synthétique autorisée, sans élévation) :
+
+```powershell
+cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --test p07_041_boundaries windows_locked_regular_source_refuses_before_publication_and_releases_selection -- --exact --nocapture
+```
+
+Attendu : `1 passed; 0 failed`, marqueur `P07-041_LOCKED_SOURCE_REAL_WINDOWS_REFUSAL_VERIFIED`. Le test ouvre un fichier **fictif** read-only avec partage nul, constate la violation de partage 32 via un second handle, refuse la préparation native, relâche le permis de sélection et les handles, puis confirme que le même fichier peut être préparé sans publication et que le plan refuse l'ouverture d'un writer concurrent. Les identifiants volume/fichier et octets de la source doivent rester inchangés ; destination vide, journal absent, aucun transfert actif. Aucune opération de copie/déplacement réelle n'est démarrée.
+
+**État du nouveau test :** candidat non exécuté sur Windows par l'audit cloud. Ne pas le déclarer validé avant les logs CI exacts. La preuve reste une fixture de service, pas une recette WebView ou un contrôle de permissions sur les disques physiques du développeur. #41 reste ouvert tant que les autres cas et la décision DEV de sécurité ne sont pas validés. Les injections de quota/déconnexion ne prouvent pas à elles seules une coupure matérielle ou un arrêt brutal réel.
