@@ -60,3 +60,53 @@ test("FileForge file candidate : explicit add/dispatch/cancel, exact observation
     assert.equal(find("Ajouter une copie").disabled,true);
   }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
 });
+
+// An adapter can change while a read or a native confirmation is outstanding.
+// The replacement gets its own observation; older promises are not authority.
+test("FileForge queue : replacement adapter isolates pending observations and controls",async()=>{
+  const dom=new JSDOM("<!doctype html><div id='root'></div>",{url:"http://localhost/"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])
+    Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  let root,actions=0;
+  const defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
+  const oldSnapshot=defer(),newPick=defer(),newerSnapshot=defer();
+  const waiting=id=>({id,phase:"waiting_for_confirmation",total_bytes:3,copied_bytes:0});
+  const requests=[];
+  const oldApi={snapshot:()=>{requests.push("old-read");return oldSnapshot.promise;},pick:async()=>{throw Error("old pick");},dispatch:async()=>{throw Error("old dispatch");},cancel:async()=>{throw Error("old cancel");}};
+  const newApi={snapshot:async()=>{requests.push("new-read");return {epoch:2,revision:1,rows:[waiting(22)]};},pick:(e,r)=>{requests.push(["new-pick",e,r]);return newPick.promise;},dispatch:async()=>{throw Error("not dispatched");},cancel:async()=>{throw Error("not cancelled");}};
+  const newerApi={snapshot:()=>{requests.push("newer-read");return newerSnapshot.promise;},pick:async()=>{throw Error("not picked");},dispatch:async()=>{throw Error("not dispatched");},cancel:async()=>{throw Error("not cancelled");}};
+  const find=name=>[...document.querySelectorAll("button")].find(b=>b.textContent.includes(name));
+  const changed=()=>actions++;
+  try{
+    const {useCopyQueue}=await server.ssrLoadModule("/src/stitch/useCopyQueue.ts");
+    const {NativeCopyQueue}=await server.ssrLoadModule("/src/stitch/NativeCopyQueue.tsx");
+    function Harness({api}){const q=useCopyQueue(api,changed);return React.createElement(NativeCopyQueue,{queue:q,blocked:false,sharedActive:false});}
+    root=createRoot(document.getElementById("root"));
+    const render=api=>act(async()=>root.render(React.createElement(Harness,{api})));
+    await render(oldApi);
+    assert.deepEqual(requests,["old-read"]);
+    await render(newApi);
+    assert.deepEqual(requests,["old-read","new-read"],"old pending read must not starve fresh observation");
+    assert.match(document.body.textContent,/#22.*En attente/);
+    await act(async()=>find("Ajouter une copie").click());
+    assert.deepEqual(requests.at(-1),["new-pick",2,1]);
+    await act(async()=>oldSnapshot.resolve({epoch:1,revision:9,rows:[waiting(11)]}));
+    assert.doesNotMatch(document.body.textContent,/#11/);
+    assert.equal(find("Actualiser la file").disabled,true,"old completion must not release newer operation lock");
+    await render(newerApi);
+    assert.equal(requests.at(-1),"newer-read");
+    assert.doesNotMatch(document.body.textContent,/#22/,"previous adapter projection disappears");
+    await act(async()=>newPick.resolve({epoch:2,revision:2,rows:[waiting(22),waiting(23)]}));
+    assert.doesNotMatch(document.body.textContent,/#22|#23/);
+    assert.equal(actions,0,"obsolete mutation completion cannot notify another adapter");
+    assert.equal(find("Actualiser la file").disabled,true);
+    await act(async()=>newerSnapshot.resolve({epoch:3,revision:1,rows:[waiting(33)]}));
+    assert.match(document.body.textContent,/#33.*En attente/);
+    assert.equal(find("Actualiser la file").disabled,false);
+    assert.deepEqual(requests,["old-read","new-read",["new-pick",2,1],"newer-read"]);
+    await render(undefined);
+    assert.equal(document.querySelector('[aria-label="File native de copies"]'),null);
+  }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
+});
