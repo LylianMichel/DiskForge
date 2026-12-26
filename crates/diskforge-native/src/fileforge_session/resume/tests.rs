@@ -390,19 +390,18 @@ fn actual_native_owner_drops_refused_resume_and_commits_only_fresh_observed_root
             Some(a.clone()),
         )
         .unwrap();
-    let preview = store.preview_workspace(&app).unwrap().unwrap();
-    assert!(state
-        .begin_selection()
-        .unwrap()
-        .finish_resume(&root, &store, &app, &preview.revision)
-        .is_err());
+    assert!(state.preview_workspace_session(&store, &app).is_err());
     state.close(first.root_id.clone()).unwrap();
+    let preview = state
+        .preview_workspace_session(&store, &app)
+        .unwrap()
+        .unwrap();
     let wrong = f.0.join("wrong");
     fs::create_dir(&wrong).unwrap();
     assert!(state
-        .begin_selection()
+        .begin_resume_selection(&preview)
         .unwrap()
-        .finish_resume(&wrong, &store, &app, &preview.revision)
+        .finish_resume(&wrong)
         .is_err());
     assert!(state
         .list(PageRequest {
@@ -412,10 +411,15 @@ fn actual_native_owner_drops_refused_resume_and_commits_only_fresh_observed_root
             limit: 1
         })
         .is_err());
-    let resumed = state
-        .begin_selection()
+    assert!(state.begin_resume_selection(&preview).is_err());
+    let preview = state
+        .preview_workspace_session(&store, &app)
         .unwrap()
-        .finish_resume(&root, &store, &app, &preview.revision)
+        .unwrap();
+    let resumed = state
+        .begin_resume_selection(&preview)
+        .unwrap()
+        .finish_resume(&root)
         .unwrap();
     assert_ne!(resumed.root_id, first.root_id);
     assert_eq!(resumed.layout, layout());
@@ -839,18 +843,19 @@ fn full_native_owner_requires_closed_root_fresh_preview_and_new_history_referenc
             Some(changed),
         )
         .unwrap();
-    let preview = store.preview_workspace(&app).unwrap().unwrap();
-    assert!(state
-        .begin_selection()
-        .unwrap()
-        .finish_resume(&root, &store, &app, &preview.revision)
-        .is_err());
+    assert!(state.preview_workspace_session(&store, &app).is_err());
     state.close(initial.root_id.clone()).unwrap();
-    assert!(state
-        .begin_selection()
-        .unwrap()
-        .finish_resume(&root, &store, &app, &old_preview.revision)
+    assert!(store
+        .restore_workspace(
+            &app,
+            NativeCatalog::from_selected_root(&root).unwrap(),
+            &old_preview.revision
+        )
         .is_err());
+    let preview = state
+        .preview_workspace_session(&store, &app)
+        .unwrap()
+        .unwrap();
     assert!(state
         .list(PageRequest {
             root_id: initial.root_id.clone(),
@@ -860,9 +865,9 @@ fn full_native_owner_requires_closed_root_fresh_preview_and_new_history_referenc
         })
         .is_err());
     let resumed = state
-        .begin_selection()
+        .begin_resume_selection(&preview)
         .unwrap()
-        .finish_resume(&root, &store, &app, &preview.revision)
+        .finish_resume(&root)
         .unwrap();
     assert_ne!(resumed.root_id, initial.root_id);
     let left = &resumed.tab_sessions[0];
@@ -1322,16 +1327,18 @@ fn native_owner_preview_and_clear_are_closed_root_only_and_cancel_safe() {
         .preview_workspace_session(&store, &app)
         .unwrap()
         .unwrap();
-    let pending = state.begin_selection().unwrap();
+    let pending = state.begin_resume_selection(&preview).unwrap();
     assert!(state.preview_workspace_session(&store, &app).is_err());
     assert!(state.clear_workspace_session(&store, &app).is_err());
     drop(pending); // the trusted picker cancelled before any root or DB action
+    assert!(state.begin_resume_selection(&preview).is_err());
     assert_eq!(
         state
             .preview_workspace_session(&store, &app)
             .unwrap()
-            .unwrap(),
-        preview
+            .unwrap()
+            .summary(),
+        preview.summary()
     );
     assert_eq!(fs::read(app.join(RESUME_FILE)).unwrap(), bytes);
     state.clear_workspace_session(&store, &app).unwrap();
@@ -1339,11 +1346,108 @@ fn native_owner_preview_and_clear_are_closed_root_only_and_cancel_safe() {
         .preview_workspace_session(&store, &app)
         .unwrap()
         .is_none());
-    assert!(state
+    assert!(state.begin_resume_selection(&preview).is_err());
+}
+
+#[test]
+fn native_resume_preview_is_owner_bound_one_shot_and_invalidated_by_new_selection_or_external_write(
+) {
+    let f = Fixture::new();
+    let root = root(&f);
+    let app = f.0.join("app");
+    let store = ResumeStore::default();
+    let owner = NativeFileForgeState::default();
+    let foreign = NativeFileForgeState::default();
+    let cat = NativeCatalog::from_selected_root(&root).unwrap();
+    let (a, b) = nested(&cat);
+    let p = pane(vec![None, Some(a.clone()), Some(b.clone())], 1, vec![b, a]);
+    let save = |pane: PaneSession<EntryRef>| {
+        store
+            .save_workspace(
+                &app,
+                &cat,
+                layout(),
+                &[pane.clone(), pane.clone(), pane.clone()],
+                Some(pane),
+            )
+            .unwrap();
+    };
+    save(p.clone());
+    let bytes = fs::read(app.join(RESUME_FILE)).unwrap();
+    let old = owner
+        .preview_workspace_session(&store, &app)
+        .unwrap()
+        .unwrap();
+    let fresh = owner
+        .preview_workspace_session(&store, &app)
+        .unwrap()
+        .unwrap();
+    assert_eq!(old.summary(), fresh.summary()); // identical document, different preview generation
+    assert!(owner.begin_resume_selection(&old).is_err());
+    assert!(owner.begin_resume_selection(&fresh).is_err()); // stale attempt consumed pending state
+    let fresh = owner
+        .preview_workspace_session(&store, &app)
+        .unwrap()
+        .unwrap();
+    let other = foreign
+        .preview_workspace_session(&store, &app)
+        .unwrap()
+        .unwrap();
+    assert!(foreign.begin_resume_selection(&fresh).is_err());
+    assert!(foreign.begin_resume_selection(&other).is_err());
+    // An ordinary selection (even a cancellation) invalidates the preview.
+    drop(owner.begin_selection().unwrap());
+    assert!(owner.begin_resume_selection(&fresh).is_err());
+    let fresh = owner
+        .preview_workspace_session(&store, &app)
+        .unwrap()
+        .unwrap();
+    let selected = owner
         .begin_selection()
         .unwrap()
-        .finish_resume(&root, &store, &app, &preview.revision)
-        .is_err());
+        .finish(&root, None, &NativeScanState::default())
+        .unwrap();
+    owner.close(selected.root_id).unwrap();
+    assert!(owner.begin_resume_selection(&fresh).is_err());
+    let fresh = owner
+        .preview_workspace_session(&store, &app)
+        .unwrap()
+        .unwrap();
+    let picker = owner.begin_resume_selection(&fresh.clone()).unwrap();
+    assert!(owner.begin_selection().is_err());
+    assert!(owner.begin_resume_selection(&fresh).is_err());
+    drop(picker); // cancellation consumes only the witness, no DB writes
+    assert!(owner.begin_resume_selection(&fresh).is_err());
+    assert_eq!(fs::read(app.join(RESUME_FILE)).unwrap(), bytes);
+    let fresh = owner
+        .preview_workspace_session(&store, &app)
+        .unwrap()
+        .unwrap();
+    let picker = owner.begin_resume_selection(&fresh).unwrap();
+    let mut changed = p.clone();
+    changed.cursor = 2;
+    save(changed); // DB changed outside owner while the trusted picker is pending
+    let changed_bytes = fs::read(app.join(RESUME_FILE)).unwrap();
+    assert!(picker.finish_resume(&root).is_err());
+    assert!(owner.begin_resume_selection(&fresh).is_err());
+    assert_eq!(fs::read(app.join(RESUME_FILE)).unwrap(), changed_bytes);
+    let fresh = owner
+        .preview_workspace_session(&store, &app)
+        .unwrap()
+        .unwrap();
+    let resumed = owner
+        .begin_resume_selection(&fresh)
+        .unwrap()
+        .finish_resume(&root)
+        .unwrap();
+    assert_eq!(resumed.tab_sessions[0].cursor, 2);
+    assert_eq!(resumed.tab_sessions[0].favorites.len(), 2);
+    for favorite in &resumed.tab_sessions[0].favorites {
+        assert_eq!(favorite.root_id, resumed.root_id);
+        assert!(owner.inspect(favorite.clone()).is_ok());
+    }
+    owner.close(resumed.root_id).unwrap();
+    assert!(owner.begin_resume_selection(&fresh).is_err());
 }
 
 #[cfg(unix)]

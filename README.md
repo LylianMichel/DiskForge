@@ -4,12 +4,14 @@ Projet 07/31 — analyse et gestion locale du stockage. DiskForge aide à visual
 l'espace occupé, détecter les doublons et préparer des copies vérifiées. Stack :
 Rust, Tauri 2, React/TypeScript et SQLite.
 
-> **Candidat de validation cloud S5–S7, non publiable.** Le socle fonctionnel V0.4
-> a été intégré dans `main` ; la version technique des manifests reste `0.1.0`.
-> Les fonctionnalités et tests S5–S7 sont réunis ici dans une branche temporaire
-> de validation, distincte de `dev` et de `main`. Les gates manuels et la
-> décision de publication restent ouverts. Aucun tag V1.0 ni installateur
-> final n'est affirmé dans ce document.
+> **Candidat de validation non publiable (version technique 0.1.0).**
+> Les travaux S5–S7 historiques sont intégrés (PR #212 puis #214 vers main).
+> Ce relevé porte sur `dev` `21c4afa6225130fa34b628a776efb0c41d436c51`
+> (25/12/2026). La CI [#529](https://github.com/LylianMichel/DiskForge/actions/runs/51844649720)
+> est verte sur l'arbre exact, Linux et Windows ARM64 ; elle ne constitue pas
+> une validation de release. #39, #41–44 restent ouverts au relevé, et
+> les modules Ultimate non validés restent désactivés. Aucun tag, aucun
+> installateur final attesté, distribution non autorisée.
 
 ## Fonctionnalités et limites du socle vérifié
 
@@ -22,7 +24,7 @@ Rust, Tauri 2, React/TypeScript et SQLite.
 
 ### Fonctionnalités du candidat S5–S7 (validation finale en attente)
 
-| Fonction | Périmètre implémenté dans cette branche temporaire |
+| Fonction | Périmètre du candidat intégré |
 | --- | --- |
 | Bibliothèques de jeux | Lecture ciblée des manifestes Steam/Epic via sélection explicite, tailles déclarées et chemins non corroborés distingués ; classification conservatrice. Aucune migration autonome ni exécution de client. |
 | Comparaison de dossiers | Vérification de chemins relatifs, dossiers vides, tailles et SHA-256 en lecture seule ; refus des divergences ou entrées ambiguës. Aucune copie ni opération destructive de dossier. |
@@ -39,13 +41,16 @@ preuve de parcours utilisateur réel.
 ## Installation utilisateur — candidat en préparation
 
 La cible initiale est Windows 11 ; les architectures prévues pour les packages
-candidats sont **x64 et ARM64**. Seuls Linux (tests automatisés) et Windows ARM64
-(compilation et certains parcours natifs) disposent de preuves dans le socle
-ci-dessus. Aucun package x64 testé sur une installation propre n'est encore
-attesté par ce README.
+candidats sont **x64 et ARM64**. Linux et Windows ARM64 ont des preuves automatisées actuelles. Les packages
+NSIS x64/ARM64 historiques du [run 51473779895](https://github.com/LylianMichel/DiskForge/actions/runs/51473779895)
+ont passé l'installation, démarrage/arrêt, désinstallation et réinstallation
+sur runners Windows éphémères prééquipés (jeton admin). Ce n'est pas une
+installation propre sur compte standard ni un test des packages du commit
+actuel. #42 reste distinct ; [PR #532](https://github.com/LylianMichel/DiskForge/pull/532)
+est intégrée dans dev après deux replays hébergés réussis ([51844881239](https://github.com/LylianMichel/DiskForge/actions/runs/51844881239) et [51852592651](https://github.com/LylianMichel/DiskForge/actions/runs/51852592651)) sur x64/ARM64, sans établir une installation propre ni une restauration réelle.
 
 - L'exécutable ARM64 de test de la CI V0.4 n'est **pas** un installateur final.
-- Les futurs packages candidats ne seront pas signés tant qu'aucune procédure
+- Les packages candidats ne sont pas attestés signés tant qu'aucune procédure
   de signature n'a été validée. Vérifier origine, architecture et SHA-256 ;
   une empreinte publiée ne remplace pas une signature ni une décision de
   confiance. Ne désactiver aucune protection Windows.
@@ -108,8 +113,11 @@ cargo check --locked --manifest-path src-tauri/Cargo.toml
 npm run tauri build -- --no-bundle
 ```
 
-Les commandes de CI ci-dessus ont des preuves Linux/Windows ARM64 sur le
-socle, pas une garantie de fonctionnement sur toutes plateformes. Les
+Les commandes de build et vérification automatisée figurant dans la CI ont
+réussi sur Linux/Windows ARM64 au run #529. Node v22.24.0, Rust 1.101.0.
+`npm run dev` et `npm run tauri dev` sont des commandes de lancement de
+l'environnement de développement, pas une preuve de smoke sur ce commit.
+Ne pas assimiler test ancien, maquette ou commande documentée à un nouveau test. Les
 dépendances sont verrouillées par les fichiers `package-lock.json` et
 `Cargo.lock`. Voir [historique CI](docs/ci.md).
 
@@ -141,8 +149,10 @@ dépendances sont verrouillées par les fichiers `package-lock.json` et
    utiliser un rapport JSON/CSV comme instruction de restauration. Voir
    [contrat de restauration](docs/rapports-v0.9.md).
 
-Ces parcours S5/S6 font partie du candidat, mais leurs validations manuelles
-restent distinctes des tests automatisés. La démo web ne permet aucune
+Ces parcours S5/S6 ont des preuves historiques #34/#37/#40 sur données
+synthétiques ; ils doivent être rejoués sur la release candidate exacte
+si le périmètre est annoncé. Le déplacement effectif (suppression contrôlée
+de la source) n'est pas démontré. Voir [rapport #39](docs/validation-v0.9.md). La démo web ne permet aucune
 opération native.
 
 ### Démonstration avec des fichiers synthétiques sur Windows
@@ -174,8 +184,9 @@ Test-Path -LiteralPath $copied
 
 Recommencer vers la même destination : la collision doit être refusée, et
 les empreintes rester identiques. Ce scénario est un guide de reproduction
-du parcours #40 ; la validation E2E complète reste distincte des tests
-effectués sur V0.4. Ne pas débrancher un disque pendant une écriture et ne
+du parcours #40, historiquement validé sur Windows ARM64 (32 octets,
+SHA-256, source conservée et collision refusée), pas un nouveau test du
+candidat actuel. Ne pas débrancher un disque pendant une écriture et ne
 pas tester sur des fichiers personnels.
 
 ## Confidentialité, erreurs et limites
@@ -261,11 +272,14 @@ ni secrets, ni résultats de scans réels.
 - [Préparation du candidat et décision de version](docs/versioning-release-v1.md)
 
 Le fichier [LICENSE](LICENSE) du projet est actuellement vide ; il ne constitue
-pas une autorisation de réutilisation libre. Le propriétaire doit choisir la
-licence et approuver la distribution explicitement. Les notices des composants
+pas une autorisation de réutilisation libre. Le propriétaire a retenu tous droits réservés pour le moment ; aucune licence
+libre n'est accordée. Le choix de diffusion et les droits des tiers nécessitent
+une validation explicite. Les notices des composants
 Rust, npm, polices, icônes et ressources graphiques verrouillés doivent être
 recensées puis vérifiées avant release.
 
 ## Module HomeCloud (préparation)
 
-[Objectif, environnement et périmètre](docs/homecloud/README.md). Aucun serveur activé et aucun second desktop.
+[Objectif, environnement et périmètre](docs/homecloud/README.md). Aucun serveur public activé, aucun second desktop. Les modules FileForge,
+SyncForge et HomeCloud sont des candidats techniques désactivés, non inclus
+comme fonctionnalités validées de la release.
