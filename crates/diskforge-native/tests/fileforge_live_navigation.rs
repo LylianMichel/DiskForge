@@ -92,6 +92,89 @@ fn explicit_selection_real_unicode_listing_breadcrumb_and_reselection() {
     state.close(next.root_id.clone()).unwrap();
     assert!(state.list(page(&next.root_id, None)).is_err());
 }
+// Two fresh executables each create precisely their first catalogue and
+// first observed entry in their own synthetic fixture. No user path is
+// passed to a child; only the opaque synthetic reference crosses processes.
+#[test]
+fn fresh_processes_never_replay_an_old_root_reference() {
+    const CHILD: &str = "DISKFORGE_DFU106_ROOT_GENERATION_CHILD";
+    const OLD: &str = "DISKFORGE_DFU106_OLD_REFERENCE";
+    const MARKER: &str = "DFU106_SYNTHETIC_REFERENCE=";
+    if let Ok(mode) = std::env::var(CHILD) {
+        let f = Fixture::new();
+        fs::create_dir(f.0.join("folder-fixture")).unwrap();
+        let state = NativeFileForgeState::default();
+        let selected = state
+            .begin_selection()
+            .unwrap()
+            .finish(&f.0, None, &NativeScanState::default())
+            .unwrap();
+        let root = selected.root_id;
+        let entries = state.list(page(&root, None)).unwrap();
+        assert_eq!(entries.total, 1);
+        let reference = entries.items[0].entry_ref.clone();
+        assert!(state.inspect(reference.clone()).is_ok());
+        if mode == "issue" {
+            println!("{MARKER}{}", serde_json::to_string(&reference).unwrap());
+        } else {
+            assert_eq!(mode, "reject");
+            let previous: EntryReference =
+                serde_json::from_str(&std::env::var(OLD).unwrap()).unwrap();
+            // The local entry counter is deliberately identical. The scope
+            // ID must prevent interpretation of that ID in the fresh catalog.
+            assert_eq!(reference.id, previous.id);
+            assert_ne!(root, previous.root_id, "scope ID reused across processes");
+            assert!(state.inspect(previous.clone()).is_err());
+            assert!(state.list(page(&previous.root_id, None)).is_err());
+            assert!(state.list(page(&root, Some(previous))).is_err());
+            assert_eq!(state.list(page(&root, Some(reference))).unwrap().total, 0);
+            println!("DFU106_CROSS_PROCESS_STALE_REFERENCE_REFUSED");
+        }
+        state.close(root).unwrap();
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let run = |mode: &str, previous: Option<&str>| {
+        let mut command = std::process::Command::new(&exe);
+        command
+            .args([
+                "--exact",
+                "fresh_processes_never_replay_an_old_root_reference",
+                "--nocapture",
+            ])
+            .env(CHILD, mode)
+            .env_remove(OLD);
+        if let Some(previous) = previous {
+            command.env(OLD, previous);
+        }
+        command.output().unwrap()
+    };
+    let first = run("issue", None);
+    assert!(first.status.success(), "initial synthetic child failed");
+    let stdout = String::from_utf8(first.stdout).unwrap();
+    let payload = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix(MARKER))
+        .expect("child emitted synthetic reference");
+    let old: EntryReference = serde_json::from_str(payload).unwrap();
+    assert!(old.root_id.starts_with("root-"));
+    let second = run("reject", Some(payload));
+    if !second.status.success() {
+        let diagnostic = String::from_utf8_lossy(&second.stderr);
+        assert!(
+            !diagnostic.contains("scope ID reused across processes"),
+            "DFU106 regression: scope ID reused across independent processes"
+        );
+        panic!(
+            "fresh child rejected generation proof (child status {:?})",
+            second.status.code()
+        );
+    }
+    let stdout = String::from_utf8(second.stdout).unwrap();
+    assert!(stdout.contains("DFU106_CROSS_PROCESS_STALE_REFERENCE_REFUSED"));
+    println!("DFU106_CROSS_PROCESS_STALE_REFERENCE_REFUSED");
+}
+
 #[test]
 fn live_treemap_and_file_result_require_fresh_exact_root_and_open_only_parent() {
     let f = Fixture::new();

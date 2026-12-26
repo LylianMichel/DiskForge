@@ -83,7 +83,16 @@ test("FileForge : filtres accessibles et focus après fermeture d'onglet actif o
   await act(async()=>source.click());
   const destination=[...right.querySelectorAll("button")].find(b=>b.textContent.includes("Marquer ce panneau comme destination"));
   assert.ok(destination);
-  await act(async()=>destination.click());
+  destination.focus();
+  const escape=new dom.window.KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true});
+  await act(async()=>destination.dispatchEvent(escape));
+  assert.equal(escape.defaultPrevented,true);
+  assert.equal(destination.isConnected,false);
+  assert.equal(document.activeElement,source);
+  assert.doesNotMatch(document.querySelector('[aria-label="Intention de copie FileForge"]').textContent,/Intention marquée|Choisissez l’autre panneau/);
+  await act(async()=>source.click());
+  const newDestination=[...right.querySelectorAll("button")].find(b=>b.textContent.includes("Marquer ce panneau comme destination"));
+  await act(async()=>newDestination.click());
   assert.equal(document.activeElement.textContent,"Aller à la copie native");
   await close(2);
   assert.doesNotMatch(document.querySelector('[aria-label="Intention de copie FileForge"]').textContent,/Intention marquée/);

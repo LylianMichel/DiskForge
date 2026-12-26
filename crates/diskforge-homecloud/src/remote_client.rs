@@ -69,6 +69,35 @@ pub struct VerifiedDownload {
     pub size_bytes: u64,
     pub digest: Digest,
     pub bytes: Zeroizing<Vec<u8>>,
+    proof: ObservedDownloadProof,
+}
+impl VerifiedDownload {
+    /// Expected digest obtained from a separate authenticated metadata
+    /// request, not the digest header of the payload response.
+    pub fn independent_source_digest(&self) -> &Digest {
+        &self.proof.digest
+    }
+    pub fn observed_revision(&self) -> u64 {
+        self.proof.revision
+    }
+    pub fn observed_file(&self) -> &FileId {
+        &self.proof.file
+    }
+    pub fn observed_label(&self) -> &DisplayName {
+        &self.proof.label
+    }
+}
+struct VerifiedPayload {
+    digest: Digest,
+    bytes: Zeroizing<Vec<u8>>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ObservedDownloadProof {
+    file: FileId,
+    label: DisplayName,
+    revision: u64,
+    size_bytes: u64,
+    digest: Digest,
 }
 /// A consumed, bounded payload (memory or trusted asynchronous reader). The
 /// caller must acquire the source through an independently authorized native
@@ -448,7 +477,59 @@ fn upload_failure(error: ClientError) -> UploadError {
         other => UploadError::Rejected(other),
     }
 }
-fn verify_download(r: NetworkResponse, expected: u64) -> Result<VerifiedDownload, ClientError> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DownloadProofWire {
+    id: String,
+    label: String,
+    revision: u64,
+    size: u64,
+    sha256: String,
+}
+fn parse_download_proof(
+    body: &[u8],
+    selected: &RemoteFile,
+) -> Result<ObservedDownloadProof, ClientError> {
+    let wire: DownloadProofWire =
+        serde_json::from_slice(body).map_err(|_| ClientError::Protocol)?;
+    let file = FileId::new(&wire.id).map_err(|_| ClientError::Protocol)?;
+    let label = DisplayName::new(&wire.label).map_err(|_| ClientError::Protocol)?;
+    let digest = Digest::new(&wire.sha256).map_err(|_| ClientError::Integrity)?;
+    if file != selected.id
+        || label != selected.label
+        || Some(wire.size) != selected.size_bytes
+        || wire.size > MAX_FILE as u64
+        || wire.revision == 0
+        || wire.revision > diskforge_domain::syncforge::sync_contract::MAX_SAFE_INTEGER
+    {
+        return Err(ClientError::Integrity);
+    }
+    Ok(ObservedDownloadProof {
+        file,
+        label,
+        revision: wire.revision,
+        size_bytes: wire.size,
+        digest,
+    })
+}
+
+fn bind_download_proof(
+    payload: VerifiedPayload,
+    proof: ObservedDownloadProof,
+) -> Result<VerifiedDownload, ClientError> {
+    // The transport response must match a prior independent metadata
+    // observation. A valid header/hash pair alone is insufficient.
+    if payload.digest != proof.digest || payload.bytes.len() as u64 != proof.size_bytes {
+        return Err(ClientError::Integrity);
+    }
+    Ok(VerifiedDownload {
+        size_bytes: proof.size_bytes,
+        digest: payload.digest,
+        bytes: payload.bytes,
+        proof,
+    })
+}
+fn verify_download(r: NetworkResponse, expected: u64) -> Result<VerifiedPayload, ClientError> {
     if one(&r.headers, "content-type")? != "application/octet-stream"
         || r.body.len() as u64 != expected
     {
@@ -459,8 +540,7 @@ fn verify_download(r: NetworkResponse, expected: u64) -> Result<VerifiedDownload
     if digest.as_str() != encode_hex(&Sha256::digest(&r.body)).as_str() {
         return Err(ClientError::Integrity);
     }
-    Ok(VerifiedDownload {
-        size_bytes: expected,
+    Ok(VerifiedPayload {
         digest,
         bytes: r.body,
     })
@@ -905,15 +985,30 @@ impl HomeCloudClient {
     }
 
     pub async fn download(&mut self, file: &FileId) -> Result<VerifiedDownload, ClientError> {
-        let expected = self
+        let selected = self
             .session
             .as_ref()
             .and_then(|s| s.files.get(file))
-            .and_then(|row| row.size_bytes)
+            .filter(|row| row.size_bytes.is_some())
+            .cloned()
             .ok_or(ClientError::Refused)?;
         let result = async {
             let session = self.session.as_ref().ok_or(ClientError::Refused)?;
-            let path = format!("/v1/files/{}", file.as_str());
+            let meta_path = format!("/v1/files/{}/proof", file.as_str());
+            let metadata = self
+                .request(
+                    Method::GET,
+                    &meta_path,
+                    Some(&*session.bearer),
+                    Zeroizing::new(vec![]),
+                    BodyFormat::Empty,
+                    StatusCode::OK,
+                    MAX_JSON,
+                )
+                .await?;
+            Self::json_response(&metadata)?;
+            let proof = parse_download_proof(&metadata.body, &selected)?;
+            let path = format!("/v1/files/{}/revision/{}", file.as_str(), proof.revision);
             let r = self
                 .request(
                     Method::GET,
@@ -922,10 +1017,11 @@ impl HomeCloudClient {
                     Zeroizing::new(vec![]),
                     BodyFormat::Empty,
                     StatusCode::OK,
-                    expected as usize,
+                    proof.size_bytes as usize,
                 )
                 .await?;
-            verify_download(r, expected)
+            let payload = verify_download(r, proof.size_bytes)?;
+            bind_download_proof(payload, proof)
         }
         .await;
         self.guard(result)
@@ -1156,6 +1252,50 @@ mod tests {
         assert!(HomeCloudClient::new("127.0.0.1:0".parse().unwrap(), b"", true).is_err());
         assert!(HomeCloudClient::new("127.0.0.1:443".parse().unwrap(), b"invalid", true).is_err());
     }
+    #[test]
+    fn independent_download_proof_rejects_consistent_wrong_payload_or_selection() {
+        let selected = RemoteFile {
+            id: FileId::new("one").unwrap(),
+            label: DisplayName::new("safe.txt").unwrap(),
+            size_bytes: Some(3),
+        };
+        let expected = encode_hex(&Sha256::digest(b"abc"));
+        let wrong = encode_hex(&Sha256::digest(b"abd"));
+        let body = format!(
+            r#"{{"id":"one","label":"safe.txt","revision":1,"size":3,"sha256":"{}"}}"#,
+            expected.as_str()
+        );
+        let proof = parse_download_proof(body.as_bytes(), &selected).unwrap();
+        let other_payload = VerifiedPayload {
+            digest: Digest::new(wrong.as_str()).unwrap(),
+            bytes: Zeroizing::new(b"abd".to_vec()),
+        };
+        assert!(matches!(
+            bind_download_proof(other_payload, proof.clone()),
+            Err(ClientError::Integrity)
+        ));
+        let good = VerifiedPayload {
+            digest: Digest::new(expected.as_str()).unwrap(),
+            bytes: Zeroizing::new(b"abc".to_vec()),
+        };
+        let verified = bind_download_proof(good, proof).unwrap();
+        assert_eq!(verified.observed_file(), &selected.id);
+        assert_eq!(verified.observed_label(), &selected.label);
+        assert_eq!(verified.observed_revision(), 1);
+        assert_eq!(
+            verified.independent_source_digest().as_str(),
+            expected.as_str()
+        );
+        for bad in [
+            body.replace(r#""revision":1"#, r#""revision":0"#),
+            body.replace(r#""id":"one""#, r#""id":"two""#),
+            body.replace(r#""label":"safe.txt""#, r#""label":"../private""#),
+            body.replace(r#""size":3"#, r#""size":4"#),
+        ] {
+            assert!(parse_download_proof(bad.as_bytes(), &selected).is_err());
+        }
+    }
+
     #[test]
     fn download_response_integrity_and_status_refusal() {
         fn response(data: &[u8], hash: &str) -> NetworkResponse {
