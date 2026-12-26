@@ -398,6 +398,29 @@ async fn case(fixture: &Fixture, fault: Fault) -> Result<VerifiedReceive, Receiv
     .unwrap();
     let cancel = AtomicBool::new(false);
     let data = Zeroizing::new(vec![25; CHUNK + 17]);
+    // Assemble the expected receiver binding independently of the
+    // returned VerifiedReceive. The sender-side authenticated receipt
+    // yields the same canonical direction context. The expected source
+    // hash is independently calculated from the untouched fixture bytes.
+    let independent_plan = plan(&data, Fault::None);
+    let historical_expected = HistoricalBinding {
+        pair: DeviceBinding {
+            pairing_nonce: nonce,
+            local_pin: fixture.pin("server"),
+            peer_pin: fixture.pin("client"),
+        },
+        epoch: 7,
+        scope,
+        intent: Intent::ReceiveIntoDirectory,
+        source: [51; 32],
+        version: 1,
+        total: data.len(),
+        quota: MAX_BYTES,
+        plan_digest: independent_plan.digest(),
+        independent_source_sha256: Sha256::digest(&data[..]).into(),
+        context_sha256: Sha256::digest(context(&client.receipt, false, scope, &independent_plan))
+            .into(),
+    };
     let (result, sender) = tokio::join!(
         receive(
             server,
@@ -425,9 +448,11 @@ async fn case(fixture: &Fixture, fault: Fault) -> Result<VerifiedReceive, Receiv
         assert_eq!(&proof.bytes[..], &data[..]);
         let expected: [u8; 32] = Sha256::digest(&data[..]).into();
         assert_eq!(proof.digest, expected);
-        assert_eq!(proof.source, [51; 32]);
-        assert_eq!(proof.version, 1);
-        assert!(proof.scope == scope);
+        assert!(proof.binding == historical_expected);
+        assert_eq!(
+            proof.check_historical_evidence(&historical_expected),
+            Ok(())
+        );
     }
     let observed = owner.lock().unwrap().policy.observe(
         Request {
@@ -444,6 +469,28 @@ async fn case(fixture: &Fixture, fault: Fault) -> Result<VerifiedReceive, Receiv
         scope,
     );
     assert_eq!(observed, Err(Refusal::RevokedOrUnknown));
+    if fault == Fault::None {
+        // Historical consistency survives the observed tombstone, but
+        // does not change it. This is intentionally a read-only check.
+        let proof = result.as_ref().unwrap();
+        assert_eq!(
+            proof.check_historical_evidence(&historical_expected),
+            Ok(())
+        );
+        assert_eq!(
+            owner.lock().unwrap().policy.observe(
+                Request {
+                    binding: historical_expected.pair,
+                    scope,
+                    epoch: historical_expected.epoch,
+                    request_nonce: [97; 32],
+                    intent: Intent::ReceiveIntoDirectory,
+                },
+                scope,
+            ),
+            Err(Refusal::RevokedOrUnknown)
+        );
+    }
     result
 }
 
@@ -477,6 +524,118 @@ async fn dormant_coordinator_actual_tls_success_and_boundary_refusals() {
     ] {
         assert!(matches!(case(&fixture, fault).await, Err(actual) if actual == expected));
     }
+}
+
+#[tokio::test]
+async fn historical_binding_refuses_other_successful_tls_attempt_and_plan_mutations() {
+    let fixture = Fixture::new();
+    let mut first = case(&fixture, Fault::None).await.unwrap();
+    let second = case(&fixture, Fault::None).await.unwrap();
+    // Two actual, independently paired channels carried identical bytes.
+    // The historical proof is not interchangeable merely because SHA-256,
+    // source, peer pins, byte count and scope are the same.
+    assert_eq!(&first.bytes[..], &second.bytes[..]);
+    assert_eq!(first.digest, second.digest);
+    assert_ne!(
+        first.binding.pair.pairing_nonce,
+        second.binding.pair.pairing_nonce
+    );
+    assert_ne!(first.binding.context_sha256, second.binding.context_sha256);
+    assert_eq!(
+        first.check_historical_evidence(&second.binding),
+        Err(ReceiveError::Binding)
+    );
+    assert_eq!(
+        second.check_historical_evidence(&first.binding),
+        Err(ReceiveError::Binding)
+    );
+
+    let actual = first.binding;
+    // Each mismatch isolates exactly one committed field, including the
+    // context digest and scope ceiling. Rejection never changes the
+    // sealed historical binding or constitutes an authority check.
+    let mut changed = Vec::new();
+    let mut value = actual;
+    value.pair.pairing_nonce[0] ^= 1;
+    changed.push(value);
+    let mut value = actual;
+    value.pair.local_pin[0] ^= 1;
+    changed.push(value);
+    let mut value = actual;
+    value.pair.peer_pin[0] ^= 1;
+    changed.push(value);
+    let mut value = actual;
+    value.epoch += 1;
+    changed.push(value);
+    let mut value = actual;
+    value.scope.share[0] ^= 1;
+    changed.push(value);
+    let mut value = actual;
+    value.scope.share_generation += 1;
+    changed.push(value);
+    let mut value = actual;
+    value.scope.directory[0] ^= 1;
+    changed.push(value);
+    let mut value = actual;
+    value.scope.directory_generation += 1;
+    changed.push(value);
+    let mut value = actual;
+    value.scope.maximum.metadata = !value.scope.maximum.metadata;
+    changed.push(value);
+    let mut value = actual;
+    value.scope.maximum.send = !value.scope.maximum.send;
+    changed.push(value);
+    let mut value = actual;
+    value.scope.maximum.receive = !value.scope.maximum.receive;
+    changed.push(value);
+    let mut value = actual;
+    value.intent = Intent::SendFromDirectory;
+    changed.push(value);
+    let mut value = actual;
+    value.source[0] ^= 1;
+    changed.push(value);
+    let mut value = actual;
+    value.version += 1;
+    changed.push(value);
+    let mut value = actual;
+    value.total -= 1;
+    changed.push(value);
+    let mut value = actual;
+    value.quota -= 1;
+    changed.push(value);
+    let mut value = actual;
+    value.plan_digest[0] ^= 1;
+    changed.push(value);
+    let mut value = actual;
+    value.independent_source_sha256[0] ^= 1;
+    changed.push(value);
+    let mut value = actual;
+    value.context_sha256[0] ^= 1;
+    changed.push(value);
+    assert_eq!(changed.len(), 19);
+    for expected in changed {
+        assert_eq!(
+            first.check_historical_evidence(&expected),
+            Err(ReceiveError::Binding)
+        );
+    }
+    assert_eq!(first.check_historical_evidence(&actual), Ok(()));
+
+    // Inject in-memory corruption solely in this fixture. Matching
+    // historical metadata cannot conceal altered retained bytes/length.
+    first.bytes[0] ^= 1;
+    assert_eq!(
+        first.check_historical_evidence(&actual),
+        Err(ReceiveError::Integrity)
+    );
+    first.bytes[0] ^= 1;
+    assert_eq!(first.check_historical_evidence(&actual), Ok(()));
+    first.bytes.pop();
+    assert_eq!(
+        first.check_historical_evidence(&actual),
+        Err(ReceiveError::Integrity)
+    );
+    assert_eq!(second.check_historical_evidence(&second.binding), Ok(()));
 }
 
 #[test]
