@@ -3,6 +3,7 @@ pub mod directory_compare;
 pub mod fileforge;
 pub mod fileforge_edits;
 pub mod fileforge_queue;
+pub mod fileforge_resume;
 pub mod fileforge_search;
 pub mod fileforge_session;
 pub mod games_discovery;
