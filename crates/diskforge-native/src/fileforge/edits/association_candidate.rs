@@ -3,6 +3,7 @@
 //! OS association, shell execution, content export or snapshot is introduced.
 //! The proof deliberately remains BlockedUntilNativeAssociationProof.
 mod handler_observation;
+mod native_reader_observation;
 mod trusted_reader_policy;
 
 use super::*;
