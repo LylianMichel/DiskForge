@@ -367,3 +367,178 @@ fn p14_023_verified_input_cancel_and_late_collision_never_overwrite() {
     assert!(rows[0].error.is_some());
     assert!(rows[0].partial_name.is_some());
 }
+
+#[cfg(target_os = "linux")]
+mod authenticated_pipe {
+    use super::*;
+    use std::io::Read;
+    use std::os::{fd::FromRawFd, unix::fs::FileTypeExt};
+
+    fn fixture_pipe_reader(variable: &str) -> std::fs::File {
+        assert_eq!(
+            std::env::var("DF_SYNC_PIPE_FIXTURE").as_deref(),
+            Ok("hosted-v1")
+        );
+        let fd: u32 = std::env::var(variable).unwrap().parse().unwrap();
+        assert!((3..=1024).contains(&fd));
+        let descriptor = format!("/proc/self/fd/{fd}");
+        assert!(std::fs::read_link(&descriptor)
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("pipe:["));
+        assert!(std::fs::metadata(&descriptor)
+            .unwrap()
+            .file_type()
+            .is_fifo());
+        // SAFETY: pass_fds gives this child sole ownership of the checked
+        // inherited pipe descriptor. The caller verifies distinct descriptors
+        // and consumes each exactly once. No other File owns this handle.
+        let file = unsafe { std::fs::File::from_raw_fd(fd as i32) };
+        assert!(file.metadata().unwrap().file_type().is_fifo());
+        file
+    }
+
+    fn consume_fixture(expect_publish: bool) {
+        assert_ne!(
+            std::env::var("DF_SYNC_DATA_FD")
+                .unwrap()
+                .parse::<u32>()
+                .unwrap(),
+            std::env::var("DF_SYNC_COMMIT_FD")
+                .unwrap()
+                .parse::<u32>()
+                .unwrap()
+        );
+        let mut original = vec![b'd'; FIXTURE_MAX_BLOCK_BYTES as usize];
+        original.extend_from_slice(b"fixed synthetic pipe fixture");
+        let source = source_fixture(&original);
+        let observed = source.dir().read(SOURCE).unwrap();
+        let expected = Expected::from_source(&observed);
+        let destination = Fixture::new();
+        let journal_fixture = Fixture::new();
+        let mut received = Vec::new();
+        fixture_pipe_reader("DF_SYNC_DATA_FD")
+            .take(original.len() as u64 + 1)
+            .read_to_end(&mut received)
+            .unwrap();
+        let cancel = CancellationToken::default();
+        let checked = expected.verify(&received, OWNER_ELIGIBLE, true, &cancel);
+        // Owner fixture is local and independent; the supervisor's token
+        // attests only that the exact producer test finished successfully.
+        // Neither the pipe nor token grants any native runtime authority.
+        let mut commit = Vec::new();
+        fixture_pipe_reader("DF_SYNC_COMMIT_FD")
+            .take(2)
+            .read_to_end(&mut commit)
+            .unwrap();
+        let candidate = match (checked, commit.as_slice()) {
+            (Ok(data), [0x71]) => Some(data),
+            _ => None,
+        };
+        assert_eq!(candidate.is_some(), expect_publish);
+        assert_empty(&destination);
+        assert_empty(&journal_fixture);
+        if let Some(data) = candidate {
+            let path = journal_fixture.0.join("homecloud-restore-journal.sqlite3");
+            let journal = journal::RemoteRestoreJournal::fixture_create_new(&path).unwrap();
+            let receipt = publish(data, &destination, &journal, &cancel, || true).unwrap();
+            assert_eq!(receipt.size_bytes, original.len() as u64);
+            let final_bytes = destination.dir().read(OUTPUT).unwrap();
+            assert_eq!(final_bytes, original);
+            assert_eq!(digest(&final_bytes), expected.whole);
+            assert!(destination.dir().symlink_metadata(PART_NAME).is_err());
+            drop(journal);
+            let rows = journal::RemoteRestoreJournal::fixture_read_rows(&path).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].status, "published");
+        } else {
+            assert_empty(&destination);
+            assert_empty(&journal_fixture);
+        }
+        assert_source(&source, &original);
+    }
+
+    #[test]
+    #[ignore = "isolated hosted pipe supervisor only"]
+    fn dfu_020_verified_pipe_publishes_only_fixed_fixture() {
+        consume_fixture(true);
+    }
+
+    #[test]
+    #[ignore = "isolated hosted pipe supervisor only"]
+    fn dfu_020_invalid_pipe_never_publishes() {
+        consume_fixture(false);
+    }
+}
+
+#[test]
+fn p14_024_fresh_verified_retry_preserves_old_partial_and_source() {
+    let mut original = vec![b'a'; FIXTURE_MAX_BLOCK_BYTES as usize];
+    original.extend_from_slice(b"fresh retry tail");
+    let source = source_fixture(&original);
+    let observed = source.dir().read(SOURCE).unwrap();
+    let expected = Expected::from_source(&observed);
+
+    let abandoned = Fixture::new();
+    let abandoned_journal = Fixture::new();
+    let abandoned_path = abandoned_journal
+        .0
+        .join("homecloud-restore-journal.sqlite3");
+    let journal = journal::RemoteRestoreJournal::fixture_create_new(&abandoned_path).unwrap();
+    let cancel = CancellationToken::default();
+    let checked = expected
+        .verify(&original, OWNER_ELIGIBLE, true, &cancel)
+        .unwrap();
+    let dir = abandoned.dir();
+    assert!(matches!(
+        publish(checked, &abandoned, &journal, &cancel, || {
+            if dir
+                .symlink_metadata(PART_NAME)
+                .is_ok_and(|meta| meta.len() >= BLOCK_BYTES as u64)
+            {
+                cancel.cancel();
+            }
+            true
+        }),
+        Err(RestoreFailure::OutcomeUnconfirmed)
+    ));
+    let old_partial = dir.read(PART_NAME).unwrap();
+    assert!(!old_partial.is_empty() && old_partial.len() < original.len());
+    assert_eq!(old_partial, original[..old_partial.len()]);
+    assert!(dir.symlink_metadata(OUTPUT).is_err());
+    drop(journal);
+
+    // Independent owner confirmation and fresh fixture plan. No reuse of,
+    // cleanup of, or authorization from the abandoned partial.
+    let retry = Fixture::new();
+    let retry_journal = Fixture::new();
+    assert_empty(&retry);
+    assert_empty(&retry_journal);
+    let cancel = CancellationToken::default();
+    let retry_bytes = source.dir().read(SOURCE).unwrap();
+    let checked = expected
+        .verify(&retry_bytes, OWNER_ELIGIBLE, true, &cancel)
+        .unwrap();
+    let retry_path = retry_journal.0.join("homecloud-restore-journal.sqlite3");
+    let journal = journal::RemoteRestoreJournal::fixture_create_new(&retry_path).unwrap();
+    let receipt = publish(checked, &retry, &journal, &cancel, || true).unwrap();
+    assert_eq!(receipt.size_bytes, original.len() as u64);
+    let published = retry.dir().read(OUTPUT).unwrap();
+    assert_eq!(published, original);
+    assert_eq!(digest(&published), expected.whole);
+    assert!(retry.dir().symlink_metadata(PART_NAME).is_err());
+    assert_eq!(dir.read(PART_NAME).unwrap(), old_partial);
+    assert!(dir.symlink_metadata(OUTPUT).is_err());
+    assert_source(&source, &original);
+    drop(journal);
+
+    let old_rows = journal::RemoteRestoreJournal::fixture_read_rows(&abandoned_path).unwrap();
+    let new_rows = journal::RemoteRestoreJournal::fixture_read_rows(&retry_path).unwrap();
+    assert_eq!(old_rows.len(), 1);
+    assert_ne!(old_rows[0].status, "published");
+    assert!(old_rows[0].partial_name.is_some());
+    assert_eq!(new_rows.len(), 1);
+    assert_eq!(new_rows[0].status, "published");
+    assert_eq!(new_rows[0].copied_bytes, original.len() as u64);
+    assert!(new_rows[0].partial_name.is_none());
+}

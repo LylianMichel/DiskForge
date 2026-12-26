@@ -2226,3 +2226,131 @@ async fn typed_reader_upload_tls_bounds_eof_hash_cancel_and_acl() {
         .unwrap();
     assert_eq!(restored, bytes);
 }
+
+// Exercise the global admission boundary through the actual accepted peer
+// socket. All addresses are IPv4 loopback; a caller cannot supply an
+// external source or destination. The malformed login carries no credential.
+async fn global_admission_fixture_request(
+    trusted: &TlsConnector,
+    address: SocketAddr,
+    peer_octet: u8,
+    auth: bool,
+    withhold: bool,
+) -> Reply {
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    use tokio::net::TcpSocket;
+
+    assert_eq!(address.ip(), Ipv4Addr::LOCALHOST);
+    assert_ne!(address.port(), 0);
+    assert!((2..=7).contains(&peer_octet));
+    assert!(!withhold || auth);
+    let source = Ipv4Addr::new(127, 0, 0, peer_octet);
+    let socket = TcpSocket::new_v4().unwrap();
+    socket
+        .bind(SocketAddr::V4(SocketAddrV4::new(source, 0)))
+        .unwrap();
+    let tcp = timeout(Duration::from_secs(8), socket.connect(address))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tcp.local_addr().unwrap().ip(), source);
+    assert_eq!(tcp.peer_addr().unwrap(), address);
+    let mut tls = timeout(
+        Duration::from_secs(8),
+        trusted.connect(ServerName::try_from("127.0.0.1").unwrap(), tcp),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let message = if auth {
+        format!(
+            "POST /v1/login HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 8\r\nForwarded: for=192.0.2.240\r\nX-Forwarded-For: 192.0.2.241\r\n\r\n"
+        )
+    } else {
+        format!(
+            "GET /v1/health HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+        )
+    };
+    tls.write_all(message.as_bytes()).await.unwrap();
+    if auth && !withhold {
+        tls.write_all(b"not-json").await.unwrap();
+    }
+    tls.flush().await.unwrap();
+    timeout(Duration::from_secs(8), read_reply(tls))
+        .await
+        .expect("fixture admission must not wait for withheld body")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn actual_https_global_auth_budget_from_distinct_loopback_peers() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
+    let fixture = Fixture::new();
+    let root = fixture.dir("store");
+    let certificates = certs(&fixture);
+    let store = DurableService::initialize(&root).unwrap();
+    let server = LoopbackServer::bind(
+        store,
+        &certificates.join("server.pem"),
+        &certificates.join("server.key"),
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    let trusted = connector(Some(&certificates.join("ca.pem")));
+    let limited = |reply: Reply| {
+        assert_eq!(reply.status, 429);
+        let headers = reply.headers.to_ascii_lowercase();
+        assert!(headers.lines().any(|line| line == "retry-after: 60"));
+        assert!(headers
+            .lines()
+            .any(|line| line == "cache-control: no-store"));
+        assert!(reply.body.is_empty());
+    };
+    // Finish within one 60-second limiter window. Only two requests
+    // are concurrent (the actual listener cap is four); server capacity
+    // is not being stress tested or treated as a rate-limiter refusal.
+    timeout(Duration::from_secs(40), async {
+        let mut global_count = 0;
+        for peer in 2..=6 {
+            let mut peer_count = 0;
+            let mut peer_limited = 0;
+            for _ in 0..4 {
+                let (a, b) = tokio::join!(
+                    global_admission_fixture_request(&trusted, address, peer, true, false),
+                    global_admission_fixture_request(&trusted, address, peer, true, false),
+                );
+                for response in [a, b] {
+                    match response.status {
+                        400 => peer_count += 1,
+                        429 => {
+                            limited(response);
+                            peer_limited += 1;
+                        }
+                        status => panic!("unexpected admission fixture status {status}"),
+                    }
+                }
+            }
+            assert_eq!(peer_count, 6);
+            assert_eq!(peer_limited, 2);
+            global_count += peer_count;
+        }
+        assert_eq!(global_count, 30);
+        // This peer has never made an authentication request. The global
+        // bucket, not its individual bucket, must reject its first request
+        // before any declared login-body bytes are transmitted.
+        limited(global_admission_fixture_request(&trusted, address, 7, true, true).await);
+        for peer in [2, 7] {
+            let health =
+                global_admission_fixture_request(&trusted, address, peer, false, false).await;
+            assert_eq!(health.status, 200);
+        }
+    })
+    .await
+    .expect("fixture must complete inside the fixed admission window");
+    assert!(tx.send(()).is_ok());
+    task.await.unwrap().unwrap();
+    // There are no accounts, payloads or published data in this fixture.
+    assert_eq!(fs::read_dir(root.join("blobs")).unwrap().count(), 0);
+}
