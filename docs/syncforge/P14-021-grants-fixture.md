@@ -36,10 +36,38 @@ ou clé n'est conservé. Son Debug ne montre que la révision.
   et la révocation. Les valeurs d'un renderer ou du pair distant ne suffisent pas.
 
 Les tests purs utilisent un reçu **fixture explicite**, disponible uniquement
-sous `#[cfg(test)]`, pour tester la politique et les refus ; le vrai échange
-TLS demeure testé séparément dans `tests/sync_pairing_tls.rs`. Aucun transfert
+sous `#[cfg(test)]`, pour tester la politique et les refus ; le vrai échange TLS et la composition
+avec le grant sont testés dans `tests/sync_pairing_tls.rs` ci-dessous. Aucun transfert
 ni dossier réel n'est testé dans ce module. Le mock de transport S17/18 reste
 intact et aucun droit de système de fichiers n'est ajouté.
 
 **PENDING :** contrôle d'intégration transport authentifié, adaptation UX/OS,
 preuves sur deux machines et critères de #158/#157 avant toute clôture.
+
+
+## Complément : révocation anticipée et composition avec un vrai reçu TLS
+
+Le registre conserve maintenant un tombstone même si le propriétaire
+révoque le nonce avant l'enregistrement de son futur grant. Un reçu
+authentique arrivant plus tard ne peut donc plus ouvrir de grant.
+Le plafond de 256 nonces/tombstones reste strict ; si une nouvelle
+révocation à pleine capacité ne peut être mémorisée, la session est
+scellée et tous ses grants sont invalidés. Aucun nonce n'est évincé,
+aucun changement d'epoch ne réactive une session scellée. Le plafond
+distinct de 32 grants actifs et la limite de requêtes sont testés.
+
+Le test d'intégration Linux `p14_021_actual_tls_receipts_into_distinct_owner_grants`
+réutilise les certificats temporaires et l'échange TLS 1.3 mutuel réel
+sur duplex mémoire du moteur #158. Il transmet ses vrais `PairingReceipt`
+au candidat #159 ; deux empreintes de pair différentes et deux dossiers
+opaques indépendants vérifient les décisions distinctes, le refus
+d'absence de consentement, de reçu inversé, d'accès croisé, de mauvais
+sens et de génération modifiée. Rejeu du nonce après révocation,
+révocation avant enregistrement d'un reçu TLS authentique, expiration de
+l'approbation propriétaire et epoch périmé sont aussi exercés.
+Les confirmations propriétaire et les dossiers sont explicitement
+des fixtures : aucun accès ni chemin natif et aucune interaction
+utilisateur ne sont revendiqués. Le test ne crée aucun réseau LAN,
+socket de transport opérationnel, IPC ni service. La preuve réelle
+d'appairage TCP loopback #158 reste distincte et les gates #157/#158
+restent à valider avant clôture de #159.

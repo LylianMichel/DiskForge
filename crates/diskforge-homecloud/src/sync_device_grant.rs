@@ -180,6 +180,7 @@ pub struct GrantPolicy {
     epoch: u64,
     spent: HashSet<Id>,
     grants: HashMap<Id, Grant>,
+    sealed: bool,
 }
 
 impl GrantPolicy {
@@ -191,6 +192,7 @@ impl GrantPolicy {
             epoch,
             spent: HashSet::new(),
             grants: HashMap::new(),
+            sealed: false,
         })
     }
 
@@ -204,6 +206,9 @@ impl GrantPolicy {
         approval: OwnerApproval,
         current_scope: DirectoryScope,
     ) -> Result<(), Refusal> {
+        if self.sealed {
+            return Err(Refusal::LimitReached);
+        }
         if approval.epoch != self.epoch || receipt.revision() != self.epoch {
             return Err(Refusal::StaleEpoch);
         }
@@ -242,11 +247,34 @@ impl GrantPolicy {
         Ok(())
     }
 
-    pub fn revoke(&mut self, pairing_nonce: Id) {
+    /// Trusted owner cancellation, including an approval/receipt that has
+    /// not reached register yet. Keep a tombstone even when no grant exists.
+    /// If this bounded ledger is full, seal the entire session and drop all
+    /// grants instead of silently forgetting a revocation. No fresh owner
+    /// session may reuse an old pairing challenge.
+    pub fn revoke(&mut self, pairing_nonce: Id) -> Result<(), Refusal> {
+        if self.sealed {
+            return Err(Refusal::LimitReached);
+        }
+        if pairing_nonce == [0; 32] {
+            return Err(Refusal::InvalidScope);
+        }
+        if !self.spent.contains(&pairing_nonce) {
+            if self.spent.len() >= MAX_PAIRINGS {
+                self.sealed = true;
+                self.grants.clear();
+                return Err(Refusal::LimitReached);
+            }
+            self.spent.insert(pairing_nonce);
+        }
         self.grants.remove(&pairing_nonce);
+        Ok(())
     }
 
     pub fn advance_epoch(&mut self, epoch: u64) -> Result<(), Refusal> {
+        if self.sealed {
+            return Err(Refusal::LimitReached);
+        }
         if !valid_epoch(epoch) || epoch <= self.epoch {
             return Err(Refusal::StaleEpoch);
         }
@@ -264,6 +292,9 @@ impl GrantPolicy {
         request: Request,
         current_scope: DirectoryScope,
     ) -> Result<Eligibility, Refusal> {
+        if self.sealed {
+            return Err(Refusal::LimitReached);
+        }
         if request.epoch != self.epoch {
             return Err(Refusal::StaleEpoch);
         }
@@ -519,7 +550,7 @@ mod tests {
             Ok(Eligibility::EligibleCandidateOnly)
         );
         assert_eq!(policy.observe(request(), scope()), Err(Refusal::Replayed));
-        policy.revoke(binding().pairing_nonce);
+        policy.revoke(binding().pairing_nonce).unwrap();
         assert_eq!(
             policy.observe(request(), scope()),
             Err(Refusal::RevokedOrUnknown)
@@ -583,4 +614,104 @@ mod tests {
             Err(Refusal::LimitReached)
         );
     }
+
+    fn bound_binding(number: usize) -> DeviceBinding {
+        let mut nonce = [0; 32];
+        nonce[..8].copy_from_slice(&(number as u64).to_be_bytes());
+        DeviceBinding {
+            pairing_nonce: nonce,
+            ..binding()
+        }
+    }
+
+    #[test]
+    fn p14_021_pre_registration_revocation_refuses_late_receipt() {
+        let mut policy = GrantPolicy::new(7).unwrap();
+        let pending = receipt(binding(), 7);
+        let owner = approval(binding(), scope(), 7);
+        policy.revoke(binding().pairing_nonce).unwrap();
+        policy.revoke(binding().pairing_nonce).unwrap();
+        assert_eq!(policy.spent.len(), 1);
+        assert!(policy.grants.is_empty());
+        assert_eq!(
+            policy.register(pending, owner, scope()),
+            Err(Refusal::Replayed)
+        );
+        policy.advance_epoch(8).unwrap();
+        assert_eq!(
+            policy.register(
+                receipt(binding(), 8),
+                approval(binding(), scope(), 8),
+                scope()
+            ),
+            Err(Refusal::Replayed)
+        );
+    }
+
+    #[test]
+    fn p14_021_active_grants_and_pairing_tombstones_are_bounded() {
+        let mut policy = GrantPolicy::new(7).unwrap();
+        for n in 1..=MAX_ACTIVE {
+            let b = bound_binding(n);
+            policy
+                .register(receipt(b, 7), approval(b, scope(), 7), scope())
+                .unwrap();
+        }
+        let extra = bound_binding(MAX_ACTIVE + 1);
+        assert_eq!(
+            policy.register(receipt(extra, 7), approval(extra, scope(), 7), scope()),
+            Err(Refusal::LimitReached)
+        );
+        assert_eq!(policy.grants.len(), MAX_ACTIVE);
+        assert_eq!(policy.spent.len(), MAX_ACTIVE);
+        let removed = bound_binding(1);
+        policy.revoke(removed.pairing_nonce).unwrap();
+        assert_eq!(policy.grants.len(), MAX_ACTIVE - 1);
+        assert_eq!(
+            policy.register(receipt(removed, 7), approval(removed, scope(), 7), scope()),
+            Err(Refusal::Replayed)
+        );
+        for n in MAX_ACTIVE + 1..=MAX_PAIRINGS {
+            policy.revoke(bound_binding(n).pairing_nonce).unwrap();
+        }
+        assert_eq!(policy.spent.len(), MAX_PAIRINGS);
+        let overflow = bound_binding(MAX_PAIRINGS + 1);
+        assert_eq!(
+            policy.register(
+                receipt(overflow, 7),
+                approval(overflow, scope(), 7),
+                scope()
+            ),
+            Err(Refusal::LimitReached)
+        );
+        // Revoking an unknown pending receipt at full capacity must still
+        // take effect: seal the session, never evict a tombstone.
+        assert_eq!(
+            policy.revoke(overflow.pairing_nonce),
+            Err(Refusal::LimitReached)
+        );
+        assert!(policy.sealed);
+        assert_eq!(policy.spent.len(), MAX_PAIRINGS);
+        assert!(policy.grants.is_empty());
+        assert_eq!(
+            policy.observe(
+                Request {
+                    binding: bound_binding(2),
+                    ..request()
+                },
+                scope()
+            ),
+            Err(Refusal::LimitReached)
+        );
+        assert_eq!(policy.advance_epoch(8), Err(Refusal::LimitReached));
+        assert_eq!(
+            policy.register(
+                receipt(overflow, 7),
+                approval(overflow, scope(), 7),
+                scope()
+            ),
+            Err(Refusal::LimitReached)
+        );
+    }
+
 }
