@@ -123,9 +123,7 @@ impl Profile {
         ordinary_directory(&self.database)?;
         Ok(&self.database)
     }
-
 }
-
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -145,7 +143,9 @@ fn required_right<'de, D: serde::Deserializer<'de>>(
 fn opaque_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
-        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 impl SaveRequest {
     fn summary(&self, current: Option<&str>) -> Result<Counts, String> {
@@ -280,7 +280,11 @@ impl Core {
         })
     }
     fn expire(&mut self, now: Instant, owner: &NativeFileForgeState) {
-        if self.pending.as_ref().is_some_and(|p| now.duration_since(p.since) >= STAGE_TTL) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| now.duration_since(p.since) >= STAGE_TTL)
+        {
             if let Some(pending) = self.pending.take() {
                 pending.op.discard(owner);
                 bump(&mut self.counters.cancelled);
@@ -322,9 +326,11 @@ impl Core {
         action: Option<Action>,
     ) -> Result<Operation, String> {
         self.expire(Instant::now(), owner);
-        if !self.pending.as_ref().is_some_and(|p| {
-            p.id == id && action.is_none_or(|a| p.op.action() == a)
-        }) {
+        if !self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.id == id && action.is_none_or(|a| p.op.action() == a))
+        {
             return Err(REFUSED.into());
         }
         Ok(self.pending.take().ok_or(REFUSED)?.op)
@@ -420,10 +426,10 @@ impl QaState {
             return Err(REFUSED.into());
         }
         bump(&mut core.counters.resume_stage);
-        let Some(preview) = self.owner.preview_workspace_session(
-            &ResumeStore::default(),
-            self.profile.database()?,
-        )? else {
+        let Some(preview) = self
+            .owner
+            .preview_workspace_session(&ResumeStore::default(), self.profile.database()?)?
+        else {
             return Ok(None);
         };
         let summary = preview.summary();
@@ -433,7 +439,8 @@ impl QaState {
             favorites: summary.favorite_entries.iter().sum(),
             right: summary.layout.right_mode.is_some(),
         };
-        core.stage(&self.owner, Operation::Resume(preview), counts).map(Some)
+        core.stage(&self.owner, Operation::Resume(preview), counts)
+            .map(Some)
     }
     fn resume_confirm(&self, id: &str, fixture: FixedRoot) -> Result<LiveResumedSession, String> {
         let mut core = self.lock()?;
@@ -514,7 +521,10 @@ async fn qa_controls_save_stage(
         .map_err(|_| REFUSED.to_owned())?
 }
 #[tauri::command]
-async fn qa_controls_save_confirm(state: State<'_, QaState>, stage_id: String) -> Result<bool, String> {
+async fn qa_controls_save_confirm(
+    state: State<'_, QaState>,
+    stage_id: String,
+) -> Result<bool, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || state.save_confirm(&stage_id))
         .await
@@ -546,7 +556,10 @@ async fn qa_controls_cancel(state: State<'_, QaState>, stage_id: String) -> Resu
         .map_err(|_| REFUSED.to_owned())?
 }
 #[tauri::command]
-async fn qa_controls_list(state: State<'_, QaState>, request: PageRequest) -> Result<CataloguePage, String> {
+async fn qa_controls_list(
+    state: State<'_, QaState>,
+    request: PageRequest,
+) -> Result<CataloguePage, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut core = state.lock()?;
@@ -635,11 +648,15 @@ fn run() -> Result<(), String> {
             let profile = Profile::from_app(app.handle()).map_err(std::io::Error::other)?;
             let webview = profile.webview.clone();
             app.manage(QaState::new(profile).map_err(std::io::Error::other)?);
-            WebviewWindowBuilder::new(app, "fileforge-qa-controls", WebviewUrl::App("index.html".into()))
-                .title("DiskForge FileForge — QA CONTROLS (fixtures uniquement)")
-                .inner_size(1150.0, 850.0)
-                .data_directory(webview)
-                .build()?;
+            WebviewWindowBuilder::new(
+                app,
+                "fileforge-qa-controls",
+                WebviewUrl::App("index.html".into()),
+            )
+            .title("DiskForge FileForge — QA CONTROLS (fixtures uniquement)")
+            .inner_size(1150.0, 850.0)
+            .data_directory(webview)
+            .build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -676,11 +693,12 @@ mod tests {
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-            let base = std::env::temp_dir().join(format!(
-                "df-controls-{}-{stamp}",
-                std::process::id()
-            ));
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let base =
+                std::env::temp_dir().join(format!("df-controls-{}-{stamp}", std::process::id()));
             fs::create_dir(&base).unwrap();
             let app = base.join(QA_ID);
             fs::create_dir(&app).unwrap();
@@ -696,7 +714,10 @@ mod tests {
             ] {
                 fs::create_dir(app.join(name)).unwrap();
             }
-            for name in ["fixtures/selected/alpha/fixture.txt", "fixtures/wrong/alpha/fixture.txt"] {
+            for name in [
+                "fixtures/selected/alpha/fixture.txt",
+                "fixtures/wrong/alpha/fixture.txt",
+            ] {
                 fs::write(app.join(name), b"synthetic fixture").unwrap();
             }
             Self(base)
@@ -733,8 +754,14 @@ mod tests {
         }
         let f = Fixture::new();
         let profile = f.profile();
-        assert_eq!(profile.selection(FixedRoot::Selected).unwrap(), profile.fixtures.join("selected"));
-        assert_eq!(profile.selection(FixedRoot::Wrong).unwrap(), profile.fixtures.join("wrong"));
+        assert_eq!(
+            profile.selection(FixedRoot::Selected).unwrap(),
+            profile.fixtures.join("selected")
+        );
+        assert_eq!(
+            profile.selection(FixedRoot::Wrong).unwrap(),
+            profile.fixtures.join("wrong")
+        );
         assert!(Profile::new(&f.0, &f.0.join(QA_ID), "com.diskforge.app").is_err());
     }
 
@@ -744,15 +771,30 @@ mod tests {
         let state = QaState::new(f.profile()).unwrap();
         let staged = state.choose_stage().unwrap();
         assert!(state.choose_stage().is_err());
-        assert!(state.choose_confirm("qa-other", FixedRoot::Selected).is_err());
+        assert!(
+            state
+                .choose_confirm("qa-other", FixedRoot::Selected)
+                .is_err()
+        );
         assert!(state.save_confirm(&staged.id).is_err());
         {
             let mut core = state.lock().unwrap();
             let expiry = core.pending.as_ref().unwrap().since + STAGE_TTL;
             core.expire(expiry, &state.owner);
         }
-        assert!(state.choose_confirm(&staged.id, FixedRoot::Selected).is_err());
-        assert!(state.evidence().unwrap().counters.active_generation.is_none());
+        assert!(
+            state
+                .choose_confirm(&staged.id, FixedRoot::Selected)
+                .is_err()
+        );
+        assert!(
+            state
+                .evidence()
+                .unwrap()
+                .counters
+                .active_generation
+                .is_none()
+        );
         let next = state.choose_stage().unwrap();
         assert_ne!(staged.id, next.id);
         state.cancel(&next.id).unwrap();
@@ -761,15 +803,21 @@ mod tests {
     }
 
     fn populated_request(state: &QaState, selected: &LiveSelection) -> SaveRequest {
-        let page = state.owner.list(PageRequest {
-            root_id: selected.root_id.clone(),
-            parent: None,
-            offset: 0,
-            limit: 64,
-        }).unwrap();
-        let alpha = page.items.into_iter()
+        let page = state
+            .owner
+            .list(PageRequest {
+                root_id: selected.root_id.clone(),
+                parent: None,
+                offset: 0,
+                limit: 64,
+            })
+            .unwrap();
+        let alpha = page
+            .items
+            .into_iter()
             .find(|item| item.display_path.ends_with("alpha"))
-            .unwrap().entry_ref;
+            .unwrap()
+            .entry_ref;
         let pane = PaneSession {
             history: vec![None, Some(alpha.clone())],
             cursor: 1,
@@ -800,13 +848,31 @@ mod tests {
         let db = profile.database.join("fileforge-session.sqlite3");
         let state = QaState::new(profile.clone()).unwrap();
         let choose = state.choose_stage().unwrap();
-        let selected = state.choose_confirm(&choose.id, FixedRoot::Selected).unwrap();
-        assert!(state.choose_confirm(&choose.id, FixedRoot::Selected).is_err());
-        let cancel = state.save_stage(populated_request(&state, &selected)).unwrap();
+        let selected = state
+            .choose_confirm(&choose.id, FixedRoot::Selected)
+            .unwrap();
+        assert!(
+            state
+                .choose_confirm(&choose.id, FixedRoot::Selected)
+                .is_err()
+        );
+        let cancel = state
+            .save_stage(populated_request(&state, &selected))
+            .unwrap();
         state.cancel(&cancel.id).unwrap();
         assert!(!db.exists());
-        let save = state.save_stage(populated_request(&state, &selected)).unwrap();
-        assert_eq!(save.counts, Counts { tabs: 2, history: 4, favorites: 1, right: true });
+        let save = state
+            .save_stage(populated_request(&state, &selected))
+            .unwrap();
+        assert_eq!(
+            save.counts,
+            Counts {
+                tabs: 2,
+                history: 4,
+                favorites: 1,
+                right: true
+            }
+        );
         assert!(state.save_confirm(&save.id).unwrap());
         assert!(state.save_confirm(&save.id).is_err());
         state.close(&selected.root_id).unwrap();
@@ -816,7 +882,10 @@ mod tests {
         assert_eq!(next.evidence().unwrap().counters.resume_stage, 0);
         let cancel = next.resume_stage().unwrap().unwrap();
         next.cancel(&cancel.id).unwrap();
-        assert!(next.resume_confirm(&cancel.id, FixedRoot::Selected).is_err());
+        assert!(
+            next.resume_confirm(&cancel.id, FixedRoot::Selected)
+                .is_err()
+        );
         let wrong = next.resume_stage().unwrap().unwrap();
         assert!(next.resume_confirm(&wrong.id, FixedRoot::Wrong).is_err());
         assert_eq!(fs::read(&db).unwrap(), baseline);
@@ -824,15 +893,27 @@ mod tests {
         let root = profile.fixtures.join("selected");
         fs::rename(&root, &held).unwrap();
         let missing = next.resume_stage().unwrap().unwrap();
-        assert!(next.resume_confirm(&missing.id, FixedRoot::Selected).is_err());
-        assert!(next.evidence().unwrap().counters.active_generation.is_none());
+        assert!(
+            next.resume_confirm(&missing.id, FixedRoot::Selected)
+                .is_err()
+        );
+        assert!(
+            next.evidence()
+                .unwrap()
+                .counters
+                .active_generation
+                .is_none()
+        );
         assert_eq!(fs::read(&db).unwrap(), baseline);
         fs::rename(&held, &root).unwrap();
         let stage = next.resume_stage().unwrap().unwrap();
         let restored = next.resume_confirm(&stage.id, FixedRoot::Selected).unwrap();
         assert_ne!(restored.root_id, selected.root_id);
         assert_eq!(restored.tab_sessions[0].cursor, 1);
-        assert_eq!(restored.tab_sessions[0].favorites[0].root_id, restored.root_id);
+        assert_eq!(
+            restored.tab_sessions[0].favorites[0].root_id,
+            restored.root_id
+        );
         assert!(restored.right_session.is_some());
         assert_eq!(fs::read(&db).unwrap(), baseline);
         next.close(&restored.root_id).unwrap();

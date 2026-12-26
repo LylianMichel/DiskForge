@@ -82,6 +82,7 @@ function Get-Named($scope,[string]$label,[string]$type='Button',[int]$seconds=12
 function Invoke-Control($element) {
     $pattern=$null
     if(-not $element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)){
+        Add-Proof 'required-control-no-invoke-pattern' $element.Current.Name
         Unavailable 'UIA-invoke-pattern-unavailable'
     }
     $pattern.Invoke()
@@ -154,6 +155,7 @@ function Wait-Evidence($scope,[Diagnostics.Process]$process,[scriptblock]$predic
         Start-Sleep -Milliseconds 350
     }while([DateTime]::UtcNow -lt $end)
     if(-not $observed){Unavailable 'WebView-evidence-not-readable-through-UIA'}
+    if($observed -and $null -ne $e){Add-Proof 'last-observed-evidence' $e}
     throw 'FAIL:observed-native-evidence-did-not-match'
 }
 function Assert-Initial($e){
@@ -254,14 +256,27 @@ try{
     $favorite=Optional-Label $window 'Favori alpha'
     $folder=Optional-Label $window 'Ouvrir le dossier alpha'
     if($null -ne $favorite -and $null -ne $folder){
-        Invoke-Control $favorite
-        Invoke-Control $folder
-        $null=Get-Named $window 'Dossier précédent'
-        Invoke-Button $window 'Dossier précédent'
-        $null=Get-Named $window 'Dossier suivant'
-        Invoke-Button $window 'Dossier suivant'
-        $proof.history_favorites_detailed='QA_history_and_favorite_controls_observed'
-        Add-Proof 'history-and-favorite-ui-actions' 'favorite-alpha, enter, back, forward'
+        $favoritePattern=$null
+        $folderPattern=$null
+        if($favorite.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$favoritePattern) -and
+           $folder.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$folderPattern)){
+            try{
+                $favoritePattern.Invoke()
+                $folderPattern.Invoke()
+                $null=Get-Named $window 'Dossier précédent'
+                Invoke-Button $window 'Dossier précédent'
+                $null=Get-Named $window 'Dossier suivant'
+                Invoke-Button $window 'Dossier suivant'
+                $proof.history_favorites_detailed='QA_history_and_favorite_controls_observed'
+                Add-Proof 'history-and-favorite-ui-actions' 'favorite-alpha, enter, back, forward'
+            }catch{
+                if(-not $_.Exception.Message.StartsWith('NOT_RUN:')){throw}
+                $proof.history_favorites_detailed='partial_optional_history_UIA_NOT_RUN'
+                Add-Proof 'history-and-favorite-ui-actions' 'Optional partial UIA; no history/favorite restoration claim'
+            }
+        }else{
+            Add-Proof 'history-and-favorite-ui-actions' 'NOT_RUN: optional controls lack InvokePattern; no action taken'
+        }
     }
     Invoke-Button $window 'Nouvel onglet'
     $null=Get-Named $window 'Onglet 2'
