@@ -102,18 +102,16 @@ pub async fn fileforge_resume_choose(
                     .buttons(MessageDialogButtons::OkCancel)
                     .blocking_show()
             },
-            || {
-                match app
-                    .dialog()
-                    .file()
-                    .set_title("FileForge — choisissez à nouveau exactement le dossier d’origine")
-                    .set_can_create_directories(false)
-                    .blocking_pick_folder()
-                {
-                    None => Ok(None),
-                    Some(FilePath::Path(selected)) => Ok(Some(selected)),
-                    Some(_) => Err("Seuls les dossiers locaux sont pris en charge.".into()),
-                }
+            || match app
+                .dialog()
+                .file()
+                .set_title("FileForge — choisissez à nouveau exactement le dossier d’origine")
+                .set_can_create_directories(false)
+                .blocking_pick_folder()
+            {
+                None => Ok(None),
+                Some(FilePath::Path(selected)) => Ok(Some(selected)),
+                Some(_) => Err("Seuls les dossiers locaux sont pris en charge.".into()),
             },
         )
     })

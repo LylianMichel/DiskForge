@@ -1610,7 +1610,10 @@ fn actual_resume_confirmation_entrypoint_cancellation_and_fresh_root() {
         .unwrap();
     assert_ne!(resumed.root_id, initial.root_id);
     assert_eq!(resumed.tab_sessions[0].cursor, 1);
-    assert_eq!(resumed.tab_sessions[0].favorites[0].root_id, resumed.root_id);
+    assert_eq!(
+        resumed.tab_sessions[0].favorites[0].root_id,
+        resumed.root_id
+    );
     let wire = serde_json::to_string(&resumed).unwrap();
     assert!(!wire.contains("album-privé"));
     assert!(!wire.contains(&format!("\"{}\"", initial.root_id)));
