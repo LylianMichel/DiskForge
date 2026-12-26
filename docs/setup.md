@@ -73,3 +73,51 @@ Le lockfile Node exige au minimum 22.22.2 pour jsdom sur la branche 22 (ou 24.15
 - [ ] Valider les outils et le scénario de test avant de clôturer P07-002.
 
 Aucune clé, donnée personnelle ni résultat de scan réel n'est versionné. Aucune suppression de fichiers utilisateur n'est requise pour le setup.
+
+## P29-002 — HomeCloud : relevé cible du 26 décembre 2026 à 12 h 17 (Europe/Paris)
+
+Relevé de versions en lecture seule sur le poste de développement Windows
+ARM64 ; aucune installation ni modification de PATH, aucun serveur démarré.
+Les chemins du poste, comptes et secrets ne sont pas consignés.
+
+| Outil | Observation sur la cible |
+|---|---|
+| OS | Windows ARM64, build 26300 |
+| Git | 2.54.0.windows.1 |
+| Visual Studio Code | 1.151.1 |
+| Rust stable / Cargo | 1.100.1 / 1.100.1 ; toolchain stable-aarch64-pc-windows-msvc |
+| Node.js sélectionné par le PATH | 22.18.0 : inférieur au minimum 22.22.2 du lockfile |
+| Autres exécutables Node.js présents | 22.24.0 et 24.24.0, versions constatées ; sélection dans un nouveau terminal non validée |
+| npm sélectionné | 10.9.3 ; association à l'autre Node.js non vérifiée |
+| PostgreSQL / client SQL | `psql`, `postgres`, `pg_ctl` 18.4 : versions constatées |
+| Service PostgreSQL local | Inconnu : accès en lecture au gestionnaire de services refusé sans privilèges ; absence de preuve de fonctionnement |
+
+La provenance des exécutables n'a pas été réauditée lors de ce relevé.
+Avant de reprendre les tests frontend, vérifier que le terminal sélectionne
+une version compatible existante et son npm (`node --version`, `npm --version`).
+Ne pas masquer EBADENGINE. Le contrôle n'autorise ni changement du PATH,
+ni exécution de serveur, ni élévation de privilèges.
+
+### Preuve séparée sur runner Linux
+
+Le [run 51937746957](https://github.com/LylianMichel/DiskForge/actions/runs/51937746957)
+sur le commit dev `76e744e3008dba4eee9f51b0fcbfd504f0a3487f`
+est vert (Linux et Windows ARM64). Le [job Linux 160581089881](https://github.com/LylianMichel/DiskForge/actions/runs/51937746957/job/160581089881)
+a réellement utilisé l'image PostgreSQL 17.12 éphémère, épinglée à son digest,
+et réussi `postgres_metadata::tests::actual_postgres_fixture_migrations_credentials_acl_and_concurrent_quota`.
+Cette preuve de migrations, authentification/ACL de comptes fictifs et
+quotas concurrents sur runner est distincte de PostgreSQL 18.4 installé sur le poste.
+Elle n'atteste ni serveur actif sur le poste, ni accès local, ni serveur de production.
+
+### Checklist restant à valider pour #315
+
+- [x] Consigner les versions/OS réels des outils installés.
+- [ ] Confirmer dans le terminal de travail la sélection Node.js/npm compatibles.
+- [ ] Confirmer la provenance des outils retenus et, uniquement après accord DEV,
+  le fonctionnement d'une instance PostgreSQL de test locale.
+- [ ] Choisir et vérifier un stockage neuf dédié, isolé des données personnelles.
+- [ ] Vérifier deux comptes fictifs distincts et leurs accès dans cet environnement
+  autorisé, sans exposer de serveur à un réseau.
+- [ ] Consigner le GO DEV et les preuves de la cible.
+
+Le ticket #315 demeure ouvert ; voir également [setup HomeCloud](homecloud/setup.md).
