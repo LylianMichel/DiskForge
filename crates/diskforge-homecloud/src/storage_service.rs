@@ -1539,10 +1539,118 @@ pub(crate) mod tests {
         );
         assert_eq!(monitor.report().phase, BackupPhase::Validate);
         assert_eq!(monitor.report().error, Some(BackupError::Integrity));
+        assert_eq!(
+            monitor.report().storage_error,
+            Some(crate::blob_store::BlobError::Integrity)
+        );
         assert_eq!(monitor.report().checks_attempted, 0);
         assert!(!monitor.report().destination_started);
         assert!(dest.store().empty_root().unwrap());
         assert_eq!(std::fs::read(path).unwrap(), b"tam");
+    }
+
+    #[test]
+    fn backup_monitor_reports_actual_archive_read_fault_in_journal_without_restore() {
+        use crate::backup::{BackupError, BackupMonitor, BackupPhase};
+        use crate::backup_journal::BackupObservationJournal;
+        use crate::blob_store::BlobError;
+        let source_root = RootFixture::new();
+        let archive_root = RootFixture::new();
+        let target_root = RootFixture::new();
+        let journal_root = RootFixture::new();
+        let (mut original, a, b, fa, _fb) = setup(&source_root);
+        let token = original.login(&a, PASSWORD_A).unwrap();
+        let uploaded = original
+            .upload(
+                token.bearer(),
+                &fa,
+                "fixture.txt",
+                3,
+                proof(b"abc").as_str(),
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        let receipt = original.capture_backup(archive_root.dir(), true).unwrap();
+        // Tamper only a private synthetic archive file, preserving length.
+        // The real BlobStore verifies the independent receipt and rejects it.
+        let path = std::fs::read_dir(&archive_root.0)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut tampered = std::fs::read(&path).unwrap();
+        tampered[0] ^= 0x01;
+        std::fs::write(&path, &tampered).unwrap();
+        let mut accounts = AccountStore::new().unwrap();
+        accounts.provision(a.clone(), PASSWORD_A).unwrap();
+        accounts.provision(b.clone(), PASSWORD_B).unwrap();
+        let mut monitor = BackupMonitor::default();
+        let mut journal = BackupObservationJournal::open(journal_root.dir(), vec![]).unwrap();
+        let outcome = StorageService::restore_backup_journaled(
+            accounts,
+            archive_root.dir(),
+            target_root.dir(),
+            &receipt,
+            false,
+            true,
+            &mut monitor,
+            &mut journal,
+        )
+        .unwrap();
+        assert!(matches!(outcome.operation, Err(BackupError::Integrity)));
+        let report = outcome.observation.unwrap().report();
+        assert_eq!(report.phase, BackupPhase::Validate);
+        assert_eq!(report.error, Some(BackupError::Integrity));
+        assert_eq!(report.storage_error, Some(BlobError::Integrity));
+        assert_eq!(report.checks_attempted, 0);
+        assert!(!report.destination_started);
+        assert_eq!(report.published_objects, 0);
+        assert!(target_root.store().empty_root().unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), tampered);
+        let receipts = journal.receipts().unwrap();
+        drop(journal);
+        let mut journal = BackupObservationJournal::open(journal_root.dir(), receipts).unwrap();
+        assert_eq!(journal.receipts().unwrap()[0].report(), report);
+        // Missing the expected internal name is a different storage fault
+        // from the changed digest. Rename the synthetic archive only; the
+        // original bytes and independent receipt are preserved.
+        let isolated_name = archive_root.0.join("isolated-fixture-archive");
+        std::fs::rename(&path, &isolated_name).unwrap();
+        let mut accounts = AccountStore::new().unwrap();
+        accounts.provision(a.clone(), PASSWORD_A).unwrap();
+        accounts.provision(b, PASSWORD_B).unwrap();
+        let missing = StorageService::restore_backup_journaled(
+            accounts,
+            archive_root.dir(),
+            target_root.dir(),
+            &receipt,
+            false,
+            true,
+            &mut monitor,
+            &mut journal,
+        )
+        .unwrap();
+        assert!(matches!(missing.operation, Err(BackupError::Integrity)));
+        let missing_report = missing.observation.unwrap().report();
+        assert_eq!(missing_report.error, Some(BackupError::Integrity));
+        assert_eq!(missing_report.storage_error, Some(BlobError::Refused));
+        assert_eq!(missing_report.checks_attempted, 0);
+        assert!(!missing_report.destination_started);
+        assert!(target_root.store().empty_root().unwrap());
+        assert_eq!(std::fs::read(&isolated_name).unwrap(), tampered);
+        let receipts = journal.receipts().unwrap();
+        assert_eq!(receipts.len(), 2);
+        drop(journal);
+        let reopened = BackupObservationJournal::open(journal_root.dir(), receipts).unwrap();
+        let reports = reopened.receipts().unwrap();
+        assert_eq!(reports[0].report(), report);
+        assert_eq!(reports[1].report(), missing_report);
+        let mut output = Vec::new();
+        original
+            .download(token.bearer(), &uploaded.file, &mut output)
+            .unwrap();
+        assert_eq!(output, b"abc");
     }
 
     #[test]
