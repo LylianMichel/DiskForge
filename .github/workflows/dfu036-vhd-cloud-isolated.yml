@@ -1,4 +1,5 @@
 name: DFU036 VHD cloud isolated recipe
+# Revalidate the exact dev-integrated candidate on this isolated branch.
 on:
   push:
     branches:
