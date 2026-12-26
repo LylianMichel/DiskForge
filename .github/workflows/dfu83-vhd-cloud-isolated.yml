@@ -1,4 +1,4 @@
-name: DFU83 VHD cloud isolated preflight
+name: DFU83 VHD cloud isolated recipe
 on:
   push:
     branches:
@@ -13,7 +13,7 @@ jobs:
   preflight:
     if: github.repository == 'LylianMichel/DiskForge' && github.ref == 'refs/heads/test/dfu-008-vhd-cloud-isolated'
     runs-on: windows-11-arm
-    timeout-minutes: 3
+    timeout-minutes: 20
     steps:
       - name: Capability read-only (no VHD creation)
         shell: pwsh
@@ -38,3 +38,19 @@ jobs:
           $free = [IO.DriveInfo]::new($hostRoot).AvailableFreeSpace
           if ($free -lt 2GB) { throw 'VHD83_NOT_RUN_HOST_LOW_SPACE' }
           Write-Host 'VHD83_PREFLIGHT_AVAILABLE_NO_VHD_CREATED'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Compile dedicated test before VHD creation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup default stable-aarch64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'VHD83_NOT_RUN_RUST_UNAVAILABLE' }
+          cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --lib --no-run
+          if ($LASTEXITCODE -ne 0) { throw 'VHD83_NOT_RUN_COMPILE_FAILED' }
+          $listed = cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --lib transfer::operations::tests::vhd_cloud::vhd83_capacity_and_crash -- --ignored --list
+          if ($LASTEXITCODE -ne 0 -or -not ($listed -match '^transfer::operations::tests::vhd_cloud::vhd83_capacity_and_crash: test$')) { throw 'VHD83_NOT_RUN_TEST_NOT_LISTED' }
+      - name: Run bounded VHD fixture (explicit branch only)
+        shell: pwsh
+        run: ./tests/support/dfu83-vhd/run.ps1
