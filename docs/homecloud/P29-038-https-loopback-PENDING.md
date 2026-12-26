@@ -110,3 +110,58 @@ ou d'installation Windows/VPN/Docker.
 Le wrapper non maintenu `rustls-pemfile` est remplacé par le parseur sous-jacent officiel `rustls-pki-types` déjà verrouillé en 1.16.0. L’adaptateur conserve les catégories reconnues précédentes dans leur ordre (y compris les catégories reconnues non autorisées pour certificats/clefs, qui sont donc refusées par les consommateurs), le traitement historique des étiquettes non exposées, et retourne les erreurs de parsing à la couche de décision statique. Aucun filtre de type susceptible de masquer une clef dans un paquet de CA, aucune dérogation TLS, ni changement de limites, de lecture privée, de règles de permission ou de transport. Les contrôles chaîne, clé unique, CA maximum 4, TLS 1.3 et localhost restent identiques. La recette synthétique couvre chaîne valide, type mélangé, clef dupliquée, malformation finale et nombre excessif. Elle ne valide pas LAN, distribution ou GO.
 
 **Protection complémentaire des DER temporaires :** les types de clef de rustls-pki-types 1.16.0 implémentent `Zeroize` mais pas `Drop` automatique. Chaque section décodée est désormais enveloppée immédiatement dans un propriétaire opaque `Zeroizing<Vec<u8>>`, sans duplication ni Debug. Les sections refusées et toute première clef abandonnée sur doublon, section mélangée ou malformation finale sont effacées à leur destruction. La clef acceptée est transférée à rustls seulement après validation complète de la sélection, par déplacement de la même allocation (test d'identité du pointeur sans lecture post-libération). L'effacement des buffers internes du parseur/tls et de la clef après transfert à rustls n'est pas attesté par cette protection. Les refus et règles de parsing restent ceux de la migration précédente.
+
+
+## Candidat de revue LAN privé — décision du 27/12/2026
+
+Le périmètre choisi est désormais **LAN privé uniquement** ; aucun
+accès WAN, publication publique, relais/VPN, découverte automatique,
+redirection de port ou modification automatique du pare-feu. Ce choix
+autorise la préparation du contrat, pas l'écoute réseau ni le déploiement.
+
+Le contrat existant `transport_policy::review_transport` reste inchangé.
+Le candidat plus étroit `review_private_lan_pair` exige une proposition
+explicite : adresse d'interface IPv4 RFC1918 et port précis, un seul hôte
+client RFC1918 distinct, préfixe IPv4 choisi dans le bloc RFC1918,
+hôtes non réseau/non broadcast du même sous-réseau, identité IP TLS
+attendue égale à l'adresse choisie et empreinte CA SHA-256 indépendante
+attendue non nulle. L'IPv6, les adresses mappées, link-local et les
+préfixes /31 ou /32 restent exclus de cette première recette bornée.
+Le résultat positif est exclusivement `LanReviewRequired`, identique
+au statut de revue existant. Les champs sont des intentions de
+configuration, pas des observations fiables ni des attestations d'identité.
+
+Les quatre tests ajoutés au module pur couvrent :
+- revue seulement, sélection explicite et refus du mode non vérifié ;
+- adresses ambiguës, hors périmètre, identiques, réseau/broadcast,
+  client dans un autre sous-réseau ou sur une autre famille IP ;
+- préfixes impossibles, IP TLS différente, digest CA absent ;
+- cas valides et frontière de chacun des blocs privés IPv4.
+
+Aucune modification de `LoopbackServer::bind`, des routes, du client,
+de l'IPC, des features Cargo ou des permissions ; aucun socket créé par
+ces tests. Aucun résultat de test n'est revendiqué avant CI exacte.
+
+Pour un futur candidat LAN réellement connecté, ce contrôle de dossier de
+revue doit être suivi d'un inventaire OS fiable de l'interface et de son
+préfixe, validation de l'interface exacte et des limites d'écoute,
+comparaison du véritable pair accepté à l'adresse client autorisée
+(ni DNS ni en-têtes HTTP ne prouvent cette identité), TLS 1.3 avec
+validation cryptographique de la chaîne, SAN IP exact, empreinte CA
+indépendamment confirmée et nouvelle confirmation native distincte.
+Le serveur conserve authentification, ACL par compte/dossier, quotas et
+limites, révocation, confidentialité des logs, aucun fallback HTTP ;
+une IP autorisée ne confère **aucun** droit applicatif. Ne jamais
+réutiliser le retour du contrat comme permission durable ou preuve TLS.
+
+La recette cible #351 exige deux appareils/VMs isolés sur un réseau
+privé déjà autorisé, identités et dossiers fictifs distincts, CA reçue
+par canal indépendant sans modification du trust store OS, vérification
+de l'adresse/du certificat et des droits réels, refus d'un pair différent,
+chaîne/SAN/CA erronés et jeton expiré/révoqué, contenu et empreinte
+SHA-256 vérifiés sur les deux extrémités, arrêt sans listener résiduel.
+La vérification d'interface/du pare-feu est un prérequis, jamais une
+autorisation implicite de les modifier. Le jalon #355 ajoute le rejeu
+des tests précédents, permissions et plan de restauration sur la cible,
+plus la décision DEV. La recette loopback réussie #579 reste une preuve
+locale uniquement. **#351 et #355 restent PENDING / NO-GO.**
