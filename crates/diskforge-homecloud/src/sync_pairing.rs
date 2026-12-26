@@ -322,6 +322,18 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     })
 }
 
+// Private paired stream: always constructed by the same TLS handshake and
+// authenticated exchange as the receipt. No caller-supplied exporter, stream
+// or receipt can be combined after the fact. Public pairing remains receipt-only.
+struct PairedChannel<S> {
+    stream: S,
+    receipt: PairingReceipt,
+    receive_key: Zeroizing<[u8; 32]>,
+}
+
+const RECEIVE_EXPORT_LABEL: &[u8] = b"EXPORTER-diskforge-sync-receive-v1";
+mod receive;
+
 /// Candidate initiator: caller supplies an already-established I/O object,
 /// explicit trust roots/identity and an independently confirmed approval.
 /// Only WebPKI verification, TLS 1.3 and exact leaf fingerprint accepted.
@@ -334,6 +346,22 @@ pub async fn pair_as_client<S: AsyncRead + AsyncWrite + Unpin>(
     key: PrivateKeyDer<'static>,
     server_name: ServerName<'static>,
 ) -> Result<PairingReceipt, PairingError> {
+    Ok(
+        paired_client(io, approval, revision, trust, chain, key, server_name)
+            .await?
+            .receipt,
+    )
+}
+
+async fn paired_client<S: AsyncRead + AsyncWrite + Unpin>(
+    io: S,
+    approval: &mut PairingApproval,
+    revision: &AtomicU64,
+    trust: RootCertStore,
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+    server_name: ServerName<'static>,
+) -> Result<PairedChannel<tokio_rustls::client::TlsStream<S>>, PairingError> {
     approval.begin(revision)?;
     approval.verify_local(&chain)?;
     let mut config =
@@ -361,14 +389,24 @@ pub async fn pair_as_client<S: AsyncRead + AsyncWrite + Unpin>(
         let exporter = connection
             .export_keying_material([0; 32], EXPORT_LABEL, Some(&approval.nonce))
             .map_err(|_| PairingError::Binding)?;
-        exchange(
+        let receive_key = Zeroizing::new(
+            connection
+                .export_keying_material([0; 32], RECEIVE_EXPORT_LABEL, Some(&approval.nonce))
+                .map_err(|_| PairingError::Binding)?,
+        );
+        let receipt = exchange(
             &mut stream,
             approval,
             revision,
             Zeroizing::new(exporter),
             true,
         )
-        .await
+        .await?;
+        Ok(PairedChannel {
+            stream,
+            receipt,
+            receive_key,
+        })
     })
     .await
     .map_err(|_| PairingError::Timeout)?
@@ -384,6 +422,19 @@ pub async fn pair_as_server<S: AsyncRead + AsyncWrite + Unpin>(
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
 ) -> Result<PairingReceipt, PairingError> {
+    Ok(paired_server(io, approval, revision, trust, chain, key)
+        .await?
+        .receipt)
+}
+
+async fn paired_server<S: AsyncRead + AsyncWrite + Unpin>(
+    io: S,
+    approval: &mut PairingApproval,
+    revision: &AtomicU64,
+    trust: RootCertStore,
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> Result<PairedChannel<tokio_rustls::server::TlsStream<S>>, PairingError> {
     approval.begin(revision)?;
     approval.verify_local(&chain)?;
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -413,14 +464,24 @@ pub async fn pair_as_server<S: AsyncRead + AsyncWrite + Unpin>(
         let exporter = connection
             .export_keying_material([0; 32], EXPORT_LABEL, Some(&approval.nonce))
             .map_err(|_| PairingError::Binding)?;
-        exchange(
+        let receive_key = Zeroizing::new(
+            connection
+                .export_keying_material([0; 32], RECEIVE_EXPORT_LABEL, Some(&approval.nonce))
+                .map_err(|_| PairingError::Binding)?,
+        );
+        let receipt = exchange(
             &mut stream,
             approval,
             revision,
             Zeroizing::new(exporter),
             false,
         )
-        .await
+        .await?;
+        Ok(PairedChannel {
+            stream,
+            receipt,
+            receive_key,
+        })
     })
     .await
     .map_err(|_| PairingError::Timeout)?
