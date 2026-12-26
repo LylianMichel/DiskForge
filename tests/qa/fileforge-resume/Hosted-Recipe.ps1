@@ -100,6 +100,39 @@ function Invoke-Control($element) {
 function Invoke-Button($scope,[string]$label) {
     Invoke-Control (Get-Named $scope $label)
 }
+# Some Win32 common-dialog footer controls are not enumerated in the normal
+# UIA tree. Locate only the standard child ID through read-only Win32 APIs,
+# then require its actual UIAutomation InvokePattern; never send window
+# messages, key events or coordinates.
+function Locate-NativeDialogButtonUia($dialog,[string]$id,[string[]]$names) {
+    $dialogHwnd=[IntPtr]::new([int]$dialog.Current.NativeWindowHandle)
+    if($dialogHwnd -eq [IntPtr]::Zero){return $null}
+    [uint32]$owner=0
+    $null=[FixtureDialogLookup]::GetWindowThreadProcessId($dialogHwnd,[ref]$owner)
+    if($owner -ne $proc.Id){return $null}
+    $child=[FixtureDialogLookup]::GetDlgItem($dialogHwnd,[int]$id)
+    if($child -eq [IntPtr]::Zero -or -not [FixtureDialogLookup]::IsChild($dialogHwnd,$child) -or
+        -not [FixtureDialogLookup]::IsWindowVisible($child) -or -not [FixtureDialogLookup]::IsWindowEnabled($child)){return $null}
+    [uint32]$childOwner=0
+    $null=[FixtureDialogLookup]::GetWindowThreadProcessId($child,[ref]$childOwner)
+    if($childOwner -ne $owner){return $null}
+    $class=[Text.StringBuilder]::new(80)
+    $caption=[Text.StringBuilder]::new(100)
+    $null=[FixtureDialogLookup]::GetClassName($child,$class,$class.Capacity)
+    $null=[FixtureDialogLookup]::GetWindowText($child,$caption,$caption.Capacity)
+    $label=$caption.ToString().Replace('&','')
+    if($class.ToString() -ine 'Button' -or $names -notcontains $label){return $null}
+    try {
+        $element=[System.Windows.Automation.AutomationElement]::FromHandle($child)
+        if($null -eq $element -or $element.Current.ProcessId -ne $owner -or
+            $element.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button -or
+            $names -notcontains $element.Current.Name.Replace('&','') -or -not $element.Current.IsEnabled){return $null}
+        $pattern=$null
+        if(-not $element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)){return $null}
+        Add-Proof 'dialog-button-located-by-HWND-and-UIAutomation' ([ordered]@{standard_id=$id;caption=$label})
+        return $element
+    } catch {return $null}
+}
 function Dialog-Button($dialog,[string]$id,[string[]]$names) {
     $end=[DateTime]::UtcNow.AddSeconds(6)
     $inventory=@()
@@ -127,6 +160,8 @@ function Dialog-Button($dialog,[string]$id,[string[]]$names) {
     }while([DateTime]::UtcNow -lt $end)
     Add-Proof 'native-dialog-control-inventory' $inventory
     Write-Output ("Observed same-process dialog controls: "+(ConvertTo-Json -InputObject $inventory -Compress))
+    $native=Locate-NativeDialogButtonUia $dialog $id $names
+    if($null -ne $native){Invoke-Control $native;return}
     Unavailable 'exact-dialog-button-unavailable'
 }
 function Select-Fixture($dialog,[string]$fixture) {
@@ -260,6 +295,20 @@ try {
     try{
         Add-Type -AssemblyName UIAutomationClient
         Add-Type -AssemblyName UIAutomationTypes
+        Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class FixtureDialogLookup {
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hDlg, int id);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] public static extern bool IsChild(IntPtr parent, IntPtr child);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] public static extern bool IsWindowEnabled(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder value, int capacity);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder value, int capacity);
+}
+'@
         $desktop=[System.Windows.Automation.AutomationElement]::RootElement
         if($null -eq $desktop){Unavailable 'UIA-desktop-unavailable'}
         $proof.ui_automation=$true
