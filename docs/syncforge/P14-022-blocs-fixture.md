@@ -30,3 +30,46 @@ fichier, transport, socket, IPC, cache ou capability. Aucune opération réelle.
 Rejeu : `cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml
 --test syncforge_protocol_preparation p14_022_`. Les portes #157/#158/#159 et la
 revalidation native de chaque effet restent bloquantes ; pas de GO #160.
+
+
+## Composition test-only : vrai appairage et nouveau flux mTLS
+
+`crates/diskforge-homecloud/tests/support/sync_payload_bridge.rs` ajoute
+une recette Linux d'octets synthétiques sur duplex mémoire TLS réel.
+Les types S17/S18 existants `BlockPlan` et `ReceiptLedger` sont inclus
+par chemin test-only, sans copie de leur géométrie; le buffer 64 Kio
+est contrôlé contre la constante du moteur natif par garde statique.
+Aucune dépendance, lockfile ou API runtime n'est modifiée.
+
+Un reçu mTLS réel de #158/#159 est consommé une seule fois dans le grant
+owner fixture. Le transfert candidat ouvre ensuite une **nouvelle**
+session TLS 1.3 mutuelle en mémoire, vérifie les empreintes exactes et
+l'ALPN, sans resumption/0-RTT. Le challenge HMAC exporter lie le nonce
+de pair, un nonce de session neuf, les deux pins, epoch, partage/dossier
+et générations, sens/droits et hash du plan indépendant (taille, quota,
+blocs et empreinte finale). Le reçu antérieur seul n'autorise jamais
+la session neuve. Un ACK authentifié et une observation d'éligibilité
+du grant sont requis avant le premier header ; chaque bloc exige un
+nonce de requête unique dérivé du nouvel exporter, une revalidation
+du grant et un ACK authentifié avant envoi/lecture des octets. La
+limite de 256 requêtes du grant implique ici au plus 255 blocs par
+session (1 readiness + 1 par bloc) ; sinon refus avant transfert.
+
+La lecture réelle du flux chiffré est bornée à 64 Kio. Chaque bloc
+est haché SHA-256, puis enregistré seulement après accord de la preuve
+et du reçu de bookkeeping. Le hash cumulatif ne progresse qu'après
+acceptation du bloc ; EOF exact et hash final indépendant nécessaires.
+Aucun résultat n'est une capability, aucune donnée n'est écrite sur
+disque ni publiée. Les seules données de certificat sont les fixtures
+temporaires déjà utilisées par les tests #158.
+
+Deux recettes ciblées : >1 Mio + tail accepté sur le flux TLS réel ;
+refus quota/géométrie/cap avant I/O, absence consentement, scope erroné,
+pair valide mais autre pin, mauvais challenge, révocation avant bloc,
+rejeu de nonce, troncature/corruption/suffixe/hash final indépendant,
+interruption et annulation. Les compteurs de lectures payload et
+octets acceptés en RAM vérifient les refus sans effet. Aucun socket
+réel/LAN, serveur actif, IPC, écriture de fichier, native grant ou
+publication. Les tests mock inclus sont des réemplois : ne pas les
+compter deux fois. #161 publication atomique et #163 adaptation
+native/transport restent distincts.
