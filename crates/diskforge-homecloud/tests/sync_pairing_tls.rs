@@ -621,3 +621,334 @@ async fn sync_pair_tcp_tls13_cancel_disconnect_and_no_reuse() {
     assert!(matches!(c, Err(PairingError::UsedOrRevoked)));
     assert!(matches!(s, Err(PairingError::UsedOrRevoked)));
 }
+
+// Isolated process test: only the official integration-test executable is
+// launched. The child has its own approval and TLS state, and reads only
+// its fixture certificates/key, never an application path or user data.
+const CHILD_ROOT: &str = "DF_SYNC_PAIR_CHILD_ROOT";
+const CHILD_NONCE: &str = "DF_SYNC_PAIR_CHILD_NONCE";
+const CHILD_CASE: &str = "DF_SYNC_PAIR_CHILD_CASE";
+
+fn fixture_child_nonce(raw: &str) -> [u8; 32] {
+    assert_eq!(raw.len(), 64);
+    assert!(raw.is_ascii());
+    let mut nonce = [0; 32];
+    for (index, byte) in nonce.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&raw[index * 2..index * 2 + 2], 16).unwrap();
+    }
+    assert_ne!(nonce, [0; 32]);
+    nonce
+}
+
+fn read_child_material(root: &Path, name: &str) -> Vec<u8> {
+    let path = root.join(name);
+    let meta = fs::symlink_metadata(&path).unwrap();
+    assert!(meta.is_file() && !meta.file_type().is_symlink());
+    assert!(meta.len() > 0 && meta.len() <= 64 * 1024);
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(bytes.len() as u64, meta.len());
+    bytes
+}
+
+// Spawned only by the independent-process recipe. Ignored in an ordinary
+// test run; no configurable interface, production service or file protocol.
+#[tokio::test]
+#[ignore = "child of the isolated process recipe only"]
+async fn sync_pair_process_child_server() {
+    let root = PathBuf::from(std::env::var_os(CHILD_ROOT).expect("fixture root required"));
+    assert!(root.is_absolute());
+    assert_eq!(root.file_name().unwrap(), "server-process");
+    assert!(root
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("df-sync-pair-"));
+    let meta = fs::symlink_metadata(&root).unwrap();
+    assert!(meta.is_dir() && !meta.file_type().is_symlink());
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+
+    let case = std::env::var(CHILD_CASE).expect("fixture case required");
+    assert!(matches!(
+        case.as_str(),
+        "ok" | "pin" | "nonce" | "expired" | "disconnect"
+    ));
+    let mut nonce = fixture_child_nonce(&std::env::var(CHILD_NONCE).unwrap());
+    if case == "nonce" {
+        // Keep the nonce nonzero and bind a different challenge.
+        nonce[0] ^= 1;
+        nonce[1] |= 1;
+    }
+    let root_cert = CertificateDer::from(read_child_material(&root, "root.der"));
+    let own_cert = CertificateDer::from(read_child_material(&root, "server.der"));
+    let peer_cert = CertificateDer::from(read_child_material(&root, "client.der"));
+    let mut trust = RootCertStore::empty();
+    trust.add(root_cert).unwrap();
+    let ttl = if case == "expired" {
+        Duration::from_millis(1)
+    } else {
+        Duration::from_secs(30)
+    };
+    let mut approval = PairingApproval::from_confirmed_fingerprints(
+        nonce,
+        leaf_fingerprint(&own_cert),
+        leaf_fingerprint(&peer_cert),
+        7,
+        ttl,
+        true,
+    )
+    .unwrap();
+    if case == "expired" {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let epoch = AtomicU64::new(7);
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    assert_eq!(addr.ip(), std::net::Ipv4Addr::LOCALHOST);
+    assert_ne!(addr.port(), 0);
+    // Control output contains only the ephemeral loopback port. The
+    // pairing frames and private key never traverse the control pipe.
+    println!("\nDF_PAIR_READY {}", addr.port());
+    use std::io::Write;
+    std::io::stdout().flush().unwrap();
+    let (stream, peer) = timeout(Duration::from_secs(8), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(listener);
+    assert_eq!(stream.local_addr().unwrap(), addr);
+    assert_eq!(stream.peer_addr().unwrap(), peer);
+    assert_eq!(peer.ip(), std::net::Ipv4Addr::LOCALHOST);
+    let result = pair_as_server(
+        stream,
+        &mut approval,
+        &epoch,
+        trust.clone(),
+        vec![own_cert.clone()],
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(read_child_material(
+            &root,
+            "server.pk8",
+        ))),
+    )
+    .await;
+    match case.as_str() {
+        "ok" => assert_eq!(result.unwrap().revision(), 7),
+        "nonce" => assert!(matches!(result, Err(PairingError::Binding))),
+        "expired" => assert!(matches!(result, Err(PairingError::Expired))),
+        "pin" | "disconnect" => assert!(matches!(
+            result,
+            Err(PairingError::Handshake | PairingError::Interrupted)
+        )),
+        _ => unreachable!(),
+    }
+    // A fail or success is a consumed approval in this process, too.
+    let (io, _unused) = duplex(1);
+    let replay = pair_as_server(
+        io,
+        &mut approval,
+        &epoch,
+        trust,
+        vec![own_cert],
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(read_child_material(
+            &root,
+            "server.pk8",
+        ))),
+    )
+    .await;
+    assert!(matches!(replay, Err(PairingError::UsedOrRevoked)));
+    println!("DF_PAIR_CHILD_PASS");
+}
+
+// A bounded subprocess guard also handles a panic or failed assertion.
+struct PairChild(std::process::Child);
+impl Drop for PairChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[tokio::test]
+async fn sync_pair_process_tcp_tls13_success_refusal_expiry_and_interruption() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Instant;
+    for case in ["ok", "pin", "nonce", "expired", "disconnect"] {
+        let fixture = Fixture::new();
+        // Keep the server's material separate: only its key and required
+        // trust/peer certificates are handed to the child fixture folder.
+        // Same UID is not a sandbox/security boundary.
+        let child_root = fixture.0.join("server-process");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&child_root)
+            .unwrap();
+        for (src, dst) in [
+            ("root.der", "root.der"),
+            ("client.der", "client.der"),
+            (
+                if case == "pin" {
+                    "server-alt.der"
+                } else {
+                    "server.der"
+                },
+                "server.der",
+            ),
+            (
+                if case == "pin" {
+                    "server-alt.pk8"
+                } else {
+                    "server.pk8"
+                },
+                "server.pk8",
+            ),
+        ] {
+            let from = fixture.0.join(src);
+            let to = child_root.join(dst);
+            fs::copy(from, to).unwrap();
+        }
+        let nonce = fresh_pair_nonce().unwrap();
+        let nonce_hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let mut child = PairChild(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "sync_pair_process_child_server",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(CHILD_ROOT, &child_root)
+                .env(CHILD_CASE, case)
+                .env(CHILD_NONCE, nonce_hex)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        assert_ne!(child.0.id(), std::process::id());
+        let stdout = child.0.stdout.take().unwrap();
+        let (send, receive) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            // Only our child writes this pipe. Keep the protocol and
+            // output limited to test control, never raw vendor logs.
+            for line in BufReader::new(stdout).lines().take(100) {
+                let line = line.unwrap();
+                if let Some(port) = line.strip_prefix("DF_PAIR_READY ") {
+                    let port: u16 = port.parse().unwrap();
+                    assert_ne!(port, 0);
+                    send.send(Ok(port)).unwrap();
+                } else if line == "DF_PAIR_CHILD_PASS" {
+                    send.send(Err(())).unwrap();
+                }
+            }
+        });
+        let port = receive
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        let target = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port);
+        let stream = timeout(Duration::from_secs(3), TcpStream::connect(target))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stream.peer_addr().unwrap(),
+            std::net::SocketAddr::V4(target)
+        );
+        assert_eq!(
+            stream.local_addr().unwrap().ip(),
+            std::net::Ipv4Addr::LOCALHOST
+        );
+        let mut approval = approved(nonce, fixture.pin("client"), fixture.pin("server"));
+        let epoch = AtomicU64::new(7);
+        let attempt = pair_as_client(
+            stream,
+            &mut approval,
+            &epoch,
+            fixture.trust("root"),
+            vec![fixture.certificate("client")],
+            fixture.key("client"),
+            server_name(),
+        );
+        if case == "disconnect" {
+            {
+                tokio::pin!(attempt);
+                poll_fn(|cx| match attempt.as_mut().poll(cx) {
+                    Poll::Pending => Poll::Ready(()),
+                    Poll::Ready(_) => panic!("handshake unexpectedly completed"),
+                })
+                .await;
+            }
+        } else {
+            let result = attempt.await;
+            match case {
+                "ok" => assert_eq!(result.unwrap().revision(), 7),
+                "pin" => assert!(matches!(result, Err(PairingError::PeerIdentity))),
+                "nonce" | "expired" => assert!(result.is_err()),
+                _ => unreachable!(),
+            }
+        }
+        // Every attempt, including the cancelled future, consumes the
+        // parent approval. No second TCP connection/transfer is permitted.
+        let (io, _unused) = duplex(1);
+        let reused = pair_as_client(
+            io,
+            &mut approval,
+            &epoch,
+            fixture.trust("root"),
+            vec![fixture.certificate("client")],
+            fixture.key("client"),
+            server_name(),
+        )
+        .await;
+        assert!(matches!(reused, Err(PairingError::UsedOrRevoked)));
+        assert_eq!(
+            receive.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Err(())
+        );
+        let end = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                assert!(status.success(), "independent server fixture failed");
+                break;
+            }
+            assert!(Instant::now() < end, "child did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        reader.join().unwrap();
+        // There is no data protocol or file authority on either side.
+        // Check the child material is unchanged after each attempt.
+        for (src, dst) in [
+            ("root.der", "root.der"),
+            ("client.der", "client.der"),
+            (
+                if case == "pin" {
+                    "server-alt.der"
+                } else {
+                    "server.der"
+                },
+                "server.der",
+            ),
+            (
+                if case == "pin" {
+                    "server-alt.pk8"
+                } else {
+                    "server.pk8"
+                },
+                "server.pk8",
+            ),
+        ] {
+            // Compare in memory without printing key bytes on failure.
+            assert!(
+                fs::read(fixture.0.join(src)).unwrap() == fs::read(child_root.join(dst)).unwrap()
+            );
+        }
+        println!("DF_PAIR_PROCESS_CASE_PASS {case}");
+    }
+}
