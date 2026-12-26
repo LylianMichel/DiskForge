@@ -31,6 +31,11 @@ use tokio::{
 };
 use tokio_rustls::TlsConnector;
 
+#[path = "support/sync_payload_bridge.rs"]
+mod sync_payload_bridge;
+#[path = "../../diskforge-native/tests/support/syncforge_protocol/wire.rs"]
+mod syncforge_protocol;
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 struct Fixture(PathBuf);
@@ -951,4 +956,228 @@ async fn sync_pair_process_tcp_tls13_success_refusal_expiry_and_interruption() {
         }
         println!("DF_PAIR_PROCESS_CASE_PASS {case}");
     }
+}
+
+// Pairing uses actual mutually authenticated TLS over the existing in-memory
+// duplex fixture. The owner decisions, directory identifiers and scope are
+// independent test fixtures, not native authorizations or filesystem access.
+async fn grant_receipts(
+    fixture: &Fixture,
+    nonce: [u8; 32],
+    server_identity: &str,
+) -> (
+    diskforge_homecloud::sync_device_grant::DeviceBinding,
+    PairingReceipt,
+    PairingReceipt,
+) {
+    use diskforge_homecloud::sync_device_grant::DeviceBinding;
+
+    let binding = DeviceBinding {
+        pairing_nonce: nonce,
+        local_pin: fixture.pin("client"),
+        peer_pin: fixture.pin(server_identity),
+    };
+    let mut client = approved(nonce, binding.local_pin, binding.peer_pin);
+    let mut server = approved(nonce, binding.peer_pin, binding.local_pin);
+    let (client, server) = attempt_with_identity(
+        fixture,
+        &mut client,
+        &mut server,
+        fixture.trust("root"),
+        fixture.trust("root"),
+        "client",
+        server_identity,
+    )
+    .await;
+    (binding, client.unwrap(), server.unwrap())
+}
+
+#[tokio::test]
+async fn p14_021_actual_tls_receipts_into_distinct_owner_grants() {
+    use diskforge_homecloud::sync_device_grant::{
+        DirectoryScope, Eligibility, GrantPolicy, Intent, OwnerApproval, Refusal, Request, Rights,
+    };
+
+    let fixture = Fixture::new();
+    let scope_a = DirectoryScope {
+        share: [41; 32],
+        share_generation: 1,
+        directory: [42; 32],
+        directory_generation: 1,
+        maximum: Rights {
+            metadata: true,
+            send: true,
+            receive: false,
+        },
+    };
+    let scope_b = DirectoryScope {
+        share: [51; 32],
+        share_generation: 1,
+        directory: [52; 32],
+        directory_generation: 1,
+        maximum: Rights {
+            metadata: true,
+            send: false,
+            receive: true,
+        },
+    };
+    let owner = |binding, scope: DirectoryScope| {
+        OwnerApproval::from_owner_confirmation(
+            binding,
+            scope,
+            7,
+            scope.maximum,
+            Duration::from_secs(30),
+            true,
+        )
+        .unwrap()
+    };
+    let nonce_a = fresh_pair_nonce().unwrap();
+    let nonce_b = fresh_pair_nonce().unwrap();
+    assert_ne!(nonce_a, nonce_b);
+    let (a, receipt_a, opposite_a) = grant_receipts(&fixture, nonce_a, "server").await;
+    let (b, receipt_b, _) = grant_receipts(&fixture, nonce_b, "server-alt").await;
+    assert_ne!(a.peer_pin, b.peer_pin);
+
+    let mut policy = GrantPolicy::new(7).unwrap();
+    let request_a = Request {
+        binding: a,
+        scope: scope_a,
+        epoch: 7,
+        request_nonce: [61; 32],
+        intent: Intent::SendFromDirectory,
+    };
+    let request_b = Request {
+        binding: b,
+        scope: scope_b,
+        epoch: 7,
+        request_nonce: [62; 32],
+        intent: Intent::ReceiveIntoDirectory,
+    };
+    assert!(matches!(
+        OwnerApproval::from_owner_confirmation(
+            a,
+            scope_a,
+            7,
+            scope_a.maximum,
+            Duration::from_secs(30),
+            false,
+        ),
+        Err(Refusal::OwnerConfirmationRequired)
+    ));
+    assert_eq!(
+        policy.observe(request_a, scope_a),
+        Err(Refusal::RevokedOrUnknown)
+    );
+    // The opposite party's authentic receipt has the same nonce and epoch,
+    // yet the pins are in the opposite direction. It cannot grant local scope.
+    assert_eq!(
+        policy.register(opposite_a, owner(a, scope_a), scope_a),
+        Err(Refusal::WrongBinding)
+    );
+    policy
+        .register(receipt_a, owner(a, scope_a), scope_a)
+        .unwrap();
+    policy
+        .register(receipt_b, owner(b, scope_b), scope_b)
+        .unwrap();
+
+    assert_eq!(
+        policy.observe(
+            Request {
+                scope: scope_b,
+                ..request_a
+            },
+            scope_b
+        ),
+        Err(Refusal::WrongDirectory)
+    );
+    assert_eq!(
+        policy.observe(
+            Request {
+                binding: diskforge_homecloud::sync_device_grant::DeviceBinding {
+                    peer_pin: b.peer_pin,
+                    ..a
+                },
+                ..request_a
+            },
+            scope_a
+        ),
+        Err(Refusal::WrongBinding)
+    );
+    assert_eq!(
+        policy.observe(
+            Request {
+                intent: Intent::SendFromDirectory,
+                ..request_b
+            },
+            scope_b
+        ),
+        Err(Refusal::Denied)
+    );
+    assert_eq!(
+        policy.observe(
+            request_a,
+            DirectoryScope {
+                directory_generation: 2,
+                ..scope_a
+            }
+        ),
+        Err(Refusal::WrongDirectory)
+    );
+    assert_eq!(
+        policy.observe(request_a, scope_a),
+        Ok(Eligibility::EligibleCandidateOnly)
+    );
+    assert_eq!(policy.observe(request_a, scope_a), Err(Refusal::Replayed));
+    assert_eq!(
+        policy.observe(request_b, scope_b),
+        Ok(Eligibility::EligibleCandidateOnly)
+    );
+
+    // A real, later receipt from an independently re-created approval but
+    // reused nonce cannot register again, including after owner revocation.
+    policy.revoke(a.pairing_nonce).unwrap();
+    assert_eq!(
+        policy.observe(request_a, scope_a),
+        Err(Refusal::RevokedOrUnknown)
+    );
+    let (_, replay, _) = grant_receipts(&fixture, nonce_a, "server").await;
+    assert_eq!(
+        policy.register(replay, owner(a, scope_a), scope_a),
+        Err(Refusal::Replayed)
+    );
+
+    // Revoke while an authenticated receipt is still pending registration.
+    let nonce_pending = fresh_pair_nonce().unwrap();
+    let (pending, late, _) = grant_receipts(&fixture, nonce_pending, "server").await;
+    let pending_owner = owner(pending, scope_a);
+    policy.revoke(nonce_pending).unwrap();
+    assert_eq!(
+        policy.register(late, pending_owner, scope_a),
+        Err(Refusal::Replayed)
+    );
+
+    // The shorter independently confirmed owner deadline wins even when
+    // the actual TLS receipt remains fresh.
+    let (expiring, valid_receipt, _) =
+        grant_receipts(&fixture, fresh_pair_nonce().unwrap(), "server").await;
+    let expired_owner = OwnerApproval::from_owner_confirmation(
+        expiring,
+        scope_a,
+        7,
+        scope_a.maximum,
+        Duration::from_nanos(1),
+        true,
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(1));
+    assert_eq!(
+        policy.register(valid_receipt, expired_owner, scope_a),
+        Err(Refusal::Expired)
+    );
+    policy.advance_epoch(8).unwrap();
+    assert_eq!(policy.observe(request_b, scope_b), Err(Refusal::StaleEpoch));
+    // Results are eligibility observations only. No path, handle, file or
+    // native transfer API is present or called by this test.
 }
