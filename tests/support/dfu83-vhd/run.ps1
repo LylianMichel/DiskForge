@@ -11,7 +11,7 @@ foreach ($cmd in $required) { if (-not (Get-Command $cmd -ErrorAction SilentlyCo
 $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP)
 $ancestor = Get-Item -LiteralPath $temp
 while ($null -ne $ancestor) {
-    if (-not $ancestor.PSIsContainer -or ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'VHD83_NOT_RUN_TEMP_REPARSE' }
+    if ($ancestor -isnot [IO.DirectoryInfo] -or ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'VHD83_NOT_RUN_TEMP_REPARSE' }
     $ancestor = $ancestor.Parent
 }
 $hostDrive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($temp))
@@ -26,7 +26,7 @@ function Assert-Capacity {
     $sum = 0L
     foreach ($item in $owned) {
         $file = Get-Item -LiteralPath $item.Path
-        if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'VHD83_IMAGE_CHANGED' }
+        if ($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'VHD83_IMAGE_CHANGED' }
         $sum += $file.Length
     }
     if ($sum -gt 512MB) { throw 'VHD83_BACKING_LIMIT' }
