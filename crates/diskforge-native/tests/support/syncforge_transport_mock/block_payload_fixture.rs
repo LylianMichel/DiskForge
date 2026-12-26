@@ -3,7 +3,10 @@
 //! filesystem, socket, IPC, grant, persistent state or runtime transport.
 
 use super::{
-    block_receipts_mock::{BlockError, BlockEvidence, BlockPlan, MockReceipt, ReceiptDecision, ReceiptLedger},
+    block_receipts_mock::{
+        BlockError, BlockEvidence, BlockPlan, MockReceipt, ReceiptDecision, ReceiptLedger,
+        FIXTURE_MAX_BLOCKS_PER_FILE,
+    },
     grant_mock::FixtureDecision,
     sync_contract::{Digest, Identifier},
 };
@@ -46,6 +49,10 @@ impl Verifier {
         expected: Vec<BlockEvidence>,
         independent_final: Digest,
     ) -> Result<Self, Refusal> {
+        // Bound the metadata clone before calling the existing plan validator.
+        if expected.len() > FIXTURE_MAX_BLOCKS_PER_FILE {
+            return Err(Refusal::Plan(BlockError::Limit));
+        }
         // The existing plan owns all geometry, quota and shared wire limits.
         let plan = BlockPlan::new(id, generation, total, quota, expected.clone())
             .map_err(Refusal::Plan)?;
@@ -378,4 +385,26 @@ fn p14_022_cancellation_before_and_during_read_never_records_block() {
     assert_eq!(input.calls, 1);
     assert_eq!(v.ledger.accepted_bytes(), 0);
     assert_eq!(v.finish(&mut input, &cancel), Err(Refusal::Failed));
+}
+
+#[test]
+fn p14_022_interrupted_read_and_empty_fixture_are_explicit() {
+    struct Fault;
+    impl Read for Fault {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("synthetic disconnect"))
+        }
+    }
+    let cancel = CancellationToken::default();
+    let mut v = fixture();
+    assert_eq!(
+        accept(&mut v, 0, 4, &mut Fault, &cancel),
+        Err(Refusal::Interrupted)
+    );
+    assert_eq!(v.ledger.accepted_bytes(), 0);
+
+    let v = Verifier::new(id(), 1, 0, 0, vec![], label(b"")).unwrap();
+    let mut empty = BoundedRead::new(b"");
+    assert_eq!(v.finish(&mut empty, &cancel), Ok(()));
+    assert_eq!(empty.calls, 1);
 }
