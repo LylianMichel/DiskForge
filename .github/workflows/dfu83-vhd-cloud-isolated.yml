@@ -1,0 +1,40 @@
+name: DFU83 VHD cloud isolated preflight
+on:
+  push:
+    branches:
+      - test/dfu-008-vhd-cloud-isolated
+    paths:
+      - '.github/workflows/dfu83-vhd-cloud-isolated.yml'
+      - 'tests/support/dfu83-vhd/**'
+      - 'crates/diskforge-native/src/transfer/operations/tests/vhd_cloud.rs'
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.repository == 'LylianMichel/DiskForge' && github.ref == 'refs/heads/test/dfu-008-vhd-cloud-isolated'
+    runs-on: windows-11-arm
+    timeout-minutes: 3
+    steps:
+      - name: Capability read-only (no VHD creation)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'ARM64' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            throw 'VHD83_NOT_RUN_NOT_HOSTED_ARM64'
+          }
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            throw 'VHD83_NOT_RUN_NO_ADMIN'
+          }
+          $required = @('New-VHD','Get-VHD','Mount-DiskImage','Dismount-DiskImage','Get-DiskImage','Get-Disk','Initialize-Disk','New-Partition','Get-Partition','Get-Volume','Format-Volume')
+          $missing = @($required | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
+          if ($missing.Count -ne 0) {
+            Write-Host ('VHD83_NOT_RUN_MISSING_PROVIDER_COMMANDS: ' + ($missing -join ','))
+            throw 'Missing capabilities; stop without installing or enabling anything.'
+          }
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP)
+          $hostRoot = [IO.Path]::GetPathRoot($temp)
+          $free = [IO.DriveInfo]::new($hostRoot).AvailableFreeSpace
+          if ($free -lt 2GB) { throw 'VHD83_NOT_RUN_HOST_LOW_SPACE' }
+          Write-Host 'VHD83_PREFLIGHT_AVAILABLE_NO_VHD_CREATED'
