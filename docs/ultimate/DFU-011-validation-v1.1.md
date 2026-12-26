@@ -86,3 +86,35 @@ La commande migration est applicable seulement quand le test final est intégré
 Agrégation sans conflit des deux parents exacts #84 et #85, base commune #80 `961a9a48f07dad1cdbf901ca7081ae2971ae25f8`. Comparaison Git : crates/src-tauri/migrations identiques au parent #84, src/tests frontend/package-lock au parent #85. Lockfiles inchangés.
 
 Rejoué sur l'arbre intégré, Rust stable 1.100.1 et Node 24.24.0 : **149/149 tests réussis, 0 échec, 0 ignoré** (99 natifs dont 8 migration, 22 scanner, 13 domaine, 2 exercice et 13 frontend). Build TypeScript/Vite réussi (2269 modules), garde statique P07-041 réussie (heuristique et non audit complet). Aucune migration réelle, accès au PC utilisateur, compilation native Tauri Windows ni installation du candidat S8 ne sont revendiqués ici. La CI #212 couvre seulement la baseline S5–S7 et doit être complétée par les vérifications Windows intégrées. Les preuves DEV #78/#79/#84/85 et la décision #86 restent en attente. Aucun GO, publication release ou clôture.
+
+
+## Complément Q08 — corruption et journaux SQLite réels (26/12/2026)
+
+La suite `crates/diskforge-native/tests/dfu_009_migration.rs` ajoute quatre
+tests de régression du runner **test-only** DFU-009 existant. Aucun helper,
+schéma, code de migration en production, IPC, droit, package ou logique de
+runtime n'est modifié. Chaque essai emploie la paire de bases synthétiques
+créées exclusivement dans un dossier de fixture neuf. Aucun chemin contenu
+dans les bases n'est ouvert.
+
+| Scénario complémentaire | Résultat exigé |
+|---|---|
+| Entête SQLite réellement corrompu, cache puis journal | Base non lisible par `integrity_check`, sauvegarde refusée, les deux originaux inchangés octet pour octet ; les copies produites avant refus restent des copies non validées, aucun staging ni restauration. |
+| Journal legacy version 0, intégrité SQLite valide | Refus de version sans réécriture du marqueur, copies et originaux intacts, aucun staging/restauration. |
+| Vrai WAL commis et connexion encore ouverte, cache/journal × préparation sauvegarde/migration | Sidecars physiques WAL/SHM observés, hash de fichier refusé, sauvegarde ou migration refusée, originaux, sidecars et sauvegarde déjà validée (si présente) inchangés ; transaction commise toujours lisible sur sa connexion. |
+| Vrai journal rollback et transaction d'écriture encore ouverte, cache/journal × préparation sauvegarde/migration | Sidecar rollback physique observé, refus ; originaux, journal et sauvegarde préexistante inchangés pendant transaction, modification pendante toujours lisible ; rollback explicite de la seule connexion synthétique restaure les octets originaux. |
+
+Les neuf tests historiques restent inchangés (notamment collision/staging
+déjà présent, sauvegarde SHA modifiée, restauration dans dossier neuf, version
+future et colonne inconnue, rollback injecté, cache vide et sidecar simulé).
+Ces essais ajoutent une preuve de cas réalistes SQLite sur fixtures, pas une
+nouvelle sémantique de migration. Sur le clone exact de dev `55613903a27c2bb2c56a1832827d1be79d757fd3`, avec ce fichier de test formaté, Rust/Cargo verrouillés et SQLite bundled réel : `cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --test dfu_009_migration -- --nocapture` réussit **13/13**, zéro échec/ignoré (Linux cloud, 0,33 s d'exécution des tests). La CI du commit exact de la branche et le résultat Windows ARM64 restent à vérifier ; aucune donnée
+personnelle, aucune coupure électrique/matérielle, aucun débranchement ni
+migration sur un PC n'est revendiqué. Le refus d'un verrou sans sidecar et la
+synchronisation complète de toutes les opérations concurrentes restent non
+prouvés, de même que la conservation/activation des DB utilisateur.
+
+**NO-GO #86** : ce complément Q08 ne valide ni la stabilité V1.0 (#79),
+ni toutes les portes P0 Q01–Q12 ; notamment déplacement #39, sécurité #41,
+installation propre #42 et décision de livraison restent indépendants.
+Aucune clôture de #86, publication, tag ni autorisation de fusion n'en découle.
