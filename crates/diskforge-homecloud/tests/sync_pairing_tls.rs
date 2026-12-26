@@ -1,4 +1,4 @@
-//! Actual TLS on an in-memory duplex. No socket or user disk.
+//! Actual TLS fixtures on duplex memory and ephemeral local TCP only.
 #![cfg(all(
     target_os = "linux",
     any(feature = "loopback-server", feature = "loopback-client")
@@ -24,7 +24,11 @@ use std::{
     task::Poll,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::io::duplex;
+use tokio::{
+    io::duplex,
+    net::{TcpListener, TcpStream},
+    time::timeout,
+};
 use tokio_rustls::TlsConnector;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -485,4 +489,135 @@ async fn sync_pair_interrupted_attempt_consumes_approval() {
     )
     .await;
     assert!(matches!(refused, Err(PairingError::UsedOrRevoked)));
+}
+
+// Test only: no production listener, configurable bind address, DNS
+// lookup, service, firewall changes or routable interface. Close the
+// listener immediately after exactly one connection. Both endpoints
+// are verified against the actual OS-created socket addresses.
+async fn isolated_tcp_pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    assert_eq!(address.ip(), std::net::Ipv4Addr::LOCALHOST);
+    assert_ne!(address.port(), 0);
+    let (client, accepted) = timeout(Duration::from_secs(3), async {
+        tokio::join!(TcpStream::connect(address), listener.accept())
+    })
+    .await
+    .expect("local TCP fixture timed out");
+    let client = client.unwrap();
+    let (server, peer) = accepted.unwrap();
+    drop(listener);
+    assert_eq!(server.local_addr().unwrap(), address);
+    assert_eq!(client.peer_addr().unwrap(), address);
+    assert_eq!(client.local_addr().unwrap(), peer);
+    assert_eq!(server.peer_addr().unwrap(), peer);
+    assert_eq!(peer.ip(), std::net::Ipv4Addr::LOCALHOST);
+    (client, server)
+}
+
+#[tokio::test]
+async fn sync_pair_tcp_tls13_distinct_identities_and_refused_pin() {
+    let fixture = Fixture::new();
+    for server_identity in ["server", "server-alt"] {
+        let nonce = fresh_pair_nonce().unwrap();
+        let mut client = approved(nonce, fixture.pin("client"), fixture.pin("server"));
+        let mut server = approved(nonce, fixture.pin(server_identity), fixture.pin("client"));
+        let client_epoch = AtomicU64::new(7);
+        let server_epoch = AtomicU64::new(7);
+        let (a, b) = isolated_tcp_pair().await;
+        let (c, s) = tokio::join!(
+            pair_as_client(
+                a,
+                &mut client,
+                &client_epoch,
+                fixture.trust("root"),
+                vec![fixture.certificate("client")],
+                fixture.key("client"),
+                server_name(),
+            ),
+            pair_as_server(
+                b,
+                &mut server,
+                &server_epoch,
+                fixture.trust("root"),
+                vec![fixture.certificate(server_identity)],
+                fixture.key(server_identity),
+            ),
+        );
+        if server_identity == "server" {
+            assert_eq!(c.unwrap().revision(), 7);
+            assert_eq!(s.unwrap().revision(), 7);
+        } else {
+            // Same trusted CA, correct DNS SAN, distinct leaf: refuse.
+            assert!(matches!(c, Err(PairingError::PeerIdentity)));
+            assert!(s.is_err());
+        }
+    }
+}
+
+#[tokio::test]
+async fn sync_pair_tcp_tls13_cancel_disconnect_and_no_reuse() {
+    let fixture = Fixture::new();
+    let (mut client, mut server) = fixture.approvals(fresh_pair_nonce().unwrap());
+    let client_epoch = AtomicU64::new(7);
+    let server_epoch = AtomicU64::new(7);
+    let (a, b) = isolated_tcp_pair().await;
+    {
+        let cancelled = pair_as_client(
+            a,
+            &mut client,
+            &client_epoch,
+            fixture.trust("root"),
+            vec![fixture.certificate("client")],
+            fixture.key("client"),
+            server_name(),
+        );
+        tokio::pin!(cancelled);
+        poll_fn(|cx| match cancelled.as_mut().poll(cx) {
+            Poll::Pending => Poll::Ready(()),
+            Poll::Ready(_) => panic!("handshake unexpectedly completed without peer"),
+        })
+        .await;
+        // Dropping the suspended future closes the actual TCP stream.
+    }
+    let failure = pair_as_server(
+        b,
+        &mut server,
+        &server_epoch,
+        fixture.trust("root"),
+        vec![fixture.certificate("server")],
+        fixture.key("server"),
+    )
+    .await;
+    assert!(matches!(
+        failure,
+        Err(PairingError::Handshake | PairingError::Interrupted)
+    ));
+    // A real reconnection is not authorization to retry. New consent
+    // would be required on both sides, even after transport failure.
+    let (a, b) = isolated_tcp_pair().await;
+    let (c, s) = tokio::join!(
+        pair_as_client(
+            a,
+            &mut client,
+            &client_epoch,
+            fixture.trust("root"),
+            vec![fixture.certificate("client")],
+            fixture.key("client"),
+            server_name(),
+        ),
+        pair_as_server(
+            b,
+            &mut server,
+            &server_epoch,
+            fixture.trust("root"),
+            vec![fixture.certificate("server")],
+            fixture.key("server"),
+        ),
+    );
+    assert!(matches!(c, Err(PairingError::UsedOrRevoked)));
+    assert!(matches!(s, Err(PairingError::UsedOrRevoked)));
 }
