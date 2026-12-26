@@ -378,7 +378,9 @@ fn p14_024_fresh_verified_retry_preserves_old_partial_and_source() {
 
     let abandoned = Fixture::new();
     let abandoned_journal = Fixture::new();
-    let abandoned_path = abandoned_journal.0.join("homecloud-restore-journal.sqlite3");
+    let abandoned_path = abandoned_journal
+        .0
+        .join("homecloud-restore-journal.sqlite3");
     let journal = journal::RemoteRestoreJournal::fixture_create_new(&abandoned_path).unwrap();
     let cancel = CancellationToken::default();
     let checked = expected
