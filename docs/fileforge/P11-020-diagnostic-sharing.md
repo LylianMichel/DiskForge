@@ -1,6 +1,6 @@
 # #108 / PR #418 — diagnostic du déplacement NTFS local
 
-**Diagnostic uniquement**, exécuté sur runner Windows ARM64 le 25/12/2026 (résultats contrôlés ci-dessous). Pas de modification de la production, de commande de déplacement, de route IPC, de partage d'accès utilisateur, de privilège, d'activation, de fermeture de ticket ni de fusion de PR.
+**Diagnostic uniquement**, exécuté sur runner Windows ARM64 le 25/12/2026 (résultats contrôlés ci-dessous). Pas de modification de la production, de commande de déplacement, de route IPC, de partage d'accès utilisateur, de privilège, d'activation, de fermeture de ticket ni d'autorisation de fusion du candidat de déplacement #418.
 
 ## Observation déjà obtenue
 
@@ -36,7 +36,6 @@ Pour autoriser un futur correctif :
 3. Rejouer le test positif original de #418, les négatifs, l'invalidation du scan/selection, la cible Windows ARM64 et x64 réelles, puis CI complète de l'arbre exact sur `dev` actualisé. Le test actuel ne valide aucune de ces portes.
 
 La fixture préparatoire a été exécutée sur Windows ARM64 (voir relevé ci-dessous). Son succès en tant que diagnostic ne valide pas le déplacement FileForge, ne suffit pas à clore #108/#39 et ne rend pas #418 fusionnable.
-
 
 ## Résultat réellement observé — relevé du 26/12/2026
 
