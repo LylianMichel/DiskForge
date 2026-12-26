@@ -1,0 +1,57 @@
+name: DFU036 VHD cloud isolated recipe
+# Revalidate the exact dev-integrated candidate on this isolated branch.
+on:
+  push:
+    branches:
+      - test/dfu-036-volume-vhd-cloud
+    paths:
+      - '.github/workflows/dfu036-vhd-cloud-isolated.yml'
+      - 'tests/support/dfu036-vhd/**'
+      - 'crates/diskforge-native/src/volume_browse.rs'
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.repository == 'LylianMichel/DiskForge' && github.ref == 'refs/heads/test/dfu-036-volume-vhd-cloud'
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    steps:
+      - name: Capability read-only (no VHD creation)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'ARM64' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            throw 'VHD036_NOT_RUN_NOT_HOSTED_ARM64'
+          }
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            throw 'VHD036_NOT_RUN_NO_ADMIN'
+          }
+          $required = @('New-VHD','Get-VHD','Mount-DiskImage','Dismount-DiskImage','Get-DiskImage','Get-Disk','Initialize-Disk','New-Partition','Get-Partition','Get-Volume','Format-Volume')
+          $missing = @($required | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
+          if ($missing.Count -ne 0) {
+            Write-Host ('VHD036_NOT_RUN_MISSING_PROVIDER_COMMANDS: ' + ($missing -join ','))
+            throw 'Missing capabilities; stop without installing or enabling anything.'
+          }
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP)
+          $hostRoot = [IO.Path]::GetPathRoot($temp)
+          $free = [IO.DriveInfo]::new($hostRoot).AvailableFreeSpace
+          if ($free -lt 2GB) { throw 'VHD036_NOT_RUN_HOST_LOW_SPACE' }
+          Write-Host 'VHD036_PREFLIGHT_AVAILABLE_NO_VHD_CREATED'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Compile dedicated test before VHD creation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup default stable-aarch64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'VHD036_NOT_RUN_RUST_UNAVAILABLE' }
+          cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --lib --no-run
+          if ($LASTEXITCODE -ne 0) { throw 'VHD036_NOT_RUN_COMPILE_FAILED' }
+          $listed = cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --lib volume_browse::tests::vhd036_catalogue -- --ignored --list
+          if ($LASTEXITCODE -ne 0 -or -not ($listed -match '^volume_browse::tests::vhd036_catalogue: test$')) { throw 'VHD036_NOT_RUN_TEST_NOT_LISTED' }
+      - name: Run bounded VHD fixture (explicit branch only)
+        shell: pwsh
+        run: ./tests/support/dfu036-vhd/run.ps1
