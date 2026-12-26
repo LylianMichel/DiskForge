@@ -312,6 +312,24 @@ jobs:
         run: |
           cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw 'Tests natifs échoués' }
+      # DFU-037: explicit private synthetic root; never run game discovery on a user PC.
+      - name: DFU-037 - decouverte NTFS native (fixture dediee)
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/DFU-037-native-discovery-365' && github.base_ref == 'dev' }}
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/diskforge-native/target
+          DFU037_FIXTURE: hosted-native-v1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'Fixture uniquement runner Windows heberge' }
+          $name = 'games::discovery::tests::hosted_ntfs_discovery_fixture'
+          $listed = cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --lib $name -- --list
+          if ($LASTEXITCODE -ne 0 -or ($listed -join "`n") -notmatch [regex]::Escape("${name}: test")) { throw 'Test natif DFU-037 absent' }
+          $result = cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --lib $name -- --ignored --exact --nocapture
+          $code = $LASTEXITCODE
+          $result | Write-Output
+          if ($code -ne 0 -or ($result -join "`n") -notmatch 'DFU037_NATIVE_NTFS_OK' -or ($result -join "`n") -notmatch '1 passed; 0 failed') { throw 'Preuve DFU-037 non acquise' }
       # Opt-in only for the same-repository diagnostic branch. All other
       # suites retain their usual ignored fixture; no production activation.
       # Opt-in only: repeat the unchanged selected-folder fixture on the

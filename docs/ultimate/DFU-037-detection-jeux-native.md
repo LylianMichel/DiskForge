@@ -45,3 +45,7 @@ registre réel Windows lu pendant ces essais cloud. À valider DEV Windows x64 e
 ARM64 : compte standard, Steam dossier usuel et bibliothèque sur autre disque,
 Epic, absence de client, permission refusée, réanalyse/manifestes malformés dans
 fixtures jetables ; vérifier que la découverte est strictement en lecture seule.
+
+### Complément de validation native DFU-037 (candidat)
+
+La fixture `games::discovery::tests::hosted_ntfs_discovery_fixture` est réservée au runner Windows ARM64 hébergé et à la PR de diagnostic. Elle injecte uniquement des indices de bibliothèques créés dans un sous-dossier neuf du checkout jetable ; elle appelle le véritable ouvreur de dossier P07 et le moteur de découverte, et n'appelle pas les API registre/KnownFolder avec de vraies installations. Elle vérifie deux bibliothèques Steam et un manifeste Epic, leurs tailles déclarées et inconnues, la provenance et le dossier observé, les refus d'un chemin hostile et d'un manifeste lié physiquement, l'absence de client et le contenu des fichiers témoins inchangé. Le marqueur `DFU037_NATIVE_NTFS_OK` n'est émis qu'après l'exécution réussie de toutes ces assertions. Aucun client réel, changement de registre, activation IPC, recherche globale, migration ou lancement ; la preuve x64, la validation GUI/DEV réelle et #361 restent nécessaires. Le test ordinaire est ignoré ; l'étape CI dédiée exige son exécution effective.
