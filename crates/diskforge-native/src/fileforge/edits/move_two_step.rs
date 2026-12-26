@@ -49,6 +49,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::with_setup(|_| {})
+    }
+    fn with_setup(setup: impl FnOnce(&Path)) -> Self {
         assert!(hosted_windows());
         let mut nonce = [0u8; 16];
         getrandom::getrandom(&mut nonce).unwrap();
@@ -60,6 +63,10 @@ impl Fixture {
         fs::create_dir(owned.0.join("source")).unwrap();
         fs::create_dir(owned.0.join("destination")).unwrap();
         fs::write(owned.0.join("source").join(NAME), CONTENT).unwrap();
+        // Construct pre-existing adverse fixture metadata before acquiring
+        // the unchanged strict locks. Creating a hardlink afterwards is
+        // itself denied by Windows (Win32 32), as observed in the first CI run.
+        setup(&owned.0);
         let parent = Dir::open_ambient_dir(temp, ambient_authority()).unwrap();
         let root = locked_directory(&parent, &name).unwrap();
         require_ntfs(&root).unwrap();
@@ -371,9 +378,11 @@ fn ntfs_two_step_refuses_collision_and_changed_source_or_destination() {
         f.both();
     }
     // A hard-linked source is not an ordinary uniquely owned fixture file.
-    let f = Fixture::new();
+    let f = Fixture::with_setup(|root| {
+        let dir = root.join("source");
+        fs::hard_link(dir.join(NAME), dir.join("alias.bin")).unwrap();
+    });
     let alias = f.owned.0.join("source").join("alias.bin");
-    fs::hard_link(&f.paths()[0], &alias).unwrap();
     assert!(confirmed_copy(&f, true).is_err());
     assert_eq!(fs::read(&alias).unwrap(), CONTENT);
     assert!(!f.paths()[1].exists());
