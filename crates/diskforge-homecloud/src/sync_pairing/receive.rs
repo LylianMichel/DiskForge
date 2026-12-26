@@ -107,15 +107,56 @@ impl Drop for RegisteredGrant<'_> {
     }
 }
 
-// Opaque historical byte proof only; even this sealed value cannot publish
-// or authorize filesystem writes. Any future host must revalidate live
-// owner scope, actual native identity/consent and quota at commit.
+// Historical channel/plan identity. It intentionally retains only metadata:
+// no stream, receipt capability, live grant, request MAC/key or deadline.
+// The DirectoryScope includes its *ceiling*, not a grant for every right;
+// the only successful observed intent here was ReceiveIntoDirectory.
+// This descriptor alone is not evidence that a transfer even occurred.
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct HistoricalBinding {
+    pair: DeviceBinding,
+    epoch: u64,
+    scope: DirectoryScope,
+    intent: Intent,
+    source: [u8; 32],
+    version: u64,
+    total: usize,
+    quota: usize,
+    plan_digest: [u8; 32],
+    independent_source_sha256: [u8; 32],
+    // Digest of the exact direction-specific canonical context used in
+    // this stream's HMACs. No exported TLS key or request tag.
+    context_sha256: [u8; 32],
+}
+
+// Opaque historical byte proof only. The successful seal is the final
+// transition that constructs this value; the RegisteredGrant still drops
+// and is tombstoned on return. No live authority, even for an exact match.
 struct VerifiedReceive {
     bytes: Zeroizing<Vec<u8>>,
     digest: [u8; 32],
-    source: [u8; 32],
-    version: u64,
-    scope: DirectoryScope,
+    binding: HistoricalBinding,
+}
+
+impl VerifiedReceive {
+    /// Compare to an independently reconstructed *original* context.
+    /// This read-only check neither creates nor consumes a permission,
+    /// validates a current epoch, renews a grant nor authorizes reuse of
+    /// the received bytes. Any later effect requires its own live native
+    /// selection, independently trusted source and fresh authorization.
+    fn check_historical_evidence(&self, expected: &HistoricalBinding) -> Result<(), ReceiveError> {
+        if self.binding != *expected {
+            return Err(ReceiveError::Binding);
+        }
+        let rehashed: [u8; 32] = Sha256::digest(&self.bytes[..]).into();
+        if self.bytes.len() != expected.total
+            || self.digest != expected.independent_source_sha256
+            || self.digest != rehashed
+        {
+            return Err(ReceiveError::Integrity);
+        }
+        Ok(())
+    }
 }
 
 fn context(
@@ -263,6 +304,19 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
     let epoch = receipt.revision;
     let expires = receipt.expires;
     let context = context(&receipt, true, requested_scope, &plan);
+    let historical_binding = HistoricalBinding {
+        pair: binding,
+        epoch,
+        scope: requested_scope,
+        intent: Intent::ReceiveIntoDirectory,
+        source: plan.source,
+        version: plan.version,
+        total: plan.total,
+        quota: plan.quota,
+        plan_digest: plan.digest(),
+        independent_source_sha256: plan.expected,
+        context_sha256: Sha256::digest(&context).into(),
+    };
     let key = hmac::Key::new(hmac::HMAC_SHA256, &receive_key[..]);
     let live = || currently_live(revision, cancel, epoch, expires);
     let check = |role: &[u8], index| {
@@ -362,9 +416,7 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
         Ok(VerifiedReceive {
             bytes,
             digest,
-            source: plan.source,
-            version: plan.version,
-            scope: requested_scope,
+            binding: historical_binding,
         })
     })
     .await
