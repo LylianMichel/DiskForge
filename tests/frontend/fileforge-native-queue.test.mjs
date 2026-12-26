@@ -110,3 +110,35 @@ test("FileForge queue : replacement adapter isolates pending observations and co
     assert.equal(document.querySelector('[aria-label="File native de copies"]'),null);
   }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
 });
+
+test("FileForge queue capability : refuse missing, callable, malformed and accessor adapters without reading them",async()=>{
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  try{
+    const {fileForgeQueueApiFor}=await server.ssrLoadModule("/src/stitch/fileForgeQueueApi.ts");
+    let reads=0,calls=0;
+    const method=()=>{calls++;throw Error("No operation expected");};
+    const valid={snapshot:method,pick:method,dispatch:method,cancel:method};
+    const replacement={...valid};
+    const host={fileForgeQueueApi:valid};
+    assert.equal(fileForgeQueueApiFor(host),valid);
+    assert.equal(fileForgeQueueApiFor(host),valid,"stable candidate identity");
+    host.fileForgeQueueApi=replacement;
+    assert.equal(fileForgeQueueApiFor(host),replacement,"replacement identity");
+    assert.equal(fileForgeQueueApiFor(null),undefined);
+    assert.equal(fileForgeQueueApiFor({}),undefined);
+    assert.equal(fileForgeQueueApiFor({fileForgeQueueApi:method}),undefined);
+    assert.equal(fileForgeQueueApiFor({fileForgeQueueApi:{...valid,cancel:null}}),undefined);
+    assert.equal(fileForgeQueueApiFor({fileForgeQueueApi:{snapshot:method}}),undefined);
+    assert.equal(fileForgeQueueApiFor({fileForgeQueueApi:[]}),undefined);
+    const proxy=new Proxy({}, {get(){reads++;return ()=>{};}});
+    assert.equal(fileForgeQueueApiFor(proxy),undefined);
+    const accessor=Object.defineProperty({},"fileForgeQueueApi",{get(){reads++;return valid;}});
+    assert.equal(fileForgeQueueApiFor(accessor),undefined);
+    const unsafe={...valid};
+    Object.defineProperty(unsafe,"snapshot",{get(){reads++;return method;}});
+    assert.equal(fileForgeQueueApiFor({fileForgeQueueApi:unsafe}),undefined);
+    const refusing=new Proxy({}, {getOwnPropertyDescriptor(){throw Error("Unavailable");}});
+    assert.equal(fileForgeQueueApiFor(refusing),undefined);
+    assert.equal(reads,0,"no accessor or fallback get invoked");assert.equal(calls,0,"no IPC invoked");
+  }finally{await server.close();}
+});
