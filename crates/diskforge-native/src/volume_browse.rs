@@ -702,6 +702,84 @@ mod tests {
         );
         // Neither the real drive contents nor user profile are enumerated.
     }
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "only on explicitly attested disposable hosted VHD"]
+    fn vhd036_catalogue() {
+        let root = super::vhd036_guard::root();
+        let (binding, held) = VolumeBinding::observe(&root).expect("VHD NTFS");
+        assert!(binding.guid.eq_ignore_ascii_case(&std::env::var("DFU036_VOLUME_GUID").unwrap()));
+        assert_eq!(binding.verify_held_root(&held).unwrap(), binding.identity());
+        let scope = VolumeScope::new(root.clone(), binding.identity(), None);
+        let catalog = NativeCatalog::from_verified_volume(&binding, held, scope).unwrap();
+        assert!(catalog.checked_root_path().is_err(), "read-only catalogue");
+        drop(catalog);
+
+        let state = NativeVolumeBrowseState::default();
+        let scans = NativeScanState::default();
+        let rows = state.options().unwrap();
+        let row = rows.iter().find(|r| Path::new(&r.root) == root).expect("VHD detected");
+        assert!(row.selectable && row.filesystem.as_deref() == Some("NTFS"));
+        assert!(state.begin(root.to_str().unwrap()).is_err());
+        let permit = state.begin(&row.id).unwrap();
+        drop(permit); // cancelled selection must release the slot.
+        let selection = state.begin(&row.id).unwrap().finish_after_confirmation(&scans).unwrap();
+        assert_eq!(selection.root, row.root);
+        assert!(!selection.profile_included);
+        let page = |parent, offset, limit| state.list(PageRequest {
+            root_id: selection.root_id.clone(), parent, offset, limit,
+        });
+        let roots = page(None, 0, 100).unwrap();
+        let fixture = roots.items.iter().find(|item| item.display_path.ends_with("dfu036-fixture")).unwrap().entry_ref.clone();
+        assert!(roots.items.iter().all(|item| !item.display_path.ends_with("Windows") && !item.display_path.ends_with("Users")));
+        let first = page(Some(fixture.clone()), 0, 2).unwrap();
+        let second = page(Some(fixture.clone()), 2, 2).unwrap();
+        assert_eq!((first.total, second.total, first.offset, second.offset), (4,4,0,2));
+        let mut names = Vec::new();
+        for entry in first.items.iter().chain(&second.items) {
+            let metadata = state.inspect(entry.entry_ref.clone()).unwrap();
+            if metadata.kind == "file" {
+                assert_eq!(metadata.size_bytes, Some(14));
+            }
+            names.push(metadata.label);
+        }
+        names.sort();
+        assert_eq!(names, ["alpha.txt", "beta.txt", "ordinary", "école.txt"]);
+        assert!(page(Some(EntryReference { root_id: selection.root_id.clone(), id: "../Windows".into() }), 0, 1).is_err());
+        assert!(state.breadcrumb(selection.root_id.clone(), Some(fixture)).unwrap().len() >= 2);
+        // Cancellation is idempotent if the tiny fixture already completed.
+        scans.cancel(selection.scan.scan_id).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let snapshot = scans.snapshot(selection.scan.scan_id).unwrap();
+            if snapshot.status != "running" {
+                assert!(matches!(snapshot.status, "completed" | "cancelled"));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        state.close(selection.root_id.clone()).unwrap();
+        assert!(page(None, 0, 1).is_err());
+        println!("VHD036_BINDING {} {}", binding.identity.0, binding.identity.1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "only after exact hosted VHD detached by the attested harness"]
+    fn vhd036_detached() {
+        let root = super::vhd036_guard::root();
+        assert!(!root.exists());
+        let old = VolumeBinding {
+            root, guid: std::env::var("DFU036_VOLUME_GUID").unwrap(),
+            identity: (
+                std::env::var("DFU036_SERIAL").unwrap().parse().unwrap(),
+                std::env::var("DFU036_ROOT_ID").unwrap().parse().unwrap(),
+            ),
+        };
+        assert!(old.reopen().is_err(), "old real identity must be refused");
+    }
+
     #[test]
     fn forged_path_or_unissued_token_cannot_select_a_volume() {
         let state = NativeVolumeBrowseState::default();
@@ -717,5 +795,28 @@ mod tests {
             })
             .is_err());
         assert!(state.close("root-1".into()).is_err());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod vhd036_guard {
+    use std::path::PathBuf;
+    pub(super) fn root() -> PathBuf {
+        for (name, value) in [
+            ("GITHUB_ACTIONS", "true"),
+            ("RUNNER_OS", "Windows"),
+            ("RUNNER_ARCH", "ARM64"),
+            ("RUNNER_ENVIRONMENT", "github-hosted"),
+            ("GITHUB_REPOSITORY", "LylianMichel/DiskForge"),
+            ("GITHUB_REF", "refs/heads/test/dfu-036-volume-vhd-cloud"),
+        ] {
+            assert_eq!(std::env::var(name).as_deref(), Ok(value));
+        }
+        let root = std::env::var("DFU036_ROOT").unwrap();
+        let bytes = root.as_bytes();
+        assert!(bytes.len() == 3 && bytes[0].is_ascii_uppercase() && &bytes[1..] == b":\\");
+        let host = PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap());
+        assert_ne!(PathBuf::from(&root).components().next(), host.components().next());
+        root.into()
     }
 }
