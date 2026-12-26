@@ -34,3 +34,6 @@ Thumbs.db
 .homecloud-local/
 homecloud-local/
 *.pgpass
+
+# FileForge isolated QA frontend build
+dist-fileforge-resume-qa/

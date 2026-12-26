@@ -74,14 +74,25 @@ export function checkResumeResult(value:unknown):FileForgeResumeResult{
     !sameLocation(right,panes.right===null?null:panes.right.history[panes.right.cursor]))throw invalid();
   return {root_id:root,layout,tabs,right,tab_sessions:panes.tabs,right_session:panes.right};
 }
-export const fileForgeResumeApi:FileForgeResumeApi={
-  async save(request){
-    const value=await invoke<unknown>("fileforge_resume_save",{request:checkResumeInput(request)});
-    if(typeof value!=="boolean")throw invalid();
-    return value;
-  },
-  async choose(){
-    const value=await invoke<unknown>("fileforge_resume_choose");
-    return value===null?null:checkResumeResult(value);
-  },
-};
+// Common strict wire adapter. The product binds only its guarded IPC; the
+// isolated fixture executable supplies its own transport, never an app path.
+export function bindFileForgeResumeApi(transport:{
+  save(request:FileForgeResumeInput):Promise<unknown>;
+  choose():Promise<unknown>;
+}):FileForgeResumeApi{
+  return {
+    async save(request){
+      const value=await transport.save(checkResumeInput(request));
+      if(typeof value!=="boolean")throw invalid();
+      return value;
+    },
+    async choose(){
+      const value=await transport.choose();
+      return value===null?null:checkResumeResult(value);
+    },
+  };
+}
+export const fileForgeResumeApi=bindFileForgeResumeApi({
+  save:request=>invoke<unknown>("fileforge_resume_save",{request}),
+  choose:()=>invoke<unknown>("fileforge_resume_choose"),
+});

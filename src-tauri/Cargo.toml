@@ -3,6 +3,7 @@ name = "diskforge"
 version = "0.1.0"
 description = "Analyse du stockage"
 edition = "2024"
+default-run = "diskforge"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -12,6 +13,12 @@ edition = "2024"
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "diskforge_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+# Fixture executable only. This feature is never enabled in the distribution.
+[[bin]]
+name = "fileforge-resume-qa"
+path = "../tests/qa/fileforge-resume/native.rs"
+required-features = ["fileforge-resume-qa"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -29,6 +36,7 @@ serde_json = "1"
 # Candidate Windows-only host. OFF in ordinary dev/release; no server.
 [features]
 default = []
+fileforge-resume-qa = ["tauri/custom-protocol"]
 homecloud-native = ["dep:diskforge-homecloud", "dep:tokio", "dep:windows-sys", "dep:zeroize"]
 
 [target.'cfg(windows)'.dependencies]

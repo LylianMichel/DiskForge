@@ -1,0 +1,115 @@
+name: FileForge QA fixture candidate
+
+on:
+  push:
+    branches: [test/P11-019-fileforge-resume-qa]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fileforge-resume-qa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  boundary:
+    if: github.repository == 'LylianMichel/DiskForge' && github.ref == 'refs/heads/test/P11-019-fileforge-resume-qa'
+    name: QA boundary and frontend (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npx --no-install tsc --noEmit -p tests/qa/fileforge-resume/tsconfig.json
+      - run: npx --no-install vite build --config tests/qa/fileforge-resume/vite.config.ts
+      - run: node --test --test-concurrency=1 tests/frontend/fileforge-resume.test.mjs tests/frontend/fileforge-qa-boundary.test.mjs
+      - run: python3 tests/e2e/p07_041_static_checks.py
+      - run: python3 tests/qa/fileforge-resume/check_isolation.py
+      - run: rustup toolchain install stable --profile minimal --component rustfmt
+      - run: cargo +stable fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+  windows-qa:
+    if: github.repository == 'LylianMichel/DiskForge' && github.ref == 'refs/heads/test/P11-019-fileforge-resume-qa'
+    name: QA binary and noninteractive tests (Windows ARM64)
+    runs-on: windows-11-vs2026-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+          architecture: arm64
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Verify hosted runner only
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Fixture compile only on hosted runner' }
+      - name: Rust ARM64
+        shell: pwsh
+        run: |
+          rustup toolchain install stable-aarch64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Rust install failed' }
+          rustup default stable-aarch64-pc-windows-msvc
+          rustc -Vv
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          prefix-key: diskforge-fileforge-qa-v1
+          key: windows-arm64
+          cache-bin: 'false'
+          cache-workspace-crates: 'false'
+          save-if: 'false'
+          workspaces: src-tauri -> target
+      - run: npm ci
+      - run: npm run build
+      - run: npx --no-install tsc --noEmit -p tests/qa/fileforge-resume/tsconfig.json
+      - run: npx --no-install vite build --config tests/qa/fileforge-resume/vite.config.ts
+      - name: Verify product stays default-off and compiles
+        shell: pwsh
+        run: |
+          cargo check --locked --manifest-path src-tauri/Cargo.toml --no-default-features --bin diskforge
+          if ($LASTEXITCODE -ne 0) { throw 'Product check failed' }
+          $gate = cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib commands::fileforge_resume::tests::resume_desktop_runtime_remains_refused -- --exact --nocapture
+          $exit = $LASTEXITCODE
+          $gate | Write-Output
+          if ($exit -ne 0 -or -not ($gate -match '1 passed; 0 failed')) { throw 'Production refusal gate not proven' }
+      - name: QA isolation tests, no application launch
+        shell: pwsh
+        run: |
+          $names = cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features fileforge-resume-qa --bin fileforge-resume-qa -- --list
+          if ($LASTEXITCODE -ne 0 -or -not ($names -match 'exact_fixture_allowlist_refuses_foreign_paths_before_io') -or -not ($names -match 'new_process_state_reports_no_catalogue_or_session_activity') -or -not ($names -match 'isolated_profile_requires_prepared_directories_and_does_not_read_session') -or -not ($names -match 'embedded_context_is_qa_without_starting_window')) { throw 'Required QA tests missing' }
+          $proof = cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features fileforge-resume-qa --bin fileforge-resume-qa -- --nocapture
+          $exit = $LASTEXITCODE
+          $proof | Write-Output
+          if ($exit -ne 0 -or -not ($proof -match '5 passed; 0 failed')) { throw 'QA tests not completed' }
+      - name: Build QA executable only (no installer or launch)
+        shell: pwsh
+        run: |
+          cargo build --locked --release --manifest-path src-tauri/Cargo.toml --no-default-features --features fileforge-resume-qa --bin fileforge-resume-qa
+          if ($LASTEXITCODE -ne 0) { throw 'QA build failed' }
+          $binary = (Resolve-Path -LiteralPath 'src-tauri/target/release/fileforge-resume-qa.exe').Path
+          $bytes = [IO.File]::ReadAllBytes($binary)
+          $offset = [BitConverter]::ToInt32($bytes, 0x3c)
+          if ([BitConverter]::ToUInt16($bytes, ($offset + 4)) -ne 0xaa64) { throw 'Not ARM64' }
+          $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
+          "$hash  fileforge-resume-qa.exe" | Set-Content -LiteralPath 'src-tauri/target/release/fileforge-resume-qa.sha256' -Encoding ascii
+          @{ purpose = 'fixture-only; GUI_NOT_RUN'; commit = $env:GITHUB_SHA; architecture = 'arm64'; sha256 = $hash; app_id = 'com.diskforge.qa.fileforge.resume' } |
+            ConvertTo-Json | Set-Content -LiteralPath 'src-tauri/target/release/fileforge-resume-qa.build-info.json' -Encoding utf8
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: fileforge-resume-qa-fixture-only-arm64
+          retention-days: 7
+          path: |
+            src-tauri/target/release/fileforge-resume-qa.exe
+            src-tauri/target/release/fileforge-resume-qa.sha256
+            src-tauri/target/release/fileforge-resume-qa.build-info.json
+          if-no-files-found: error
