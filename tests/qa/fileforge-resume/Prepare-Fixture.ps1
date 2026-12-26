@@ -1,8 +1,16 @@
-# Run only after a separate GO in a disposable Windows VM or isolated test account.
-# Never invoke in CI or on the personal profile. Refuses an existing QA scope.
-param([Parameter(Mandatory=$true)][ValidateSet("QA-FIXTURE-V1")][string]$Confirm)
+﻿# Run only after a separate GO in a disposable Windows VM or isolated test account.
+# Never invoke on the personal profile. A separate exact hosted-runner guard permits the QA recipe.
+param([Parameter(Mandatory=$true)][ValidateSet("QA-FIXTURE-V1")][string]$Confirm,[switch]$HostedFixture)
 $ErrorActionPreference = 'Stop'
 if ($Confirm -cne 'QA-FIXTURE-V1') { throw 'Fixture not approved' }
+if ($HostedFixture) {
+    if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+        $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_REPOSITORY -cne 'LylianMichel/DiskForge' -or
+        $env:GITHUB_REF -cne 'refs/heads/test/P11-019-fileforge-resume-qa' -or
+        $env:GITHUB_EVENT_NAME -cne 'push' -or $env:DFU_FILEFORGE_QA_GUI -cne 'hosted-qa-v1') {
+        throw 'Hosted fixture refused'
+    }
+} elseif ($env:GITHUB_ACTIONS -eq 'true') { throw 'Explicit hosted fixture guard required' }
 $base = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
 if (-not [System.IO.Path]::IsPathRooted($base)) { throw 'LocalAppData indisponible' }
 

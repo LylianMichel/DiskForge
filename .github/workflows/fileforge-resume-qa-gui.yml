@@ -1,0 +1,56 @@
+name: FileForge QA hosted GUI recipe
+
+on:
+  push:
+    branches: [test/P11-019-fileforge-resume-qa]
+    paths:
+      - '.github/workflows/fileforge-resume-qa-gui.yml'
+      - 'tests/qa/fileforge-resume/Hosted-Recipe.ps1'
+      - 'tests/qa/fileforge-resume/Prepare-Fixture.ps1'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: fileforge-resume-qa-gui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hosted-gui:
+    if: github.repository == 'LylianMichel/DiskForge' && github.ref == 'refs/heads/test/P11-019-fileforge-resume-qa'
+    name: Real native UIAutomation, fixture-only (Windows ARM64)
+    runs-on: windows-11-vs2026-arm
+    timeout-minutes: 12
+    env:
+      DFU_FILEFORGE_QA_GUI: hosted-qa-v1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify hosted scope before artifact download
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/test/P11-019-fileforge-resume-qa') { throw 'REFUSED_HOSTED_QA_SCOPE' }
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: '17911450463'
+          run-id: '51944269099'
+          github-token: ${{ github.token }}
+          repository: LylianMichel/DiskForge
+          path: ${{ runner.temp }}/fileforge-qa-gui-download
+          merge-multiple: true
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Native GUI recipe (no debug ports, no installation)
+        shell: powershell
+        run: |
+          & './tests/qa/fileforge-resume/Hosted-Recipe.ps1'
+      - name: Preserve only synthetic proof
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: fileforge-resume-qa-hosted-gui-proof
+          retention-days: 7
+          path: ${{ runner.temp }}/fileforge-qa-gui-proof/proof.json
+          if-no-files-found: warn
