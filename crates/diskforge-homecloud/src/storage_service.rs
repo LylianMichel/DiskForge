@@ -68,6 +68,17 @@ pub struct DownloadResult {
     pub size_bytes: u64,
 }
 
+/// Independently observed committed metadata, not a permission or a path.
+/// A later download must revalidate the session and this exact revision.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DownloadProof {
+    pub file: FileId,
+    pub label: DisplayName,
+    pub revision: u64,
+    pub size_bytes: u64,
+    pub digest: Digest,
+}
+
 // Upload reference is opaque and must be resolved only through the session
 // and exact reservation scope; possession alone carries no permission.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -807,6 +818,63 @@ impl StorageService {
         Ok(self.local.logout(bearer)?)
     }
 
+    /// Return a separate expected digest from the committed version metadata.
+    /// No bytes, destination, privilege or reservation are created by this call.
+    pub fn download_proof(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+    ) -> Result<DownloadProof, StorageError> {
+        let owner = self
+            .local
+            .sessions
+            .resolve(bearer)
+            .map_err(LocalError::from)?;
+        let observed = self
+            .local
+            .metadata
+            .observe_file(&owner, file)
+            .map_err(|_| StorageError::Refused)?;
+        let (label, id, bytes, hash) = self.local.metadata.download_info(&owner, file)?;
+        if observed.label != label
+            || self
+                .local
+                .sessions
+                .resolve(bearer)
+                .map_err(LocalError::from)?
+                != owner
+            || self
+                .local
+                .metadata
+                .observe_file(&owner, file)
+                .map_err(|_| StorageError::Refused)?
+                != observed
+            || self.local.metadata.download_info(&owner, file)?
+                != (label.clone(), id, bytes, hash.clone())
+        {
+            return Err(StorageError::Refused);
+        }
+        Ok(DownloadProof {
+            file: file.clone(),
+            label,
+            revision: observed.revision,
+            size_bytes: bytes,
+            digest: hash,
+        })
+    }
+
+    /// The observed revision is not authorization; never emit bytes for a
+    /// changed, missing, foreign, or no longer authorized current object.
+    pub fn download_at_revision(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+        revision: u64,
+        output: &mut impl Write,
+    ) -> Result<DownloadResult, StorageError> {
+        self.download_inner(bearer, file, Some(revision), output)
+    }
+
     /// Local download to an explicitly supplied writer (not a path). A bounded
     /// verified buffer is delivered only after all checks; no streaming of
     /// unauthenticated or corrupt blob data and no output on refusal.
@@ -816,12 +884,33 @@ impl StorageService {
         file: &FileId,
         output: &mut impl Write,
     ) -> Result<DownloadResult, StorageError> {
+        self.download_inner(bearer, file, None, output)
+    }
+
+    fn download_inner(
+        &mut self,
+        bearer: &[u8],
+        file: &FileId,
+        expected_revision: Option<u64>,
+        output: &mut impl Write,
+    ) -> Result<DownloadResult, StorageError> {
         let owner = self
             .local
             .sessions
             .resolve(bearer)
             .map_err(LocalError::from)?;
+        let observed = self
+            .local
+            .metadata
+            .observe_file(&owner, file)
+            .map_err(|_| StorageError::Refused)?;
+        if expected_revision.is_some_and(|revision| revision != observed.revision) {
+            return Err(StorageError::Refused);
+        }
         let (label, id, bytes, hash) = self.local.metadata.download_info(&owner, file)?;
+        if label != observed.label {
+            return Err(StorageError::Refused);
+        }
         let data = self.blobs.read_verified(&id, bytes, &hash)?;
         if self
             .local
@@ -832,8 +921,15 @@ impl StorageService {
         {
             return Err(StorageError::Refused);
         }
-        // Reconfirm the exact committed metadata before releasing any bytes.
-        if self.local.metadata.download_info(&owner, file)? != (label.clone(), id, bytes, hash) {
+        // Reconfirm the exact committed metadata and revision before releasing any bytes.
+        if self
+            .local
+            .metadata
+            .observe_file(&owner, file)
+            .map_err(|_| StorageError::Refused)?
+            != observed
+            || self.local.metadata.download_info(&owner, file)? != (label.clone(), id, bytes, hash)
+        {
             return Err(StorageError::Refused);
         }
         for chunk in data.chunks(64 * 1024) {
@@ -1443,10 +1539,118 @@ pub(crate) mod tests {
         );
         assert_eq!(monitor.report().phase, BackupPhase::Validate);
         assert_eq!(monitor.report().error, Some(BackupError::Integrity));
+        assert_eq!(
+            monitor.report().storage_error,
+            Some(crate::blob_store::BlobError::Integrity)
+        );
         assert_eq!(monitor.report().checks_attempted, 0);
         assert!(!monitor.report().destination_started);
         assert!(dest.store().empty_root().unwrap());
         assert_eq!(std::fs::read(path).unwrap(), b"tam");
+    }
+
+    #[test]
+    fn backup_monitor_reports_actual_archive_read_fault_in_journal_without_restore() {
+        use crate::backup::{BackupError, BackupMonitor, BackupPhase};
+        use crate::backup_journal::BackupObservationJournal;
+        use crate::blob_store::BlobError;
+        let source_root = RootFixture::new();
+        let archive_root = RootFixture::new();
+        let target_root = RootFixture::new();
+        let journal_root = RootFixture::new();
+        let (mut original, a, b, fa, _fb) = setup(&source_root);
+        let token = original.login(&a, PASSWORD_A).unwrap();
+        let uploaded = original
+            .upload(
+                token.bearer(),
+                &fa,
+                "fixture.txt",
+                3,
+                proof(b"abc").as_str(),
+                &mut &b"abc"[..],
+            )
+            .unwrap();
+        let receipt = original.capture_backup(archive_root.dir(), true).unwrap();
+        // Tamper only a private synthetic archive file, preserving length.
+        // The real BlobStore verifies the independent receipt and rejects it.
+        let path = std::fs::read_dir(&archive_root.0)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut tampered = std::fs::read(&path).unwrap();
+        tampered[0] ^= 0x01;
+        std::fs::write(&path, &tampered).unwrap();
+        let mut accounts = AccountStore::new().unwrap();
+        accounts.provision(a.clone(), PASSWORD_A).unwrap();
+        accounts.provision(b.clone(), PASSWORD_B).unwrap();
+        let mut monitor = BackupMonitor::default();
+        let mut journal = BackupObservationJournal::open(journal_root.dir(), vec![]).unwrap();
+        let outcome = StorageService::restore_backup_journaled(
+            accounts,
+            archive_root.dir(),
+            target_root.dir(),
+            &receipt,
+            false,
+            true,
+            &mut monitor,
+            &mut journal,
+        )
+        .unwrap();
+        assert!(matches!(outcome.operation, Err(BackupError::Integrity)));
+        let report = outcome.observation.unwrap().report();
+        assert_eq!(report.phase, BackupPhase::Validate);
+        assert_eq!(report.error, Some(BackupError::Integrity));
+        assert_eq!(report.storage_error, Some(BlobError::Integrity));
+        assert_eq!(report.checks_attempted, 0);
+        assert!(!report.destination_started);
+        assert_eq!(report.published_objects, 0);
+        assert!(target_root.store().empty_root().unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), tampered);
+        let receipts = journal.receipts().unwrap();
+        drop(journal);
+        let mut journal = BackupObservationJournal::open(journal_root.dir(), receipts).unwrap();
+        assert_eq!(journal.receipts().unwrap()[0].report(), report);
+        // Missing the expected internal name is a different storage fault
+        // from the changed digest. Rename the synthetic archive only; the
+        // original bytes and independent receipt are preserved.
+        let isolated_name = archive_root.0.join("isolated-fixture-archive");
+        std::fs::rename(&path, &isolated_name).unwrap();
+        let mut accounts = AccountStore::new().unwrap();
+        accounts.provision(a.clone(), PASSWORD_A).unwrap();
+        accounts.provision(b, PASSWORD_B).unwrap();
+        let missing = StorageService::restore_backup_journaled(
+            accounts,
+            archive_root.dir(),
+            target_root.dir(),
+            &receipt,
+            false,
+            true,
+            &mut monitor,
+            &mut journal,
+        )
+        .unwrap();
+        assert!(matches!(missing.operation, Err(BackupError::Integrity)));
+        let missing_report = missing.observation.unwrap().report();
+        assert_eq!(missing_report.error, Some(BackupError::Integrity));
+        assert_eq!(missing_report.storage_error, Some(BlobError::Refused));
+        assert_eq!(missing_report.checks_attempted, 0);
+        assert!(!missing_report.destination_started);
+        assert!(target_root.store().empty_root().unwrap());
+        assert_eq!(std::fs::read(&isolated_name).unwrap(), tampered);
+        let receipts = journal.receipts().unwrap();
+        assert_eq!(receipts.len(), 2);
+        drop(journal);
+        let reopened = BackupObservationJournal::open(journal_root.dir(), receipts).unwrap();
+        let reports = reopened.receipts().unwrap();
+        assert_eq!(reports[0].report(), report);
+        assert_eq!(reports[1].report(), missing_report);
+        let mut output = Vec::new();
+        original
+            .download(token.bearer(), &uploaded.file, &mut output)
+            .unwrap();
+        assert_eq!(output, b"abc");
     }
 
     #[test]
@@ -1882,6 +2086,74 @@ pub(crate) mod tests {
         );
         assert!(rejected.is_empty());
     }
+    #[test]
+    fn download_proof_refuses_same_size_new_revision_and_foreign_session() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let ta = service.login(&a, PASSWORD_A).unwrap();
+        let tb = service.login(&b, PASSWORD_B).unwrap();
+        let uploaded = service
+            .upload(
+                ta.bearer(),
+                &fa,
+                "safe.txt",
+                3,
+                proof(b"old").as_str(),
+                &mut &b"old"[..],
+            )
+            .unwrap();
+        let file = &uploaded.file;
+        let old = service.download_proof(ta.bearer(), file).unwrap();
+        assert_eq!(old.digest, proof(b"old"));
+        assert_eq!(old.label.as_str(), "safe.txt");
+        assert_eq!(old.size_bytes, 3);
+        assert_eq!(
+            service.download_proof(tb.bearer(), file),
+            Err(StorageError::Refused)
+        );
+        let mut out = Vec::new();
+        assert_eq!(
+            service.download_at_revision(tb.bearer(), file, old.revision, &mut out),
+            Err(StorageError::Refused)
+        );
+        assert!(out.is_empty());
+        let next = service
+            .begin_version_upload(ta.bearer(), file, old.revision, 3, proof(b"new").as_str())
+            .unwrap();
+        service
+            .append_upload(
+                ta.bearer(),
+                &next.reference,
+                0,
+                &next.prefix_sha256,
+                &mut &b"new"[..],
+            )
+            .unwrap();
+        service.finish_upload(ta.bearer(), &next.reference).unwrap();
+        assert_eq!(
+            service.download_at_revision(ta.bearer(), file, old.revision, &mut out),
+            Err(StorageError::Refused)
+        );
+        assert!(out.is_empty());
+        let fresh = service.download_proof(ta.bearer(), file).unwrap();
+        assert_ne!(fresh.revision, old.revision);
+        assert_eq!(fresh.size_bytes, old.size_bytes);
+        assert_eq!(fresh.digest, proof(b"new"));
+        service
+            .download_at_revision(ta.bearer(), file, fresh.revision, &mut out)
+            .unwrap();
+        assert_eq!(out, b"new");
+        service.logout(ta.bearer()).unwrap();
+        assert_eq!(
+            service.download_proof(ta.bearer(), file),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            service.download_at_revision(ta.bearer(), file, fresh.revision, &mut Vec::new()),
+            Err(StorageError::Refused)
+        );
+    }
+
     #[test]
     fn tampered_blob_or_hardlink_refused_before_any_output() {
         let root = RootFixture::new();

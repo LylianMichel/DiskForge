@@ -34,6 +34,39 @@ const MAX_DEPTH: usize = 64;
 const MAX_DISPLAY_BYTES: usize = 4096;
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
 
+// Keep the existing root-[0-9]+ wire grammar and 64-byte Identifier limit.
+// Fresh OS entropy on each catalogue separates process instances (including
+// a fork); the local sequence prevents reuse within this process even if
+// entropy repeats. No path, machine identity, timestamp, or persisted state
+// participates. A failed entropy source or exhausted sequence refuses the
+// catalogue rather than falling back to a predictable identifier.
+fn allocate_root_id(
+    counter: &AtomicU64,
+    fill: impl FnOnce(&mut [u8]) -> Result<(), FileError>,
+) -> Result<Identifier, FileError> {
+    let mut bytes = [0u8; 16];
+    fill(&mut bytes)?;
+    let entropy = u128::from_be_bytes(bytes);
+    if entropy == 0 {
+        return Err(FileError::Unavailable);
+    }
+    let mut sequence = counter.load(Ordering::Relaxed);
+    loop {
+        let next = sequence.checked_add(1).ok_or(FileError::Unavailable)?;
+        match counter.compare_exchange_weak(sequence, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(observed) => sequence = observed,
+        }
+    }
+    // 39 decimal digits for u128 + 20 for u64 + 5-byte prefix = 64.
+    Identifier::new(&format!("root-{entropy:039}{sequence:020}"))
+}
+fn next_root_id() -> Result<Identifier, FileError> {
+    allocate_root_id(&NEXT_ROOT, |bytes| {
+        getrandom::getrandom(bytes).map_err(|_| FileError::Unavailable)
+    })
+}
+
 type Identity = (u64, u64);
 #[derive(Clone)]
 struct Observed {
@@ -254,21 +287,9 @@ impl NativeCatalog {
         };
         #[cfg(not(windows))]
         let root_identity = identity(&root)?;
-        let mut sequence = NEXT_ROOT.load(Ordering::Relaxed);
-        loop {
-            let next = sequence.checked_add(1).ok_or(FileError::Unavailable)?;
-            match NEXT_ROOT.compare_exchange_weak(
-                sequence,
-                next,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(observed) => sequence = observed,
-            }
-        }
+        let root_id = next_root_id()?;
         Ok(Self {
-            root_id: Identifier::new(&format!("root-{sequence}"))?,
+            root_id,
             root,
             root_identity,
             display,
@@ -650,6 +671,46 @@ mod tests {
     ) -> ListRequest {
         ListRequest::new(c.root_id().clone(), parent, offset, limit).unwrap()
     }
+    #[test]
+    fn root_identifier_entropy_failure_zero_and_exhaustion_fail_closed() {
+        let counter = AtomicU64::new(1);
+        assert!(matches!(
+            allocate_root_id(&counter, |_| Err(FileError::Unavailable)),
+            Err(FileError::Unavailable)
+        ));
+        assert!(matches!(
+            allocate_root_id(&counter, |bytes| {
+                bytes.fill(0);
+                Ok(())
+            }),
+            Err(FileError::Unavailable)
+        ));
+        assert_eq!(counter.load(Ordering::Relaxed), 1);
+        let source = |bytes: &mut [u8]| {
+            bytes.fill(0xff);
+            Ok(())
+        };
+        let first = allocate_root_id(&counter, source).unwrap();
+        let second = allocate_root_id(&counter, source).unwrap();
+        assert_ne!(first, second); // even identical synthetic entropy
+        for id in [&first, &second] {
+            let text = id.as_str();
+            assert_eq!(text.len(), 64);
+            assert!(text
+                .strip_prefix("root-")
+                .unwrap()
+                .bytes()
+                .all(|b| b.is_ascii_digit()));
+            assert!(Identifier::new(text).is_ok());
+        }
+        let exhausted = AtomicU64::new(u64::MAX);
+        assert!(matches!(
+            allocate_root_id(&exhausted, source),
+            Err(FileError::Unavailable)
+        ));
+        assert_eq!(exhausted.load(Ordering::Relaxed), u64::MAX);
+    }
+
     #[cfg(unix)]
     #[test]
     fn separate_volume_catalog_omits_protected_and_replaced_profiles() {

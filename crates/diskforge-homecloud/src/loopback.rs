@@ -27,11 +27,12 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer},
     ServerConfig,
 };
+use rustls_pki_types::pem::SectionKind;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use std::{
-    io::{Cursor, Seek, SeekFrom, Write},
+    io::{Seek, SeekFrom, Write},
     net::{Ipv4Addr, SocketAddr},
     path::Path,
     sync::{Arc, Mutex},
@@ -257,6 +258,50 @@ async fn files(
         Ok(json_response(json!({"files":rows.iter().map(|r|json!({"id":r.id.as_str(),"label":r.label.as_str(),"size":r.size_bytes})).collect::<Vec<_>>()})))
     }).await
 }
+async fn download_proof(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    RoutePath(raw): RoutePath<String>,
+) -> ApiResult {
+    let key = bearer(&headers)?;
+    let id = FileId::new(&raw).map_err(|_| StatusCode::FORBIDDEN)?;
+    api.execute(move |store| {
+        let proof = store.download_proof(&*key, &id).map_err(reject_storage)?;
+        Ok(json_response(json!({
+            "id": proof.file.as_str(),
+            "label": proof.label.as_str(),
+            "revision": proof.revision,
+            "size": proof.size_bytes,
+            "sha256": proof.digest.as_str(),
+        })))
+    })
+    .await
+}
+
+async fn download_checked(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    RoutePath((raw, revision)): RoutePath<(String, String)>,
+) -> ApiResult {
+    let key = bearer(&headers)?;
+    let id = FileId::new(&raw).map_err(|_| StatusCode::FORBIDDEN)?;
+    let observed = revision.parse::<u64>().map_err(|_| StatusCode::FORBIDDEN)?;
+    if observed == 0
+        || observed > diskforge_domain::syncforge::sync_contract::MAX_SAFE_INTEGER
+        || observed.to_string() != revision
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    api.execute(move |store| {
+        let mut output = Vec::new();
+        store
+            .download_at_revision(&*key, &id, observed, &mut output)
+            .map_err(reject_storage)?;
+        download_response(output)
+    })
+    .await
+}
+
 async fn download(
     State(api): State<Api>,
     headers: HeaderMap,
@@ -269,17 +314,21 @@ async fn download(
         store
             .download(&*key, &id, &mut output)
             .map_err(reject_storage)?;
-        // Store already verified the committed blob. Bind the exact response
-        // bytes to a trusted TLS response digest, not a user-provided label.
-        let digest = hex(&Sha256::digest(&output));
-        let value =
-            header::HeaderValue::from_str(&digest).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        let mut response =
-            ([(header::CONTENT_TYPE, "application/octet-stream")], output).into_response();
-        response.headers_mut().insert("x-homecloud-sha256", value);
-        Ok(response)
+        download_response(output)
     })
     .await
+}
+
+fn download_response(output: Vec<u8>) -> ApiResult {
+    // Store already verified the committed blob. Bind exact response bytes to
+    // a trusted TLS response digest, not a user-provided label.
+    let digest = hex(&Sha256::digest(&output));
+    let value =
+        header::HeaderValue::from_str(&digest).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let mut response =
+        ([(header::CONTENT_TYPE, "application/octet-stream")], output).into_response();
+    response.headers_mut().insert("x-homecloud-sha256", value);
+    Ok(response)
 }
 async fn logout(State(api): State<Api>, headers: HeaderMap) -> ApiResult {
     let key = bearer(&headers)?;
@@ -454,6 +503,8 @@ fn router(api: Api) -> Router {
         .route("/v1/roots", get(roots))
         .route("/v1/folders/{id}", get(files))
         .route("/v1/files/{id}", get(download))
+        .route("/v1/files/{id}/proof", get(download_proof))
+        .route("/v1/files/{id}/revision/{revision}", get(download_checked))
         .route("/v1/upload", post(upload))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD))
         .layer(middleware::from_fn_with_state(api.clone(), boundary))
@@ -463,33 +514,46 @@ fn tls_config(cert: &Path, key: &Path) -> Result<ServerConfig, LoopbackError> {
     let cert = read_transport_material(cert).map_err(|_| LoopbackError::Refused)?;
     let key = read_transport_material(key).map_err(|_| LoopbackError::Refused)?;
     let mut certs = Vec::<CertificateDer<'static>>::new();
-    for item in rustls_pemfile::read_all(&mut Cursor::new(cert.as_slice())) {
-        match item.map_err(|_| LoopbackError::Refused)? {
-            rustls_pemfile::Item::X509Certificate(cert) => certs.push(cert),
+    for item in crate::transport_pem::sections(cert.as_slice()) {
+        let (kind, der) = item.map_err(|_| LoopbackError::Refused)?;
+        match kind {
+            SectionKind::Certificate => certs.push(CertificateDer::from(der.into_vec())),
             _ => return Err(LoopbackError::Refused),
         }
         if certs.len() > 4 {
             return Err(LoopbackError::Refused);
         }
     }
-    let mut private: Option<PrivateKeyDer<'static>> = None;
-    for item in rustls_pemfile::read_all(&mut Cursor::new(key.as_slice())) {
-        let k = match item.map_err(|_| LoopbackError::Refused)? {
-            rustls_pemfile::Item::Pkcs1Key(k) => PrivateKeyDer::Pkcs1(k),
-            rustls_pemfile::Item::Pkcs8Key(k) => PrivateKeyDer::Pkcs8(k),
-            rustls_pemfile::Item::Sec1Key(k) => PrivateKeyDer::Sec1(k),
+    // Keep the first candidate guarded until the *entire* PEM is parsed and
+    // exactly one permitted key is established. A malformed trailing section,
+    // mixed material or duplicate key drops and zeroizes all decoded candidates.
+    let mut private = None;
+    for item in crate::transport_pem::sections(key.as_slice()) {
+        let (kind, der) = item.map_err(|_| LoopbackError::Refused)?;
+        match kind {
+            SectionKind::RsaPrivateKey | SectionKind::PrivateKey | SectionKind::EcPrivateKey => {}
             _ => return Err(LoopbackError::Refused),
-        };
-        if private.replace(k).is_some() {
+        }
+        if private.is_some() {
             return Err(LoopbackError::Refused);
         }
+        private = Some((kind, der));
     }
+    let (kind, der) = private.ok_or(LoopbackError::Refused)?;
     let mut config =
         ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|_| LoopbackError::Refused)?
             .with_no_client_auth()
-            .with_single_cert(certs, private.ok_or(LoopbackError::Refused)?)
+            .with_single_cert(
+                certs,
+                match kind {
+                    SectionKind::RsaPrivateKey => PrivateKeyDer::Pkcs1(der.into_vec().into()),
+                    SectionKind::PrivateKey => PrivateKeyDer::Pkcs8(der.into_vec().into()),
+                    SectionKind::EcPrivateKey => PrivateKeyDer::Sec1(der.into_vec().into()),
+                    _ => return Err(LoopbackError::Refused),
+                },
+            )
             .map_err(|_| LoopbackError::Refused)?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(config)

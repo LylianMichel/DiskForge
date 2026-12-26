@@ -27,6 +27,9 @@ mod backup_journal;
 
 pub mod transport_policy;
 
+#[cfg(any(feature = "loopback-server", feature = "loopback-client"))]
+mod transport_pem;
+
 pub mod rate_limit;
 
 // Local verification contract only; no downloader, updater or trust key.

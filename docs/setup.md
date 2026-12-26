@@ -32,7 +32,7 @@ Rustup a ajouté le dossier Cargo au PATH utilisateur. Redémarrer le terminal s
 2. Installer Rustup ARM64 (https://rust-lang.org/tools/install/), sélectionner stable et la cible aarch64-pc-windows-msvc.
 3. Dans Visual Studio Installer, sélectionner Développement Desktop en C++, MSVC ARM64/ARM64EC et le SDK Windows 11.
 4. Redémarrer le terminal.
-5. Pour le frontend, utiliser Node.js LTS et npm ; la version actuelle de Node fonctionne, l'architecture native ARM64 est préférable si un module natif l'exige.
+5. Pour le frontend, utiliser Node.js LTS et npm ; consulter les contraintes moteur du lockfile (voir le relevé CI ci-dessous) ; l'architecture native ARM64 est préférable si un module natif l'exige.
 
 ## Vérifications
 
@@ -48,7 +48,23 @@ npm -v
 
 Les versions ci-dessus ont réellement été vérifiées. Le mini-exercice et le squelette Tauri seront vérifiés dans les tickets suivants, uniquement avec des fichiers fictifs.
 
-## Reste à valider
+## Vérification de l'outillage en CI — 25 décembre 2026
+
+Référence publique : [CI Windows ARM64 et Linux du candidat #532](https://github.com/LylianMichel/DiskForge/actions/runs/51852592661), checkout `1b2171485399046ace6192d899d162e9c704490f` (intégré sur dev via #532).
+
+| Outil / cible | Version ou résultat réellement observé en CI |
+|---|---|
+| OS | Image GitHub Windows 11 / Visual Studio 2026 ARM64 |
+| Git | 2.56.1.windows.2 |
+| Rust stable / Cargo | 1.101.0, cible aarch64-pc-windows-msvc |
+| Node LTS / npm | 22.24.0 / 10.9.9 |
+| MSVC / SDK et Tauri | Compilation native ARM64 réussie, sans modifier les prérequis CI |
+| SQLite | `rusqlite` avec `bundled`, tests de persistance sur fichiers fictifs réussis ; pas de serveur SQL requis |
+| Installation / GUI | [NSIS ARM64 et x64](https://github.com/LylianMichel/DiskForge/actions/runs/51852592651) : lancement, fermeture, désinstallation et réinstallation réussis ; runner prééquipé, pas Windows vierge |
+
+Le lockfile Node exige au minimum 22.22.2 pour jsdom sur la branche 22 (ou 24.15.0 sur la branche 24). Ne pas masquer les avertissements EBADENGINE ; vérifier la version effectivement sélectionnée par le terminal. Ce relevé CI actualise la compatibilité commune, sans remplacer la validation indépendante du poste DEV ni autoriser un scan réel. Aucun inventaire privé du poste n'est publié.
+
+## Reste à valider (relevé historique du 23 décembre, non substitut au contrôle du poste)
 
 - [x] Git, éditeur, Rust stable/Cargo, Node/npm et WebView2 présents.
 - [x] Build Tools 2026 et SDK Windows installés.
