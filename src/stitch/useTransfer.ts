@@ -1,4 +1,5 @@
 import {useCopyQueue} from "./useCopyQueue";
+import {fileForgeQueueApiFor} from "./fileForgeQueueApi";
 import {useCallback,useEffect,useRef,useState} from "react";
 import {errorText,type NativeApi,type TransferRecord,type BackupQuotaMiB} from "./nativeApi";
 
@@ -42,7 +43,7 @@ export function useTransfer(api:NativeApi|null) {
   // Observe only once a copy panel is visited; dashboard and inactive module
   // deep links retain their existing cold-start IPC behavior.
   const observe=useCallback(()=>{setObserving(true);setRetry(v=>v+1);},[]);
-  const queue=useCopyQueue(api?.fileForgeQueueApi,observe);
+  const queue=useCopyQueue(fileForgeQueueApiFor(api),observe);
   useEffect(()=>{
     if(!api?.transferStatus||!observing||busy||cancelling||pauseBusy)return;
     const currentGeneration=++generation.current;

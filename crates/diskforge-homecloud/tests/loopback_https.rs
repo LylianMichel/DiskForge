@@ -711,6 +711,95 @@ async fn actual_https_loopback_acl_upload_download_and_verified_certificate() {
     .await;
     assert_eq!(downloaded.status, 200);
     assert_eq!(downloaded.body, data);
+    // Metadata and actual data are separate authenticated requests. An
+    // independent expectation is scoped to the current revision, not the
+    // digest header of the same download response.
+    let proof_path = format!("{path}/proof");
+    let foreign = request(
+        &trusted,
+        addr,
+        "GET",
+        &proof_path,
+        &[("Authorization", b.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(foreign.status, 403);
+    let meta = request(
+        &trusted,
+        addr,
+        "GET",
+        &proof_path,
+        &[("Authorization", a.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(meta.status, 200);
+    let meta: serde_json::Value = serde_json::from_slice(&meta.body).unwrap();
+    assert_eq!(meta["id"].as_str(), Some(id.as_str()));
+    assert_eq!(meta["label"].as_str(), Some("document.txt"));
+    assert_eq!(meta["sha256"].as_str(), Some(digest.as_str()));
+    assert_eq!(meta["size"].as_u64(), Some(data.len() as u64));
+    let revision = meta["revision"].as_u64().unwrap();
+    let stale = format!("{path}/revision/{}", revision + 1);
+    let exact = format!("{path}/revision/{revision}");
+    assert_eq!(
+        request(
+            &trusted,
+            addr,
+            "GET",
+            &stale,
+            &[("Authorization", a.as_str())],
+            b""
+        )
+        .await
+        .status,
+        403
+    );
+    assert_eq!(
+        request(
+            &trusted,
+            addr,
+            "GET",
+            &exact,
+            &[("Authorization", b.as_str())],
+            b""
+        )
+        .await
+        .status,
+        403
+    );
+    for invalid in [
+        "0".to_string(),
+        format!("0{revision}"),
+        "9007199254740992".to_string(),
+    ] {
+        let invalid = format!("{path}/revision/{invalid}");
+        assert_eq!(
+            request(
+                &trusted,
+                addr,
+                "GET",
+                &invalid,
+                &[("Authorization", a.as_str())],
+                b""
+            )
+            .await
+            .status,
+            403
+        );
+    }
+    let checked = request(
+        &trusted,
+        addr,
+        "GET",
+        &exact,
+        &[("Authorization", a.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(checked.status, 200);
+    assert_eq!(checked.body, data);
     assert_eq!(
         request(
             &trusted,
@@ -737,6 +826,21 @@ async fn actual_https_loopback_acl_upload_download_and_verified_certificate() {
         .status,
         403
     );
+    for revoked_path in [&proof_path, &exact] {
+        assert_eq!(
+            request(
+                &trusted,
+                addr,
+                "GET",
+                revoked_path,
+                &[("Authorization", a.as_str())],
+                b""
+            )
+            .await
+            .status,
+            403
+        );
+    }
     tx.send(()).unwrap();
     task.await.unwrap().unwrap();
     // Real persistent bytes after the server process lifetime. No stale token.
@@ -969,6 +1073,10 @@ async fn typed_client_real_tls_scope_quota_logout_offline_readonly() {
     let download = client.download(&id).await.unwrap();
     assert_eq!(&download.bytes[..], data);
     assert_eq!(download.digest.as_str(), digest);
+    assert_eq!(download.independent_source_digest().as_str(), digest);
+    assert_eq!(download.observed_file(), &id);
+    assert_eq!(download.observed_label().as_str(), files[0].label.as_str());
+    assert!(download.observed_revision() > 0);
     client.disconnect().await.unwrap();
     assert!(!client.has_session());
     assert!(matches!(
