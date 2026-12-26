@@ -5,8 +5,7 @@
 ))]
 use diskforge_homecloud::sync_pairing::{
     fresh_pair_nonce, leaf_fingerprint, pair_as_client, pair_as_server, Fingerprint,
-    PairingApproval, PairingError,
-    PairingReceipt,
+    PairingApproval, PairingError, PairingReceipt,
 };
 use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName},
@@ -323,18 +322,18 @@ async fn sync_pair_actual_tls_refuses_wrong_pins_wrong_ca_and_anonymous_peer() {
     // The certificate is valid under the CA but not the independently
     // approved fingerprint. Test this boundary in both roles.
     for wrong_client_view in [true, false] {
-        let client_identity = if wrong_client_view { "client" } else { "client-alt" };
-        let server_identity = if wrong_client_view { "server-alt" } else { "server" };
-        let mut client = approved(
-            [2; 32],
-            fixture.pin(client_identity),
-            fixture.pin("server"),
-        );
-        let mut server = approved(
-            [2; 32],
-            fixture.pin(server_identity),
-            fixture.pin("client"),
-        );
+        let client_identity = if wrong_client_view {
+            "client"
+        } else {
+            "client-alt"
+        };
+        let server_identity = if wrong_client_view {
+            "server-alt"
+        } else {
+            "server"
+        };
+        let mut client = approved([2; 32], fixture.pin(client_identity), fixture.pin("server"));
+        let mut server = approved([2; 32], fixture.pin(server_identity), fixture.pin("client"));
         let (c, s) = attempt_with_identity(
             &fixture,
             &mut client,
