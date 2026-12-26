@@ -24,6 +24,7 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
   const lock=useRef(false);
   const [busy,setBusy]=useState(false);
   const sequence=useRef(0);
+  const termInput=useRef<HTMLInputElement>(null);
   const activeQuery=useRef<PendingQuery|null>(null);
   const [searching,setSearching]=useState(false);
   const [cancelling,setCancelling]=useState(false);
@@ -56,7 +57,7 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
     if(!validScope(next,rootId,scanId))throw Error("Scope incohérent.");
     activate(next);
   },"Recherche refusée. Choisissez la même racine FileForge et lancez un scan natif complet.");
-  const search=(requested:Applied,page:number)=>run(async()=>{
+  const search=(requested:Applied,page:number,fromButton=false)=>run(async()=>{
     const current=scopeRef.current;
     if(!current)return;
     const id=sequence.current+1;
@@ -64,6 +65,9 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
     sequence.current=id;
     const pending:PendingQuery={scope:current,id,cancelRequested:false,ack:null};
     activeQuery.current=pending;
+    // Pagination controls unmount during a query. Focus the stable field
+    // before removing them, not after a reply that might steal later focus.
+    if(fromButton)termInput.current?.focus();
     setResult(null);setApplied(null);
     setSearching(true);setCancelling(false);setSearchStatus("");
     try{
@@ -90,6 +94,9 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
     const pending=activeQuery.current;
     if(!pending||pending.cancelRequested)return;
     pending.cancelRequested=true;
+    // The cancel control becomes disabled, then disappears when the exact
+    // request settles. Keep keyboard focus usable throughout that interval.
+    termInput.current?.focus();
     setResult(null);setApplied(null);setCancelling(true);
     // Do not wait on the projection's UI lock: the native job must receive
     // this command while the query is still working. All replies are hidden
@@ -103,7 +110,8 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
     const sort=String(data.get("sort")??"path-asc") as FileSort;
     const filters:FileFilters={};
     if(term)filters.path_contains=term;if(extension)filters.extension=extension;
-    void search({filters,sort},0);
+    const fromButton=event.currentTarget.querySelector('button[type="submit"]')===document.activeElement;
+    void search({filters,sort},0,fromButton);
   };
   const loadDirectories=(page:number)=>run(async()=>{
     const current=scopeRef.current;if(!current)return;
@@ -134,7 +142,7 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
         <button className={button} type="button" disabled={busy} onClick={()=>void clear()}>Effacer et désactiver la recherche</button>
       </div>
       <form aria-label="Filtres FileForge" className="flex flex-wrap gap-gutter-sm items-end" onSubmit={submit}>
-        <label className="flex flex-col gap-gutter-xs">Nom ou chemin observé<input className={input} name="term" type="search" maxLength={256}/></label>
+        <label className="flex flex-col gap-gutter-xs">Nom ou chemin observé<input className={input} name="term" ref={termInput} type="search" maxLength={256}/></label>
         <label className="flex flex-col gap-gutter-xs">Extension<input className={input} name="extension" maxLength={128} placeholder="txt"/></label>
         <label className="flex flex-col gap-gutter-xs">Trier<select className={input} name="sort">
           <option value="path-asc">Chemin A–Z</option><option value="path-desc">Chemin Z–A</option><option value="size-desc">Taille décroissante</option><option value="size-asc">Taille croissante</option><option value="date-desc">Date décroissante</option><option value="date-asc">Date croissante</option>
@@ -155,7 +163,7 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
       {result&&sameScope(result.scope,scope)&&<div className="overflow-auto border rounded-md p-gutter-md">
         <p role="status">{result.page.total} fichier(s) observé(s) dans le scan.</p>
         {!result.page.files.length?<p>Aucun résultat sur cette page.</p>:<table className="w-full text-left text-body-sm"><thead><tr><th>Chemin observé</th><th>Taille logique</th></tr></thead><tbody>{result.page.files.map((file,i)=><tr key={file.path+"-"+i} className="border-t"><td className="p-gutter-xs font-mono break-all">{file.path}</td><td className="p-gutter-xs whitespace-nowrap">{bytes(file.size)}</td></tr>)}</tbody></table>}
-        <div className="flex gap-gutter-xs items-center"><button type="button" className={button} disabled={busy||!applied||result.page.page===0} onClick={()=>applied&&void search(applied,result.page.page-1)}>Résultats précédents</button><span>Page {result.page.page+1}</span><button type="button" className={button} disabled={busy||!applied||(result.page.page+1)*result.page.page_size>=result.page.total} onClick={()=>applied&&void search(applied,result.page.page+1)}>Résultats suivants</button></div>
+        <div className="flex gap-gutter-xs items-center"><button type="button" className={button} disabled={busy||!applied||result.page.page===0} onClick={()=>applied&&void search(applied,result.page.page-1,true)}>Résultats précédents</button><span>Page {result.page.page+1}</span><button type="button" className={button} disabled={busy||!applied||(result.page.page+1)*result.page.page_size>=result.page.total} onClick={()=>applied&&void search(applied,result.page.page+1,true)}>Résultats suivants</button></div>
       </div>}
     </>}
     {searching&&<div className="flex items-center flex-wrap gap-gutter-sm" aria-busy="true">
