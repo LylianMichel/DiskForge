@@ -103,7 +103,10 @@ impl Verifier {
         if self.ledger.plan().plan_id() != id || self.ledger.plan().generation() != generation {
             return Err(Refusal::WrongPlan);
         }
-        let expected = self.expected.get(self.next).ok_or(Refusal::ReplayedOrOutOfOrder)?;
+        let expected = self
+            .expected
+            .get(self.next)
+            .ok_or(Refusal::ReplayedOrOutOfOrder)?;
         if offset != expected.offset {
             return Err(Refusal::ReplayedOrOutOfOrder);
         }
@@ -119,7 +122,9 @@ impl Verifier {
         while remaining != 0 {
             ensure_live(cancel)?;
             let bound = remaining.min(BLOCK_BYTES as u64) as usize;
-            let count = reader.read(&mut buffer[..bound]).map_err(|_| Refusal::Interrupted)?;
+            let count = reader
+                .read(&mut buffer[..bound])
+                .map_err(|_| Refusal::Interrupted)?;
             ensure_live(cancel)?;
             if count == 0 || count > bound {
                 return Err(Refusal::Truncated);
@@ -144,7 +149,10 @@ impl Verifier {
         };
         // Exact sequential receipt only. The bookkeeping fixture supports
         // idempotent duplicates; this byte proof deliberately refuses replay.
-        if self.ledger.record(&receipt, decision).map_err(Refusal::Plan)?
+        if self
+            .ledger
+            .record(&receipt, decision)
+            .map_err(Refusal::Plan)?
             != ReceiptDecision::RecordedFixture
         {
             return Err(Refusal::ReplayedOrOutOfOrder);
@@ -154,11 +162,7 @@ impl Verifier {
         Ok(())
     }
 
-    fn finish<R: Read>(
-        self,
-        reader: &mut R,
-        cancel: &CancellationToken,
-    ) -> Result<(), Refusal> {
+    fn finish<R: Read>(self, reader: &mut R, cancel: &CancellationToken) -> Result<(), Refusal> {
         if self.failed {
             return Err(Refusal::Failed);
         }
@@ -325,16 +329,30 @@ fn p14_022_quota_wrong_frame_and_replay_refuse_before_read() {
     );
     let mut v = fixture();
     assert_eq!(
-        v.accept(&id(), 1, 0, 4, FixtureDecision::InactivePair, &mut input, &cancel),
+        v.accept(
+            &id(),
+            1,
+            0,
+            4,
+            FixtureDecision::InactivePair,
+            &mut input,
+            &cancel
+        ),
         Err(Refusal::Unauthorized)
     );
     let mut v = fixture();
-    assert_eq!(accept(&mut v, 0, 5, &mut input, &cancel), Err(Refusal::WrongSize));
+    assert_eq!(
+        accept(&mut v, 0, 5, &mut input, &cancel),
+        Err(Refusal::WrongSize)
+    );
     assert_eq!(input.calls, 0);
     let mut v = fixture();
     accept(&mut v, 0, 4, &mut input, &cancel).unwrap();
     let before = input.calls;
-    assert_eq!(accept(&mut v, 0, 4, &mut input, &cancel), Err(Refusal::ReplayedOrOutOfOrder));
+    assert_eq!(
+        accept(&mut v, 0, 4, &mut input, &cancel),
+        Err(Refusal::ReplayedOrOutOfOrder)
+    );
     assert_eq!(input.calls, before);
     assert_eq!(v.ledger.accepted_bytes(), 4);
     assert_eq!(v.finish(&mut input, &cancel), Err(Refusal::Failed));
@@ -345,12 +363,18 @@ fn p14_022_truncated_corrupted_suffix_and_wrong_final_digest_refused() {
     let cancel = CancellationToken::default();
     let mut v = fixture();
     let mut short = BoundedRead::new(b"abc");
-    assert_eq!(accept(&mut v, 0, 4, &mut short, &cancel), Err(Refusal::Truncated));
+    assert_eq!(
+        accept(&mut v, 0, 4, &mut short, &cancel),
+        Err(Refusal::Truncated)
+    );
     assert_eq!(v.ledger.accepted_bytes(), 0);
 
     let mut v = fixture();
     let mut corrupt = BoundedRead::new(b"abXd");
-    assert_eq!(accept(&mut v, 0, 4, &mut corrupt, &cancel), Err(Refusal::BlockHash));
+    assert_eq!(
+        accept(&mut v, 0, 4, &mut corrupt, &cancel),
+        Err(Refusal::BlockHash)
+    );
     assert_eq!(v.ledger.accepted_bytes(), 0);
 
     let mut v = fixture();
@@ -373,7 +397,10 @@ fn p14_022_cancellation_before_and_during_read_never_records_block() {
     cancel.cancel();
     let mut v = fixture();
     let mut input = BoundedRead::new(b"abcdefg");
-    assert_eq!(accept(&mut v, 0, 4, &mut input, &cancel), Err(Refusal::Cancelled));
+    assert_eq!(
+        accept(&mut v, 0, 4, &mut input, &cancel),
+        Err(Refusal::Cancelled)
+    );
     assert_eq!(input.calls, 0);
     assert_eq!(v.ledger.accepted_bytes(), 0);
 
@@ -381,7 +408,10 @@ fn p14_022_cancellation_before_and_during_read_never_records_block() {
     let mut v = fixture();
     let mut input = BoundedRead::new(b"abcdefg");
     input.cancel_on_read = Some(cancel.clone());
-    assert_eq!(accept(&mut v, 0, 4, &mut input, &cancel), Err(Refusal::Cancelled));
+    assert_eq!(
+        accept(&mut v, 0, 4, &mut input, &cancel),
+        Err(Refusal::Cancelled)
+    );
     assert_eq!(input.calls, 1);
     assert_eq!(v.ledger.accepted_bytes(), 0);
     assert_eq!(v.finish(&mut input, &cancel), Err(Refusal::Failed));
