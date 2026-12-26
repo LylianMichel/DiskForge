@@ -1,6 +1,9 @@
 //! Candidate proof only: fresh mTLS over duplex memory, no live transport.
 //! Reuse native S17/S18 fixture geometry and ledger by source, not a second
 //! mover or authority. Real payload bytes exist only in the synthetic stream.
+#[path = "sync_resume_offset.rs"]
+mod sync_resume_offset;
+
 use super::{fresh_pair_nonce, grant_receipts, leaf_fingerprint, server_name, Fixture};
 use diskforge_domain::syncforge::{fixture_scope, sync_contract};
 use diskforge_homecloud::sync_device_grant::{
