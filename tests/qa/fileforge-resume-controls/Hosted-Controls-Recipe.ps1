@@ -112,6 +112,39 @@ function Invoke-Button($scope,[string]$label) {
     Invoke-Control $element
     $script:uiaOperation='invoked'
 }
+# The real UI exposes Double panneau with aria-pressed. WebView UIA can
+# map this one workspace-only button to TogglePattern instead of Invoke.
+# Never use this helper for consent buttons, never perform a second toggle.
+function Enable-DoublePane($scope) {
+    $label='Double panneau'
+    $script:uiaControl=$label
+    $script:uiaOperation='find-workspace-toggle'
+    $element=Get-Named $scope $label
+    $pattern=$null
+    if(-not $element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)){
+        Unavailable 'double-pane-toggle-pattern-unavailable'
+    }
+    Require ($pattern.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::Off) 'double-pane-not-initially-off'
+    $script:uiaOperation='workspace-toggle-once'
+    $pattern.Toggle()
+    $script:uiaOperation='observe-workspace-toggle'
+    $end=[DateTime]::UtcNow.AddSeconds(12)
+    do{
+        try{
+            $observed=Get-Named $scope $label
+            $current=$null
+            if($observed.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$current) -and
+               $current.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On){
+                Add-Proof 'workspace-double-pane-toggle' 'TogglePattern: Off -> On; exactly one action'
+                return
+            }
+        }catch{
+            if(-not (Is-StaleElement $_.Exception)){throw}
+        }
+        Start-Sleep -Milliseconds 250
+    }while([DateTime]::UtcNow -lt $end)
+    throw 'FAIL:double-pane-toggle-on-not-observed'
+}
 function Get-EvidenceText($scope) {
     $pattern=$null
     $parts=[Collections.Generic.List[string]]::new()
@@ -307,7 +340,7 @@ try{
     }
     Invoke-Button $window 'Nouvel onglet'
     $null=Get-Named $window 'Onglet 2'
-    Invoke-Button $window 'Double panneau'
+    Enable-DoublePane $window
     Start-Sleep -Milliseconds 1000
     $workspace=Wait-Evidence $window $proc {param($e) $e.list -ge 3 -and $e.committed -eq 1}
     Add-Proof 'second-tab-and-double-pane-commands-observed' $workspace
