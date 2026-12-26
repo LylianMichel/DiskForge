@@ -543,3 +543,8 @@ fn abrupt_child_termination_preserves_uncertain_journal_and_source() {
         println!("P07_041_ABRUPT_CHILD_{stage}_PASS");
     }
 }
+
+mod capacity_faults;
+
+#[cfg(windows)]
+mod vhd_cloud;
