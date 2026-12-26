@@ -101,26 +101,33 @@ function Invoke-Button($scope,[string]$label) {
     Invoke-Control (Get-Named $scope $label)
 }
 function Dialog-Button($dialog,[string]$id,[string[]]$names) {
-    $condition=[System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty,$id)
-    $elements=$dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
-    $matches=@()
-    for($i=0;$i -lt $elements.Count;$i++){
-        $e=$elements[$i]
-        if($e.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
-           $names -contains $e.Current.Name -and $e.Current.IsEnabled){ $matches+=,$e }
-    }
-    if($matches.Count -ne 1){
-        # Some Windows dialog hosts expose names but not Win32 AutomationId.
-        # Still require an exact unique Button under the verified same-process dialog.
+    $end=[DateTime]::UtcNow.AddSeconds(6)
+    $inventory=@()
+    do{
         $matches=@()
-        foreach($name in $names){
-            try { $matches+=,(Get-Named $dialog $name 'Button' 1) }
-            catch { if(-not $_.Exception.Message.StartsWith('NOT_RUN:')){throw} }
+        $inventory=@()
+        foreach($type in @([System.Windows.Automation.ControlType]::Button,[System.Windows.Automation.ControlType]::SplitButton)){
+            $condition=[System.Windows.Automation.PropertyCondition]::new(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,$type)
+            $elements=$dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
+            for($i=0;$i -lt [Math]::Min(30,$elements.Count);$i++){
+                $e=$elements[$i]
+                $label=$e.Current.Name
+                if($label.Length -le 100 -and $label -notmatch '^[A-Za-z]:\\|^\\\\'){
+                    $inventory+=,[ordered]@{name=$label;id=$e.Current.AutomationId;type=$e.Current.ControlType.ProgrammaticName;enabled=$e.Current.IsEnabled}
+                }
+                if($names -contains $label -and $e.Current.IsEnabled){ $matches+=,$e }
+            }
         }
-    }
-    if($matches.Count -ne 1){ Unavailable 'exact-dialog-button-unavailable' }
-    Invoke-Control $matches[0]
+        $preferred=@($matches|Where-Object {$_.Current.AutomationId -ceq $id})
+        if($preferred.Count -eq 1){Invoke-Control $preferred[0];return}
+        if($preferred.Count -eq 0 -and $matches.Count -eq 1){Invoke-Control $matches[0];return}
+        if($preferred.Count -gt 1 -or $matches.Count -gt 1){Unavailable 'ambiguous-dialog-confirmation-controls'}
+        Start-Sleep -Milliseconds 250
+    }while([DateTime]::UtcNow -lt $end)
+    Add-Proof 'native-dialog-control-inventory' $inventory
+    Write-Output ("Observed same-process dialog controls: "+(ConvertTo-Json -InputObject $inventory -Compress))
+    Unavailable 'exact-dialog-button-unavailable'
 }
 function Select-Fixture($dialog,[string]$fixture) {
     Require ($fixture -ceq $selected -or $fixture -ceq $wrong) 'fixture-selection-outside-allowlist'
@@ -137,8 +144,10 @@ function Select-Fixture($dialog,[string]$fixture) {
         if(-not $matches[0].TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$value) -or $value.Current.IsReadOnly){
             Unavailable 'folder-edit-UIA-value-pattern-unavailable'
         }
+        $matches[0].SetFocus()
         $value.SetValue($fixture)
         Require ($value.Current.Value -ceq $fixture) 'fixture-edit-value-not-confirmed'
+        Add-Proof 'native-picker-input' 'exact-fixture-value-confirmed'
     } else {
         # Only the fixture folder item inside the verified native picker.
         $name=Split-Path -Leaf $fixture
@@ -149,8 +158,9 @@ function Select-Fixture($dialog,[string]$fixture) {
         }
         $selection.Select()
         Require ($selection.Current.IsSelected) 'fixture-item-not-selected'
+        Add-Proof 'native-picker-input' 'exact-fixture-item-selected'
     }
-    Dialog-Button $dialog '1' @('Select Folder','Sélectionner un dossier','Sélectionner le dossier','Choose Folder')
+    Dialog-Button $dialog '1' @('Select Folder','Sélectionner un dossier','Sélectionner le dossier','Choose Folder','Open','Ouvrir','Select','Sélectionner','OK')
 }
 function Get-EvidenceText($scope) {
     $pattern=$null
@@ -396,6 +406,9 @@ try {
     $proof | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $proofDir 'proof.json') -Encoding UTF8
     Write-Output ("GUI recipe result: "+$proof.result+" / stage: "+$proof.stage)
     if($proof.Contains('reason')){Write-Output $proof.reason}
+    # All steps contain only the synthetic profile/fixture identifiers, counters
+    # and hashes (never real paths or raw accessibility trees).
+    Write-Output ("Synthetic evidence steps: "+($proof.steps|ConvertTo-Json -Depth 10 -Compress))
 }
 if($proof.result -eq 'FAIL_OBSERVED'){exit 1}
 # NOT_RUN/partial is also non-green; proof distinguishes environment from observed failure.
