@@ -68,10 +68,7 @@ impl ReaderSession {
 
     /// Consumes exactly one already bounded byte slice from the fixture.
     /// A valid ACK means bytes accepted and copied, not displayed or launched.
-    pub fn accept(
-        &mut self,
-        frame: &[u8],
-    ) -> Result<(InertDocument, SnapshotAck), Refusal> {
+    pub fn accept(&mut self, frame: &[u8]) -> Result<(InertDocument, SnapshotAck), Refusal> {
         let expected = self.expectation.take().ok_or(Refusal::Spent)?;
         if frame.len() < HEADER_BYTES || frame.len() > HEADER_BYTES + MAX_TEXT_BYTES {
             return Err(Refusal::Size);
@@ -83,8 +80,8 @@ impl ReaderSession {
         if nonce != expected.nonce {
             return Err(Refusal::Nonce);
         }
-        let declared = u32::from_be_bytes(frame[24..28].try_into().map_err(|_| Refusal::Frame)?)
-            as usize;
+        let declared =
+            u32::from_be_bytes(frame[24..28].try_into().map_err(|_| Refusal::Frame)?) as usize;
         let payload = &frame[HEADER_BYTES..];
         if declared != expected.length || declared != payload.len() || declared > MAX_TEXT_BYTES {
             return Err(Refusal::Size);
