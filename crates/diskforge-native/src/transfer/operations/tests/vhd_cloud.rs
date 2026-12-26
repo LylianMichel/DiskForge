@@ -144,7 +144,8 @@ fn capacity_case(source: &std::path::Path, dest: &std::path::Path, host: &std::p
     assert!(!dest.join("source.bin").exists());
     assert!(crate::transfer::prepare_transfer(path.clone(), dest.clone()).is_err());
     println!("VHD83_REAL_FULL_PREFLIGHT_REFUSED");
-    let part = fs::read(dest.join(part_name)).unwrap();
+    let part_path = dest.join(part_name);
+    let part = fs::read(&part_path).unwrap();
     assert!(!part.is_empty() && part.len() <= payload.len());
     assert_eq!(part, payload[..part.len()]);
     drop(handle);
@@ -153,6 +154,46 @@ fn capacity_case(source: &std::path::Path, dest: &std::path::Path, host: &std::p
     // the source, part, journal, sentinel, or any unrelated name.
     fs::remove_file(dest.join("capacity-filler.bin")).unwrap();
     host_budget(host);
+    if journalled {
+        let journal_path = source.join("journal.sqlite3");
+        let old = crate::transfer::recent_transfers(&journal_path).unwrap();
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].status, "failed");
+        let state = NativeTransferState::default();
+        let selection = FileOperationSelection::begin(&state, FileAction::Copy).unwrap();
+        let plan = crate::transfer::prepare_transfer(path.clone(), dest.clone()).unwrap();
+        let fresh = selection.prepare(plan).start_after_native_confirmation(&journal_path).unwrap();
+        assert_ne!(fresh.journal_id, old[0].id);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Some(snapshot) = active_operation(&state).unwrap() {
+                if snapshot.status != OperationStatus::Running {
+                    assert_eq!(snapshot.status, OperationStatus::CopyPublished);
+                    assert_eq!(snapshot.journal_id, fresh.journal_id);
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "VHD83_FRESH_AFTER_FULL_TIMEOUT");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let rows = crate::transfer::recent_transfers(&journal_path).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].status, "published");
+        assert_eq!(serde_json::to_value(&rows[1]).unwrap(), serde_json::to_value(&old[0]).unwrap());
+        use sha2::{Digest, Sha256};
+        let destination = fs::read(dest.join("source.bin")).unwrap();
+        let original = fs::read(&path).unwrap();
+        assert_eq!(original, payload);
+        assert_eq!(destination, original);
+        assert_eq!(Sha256::digest(&destination), Sha256::digest(&original));
+        assert_eq!(fs::read(&part_path).unwrap(), part);
+        assert_eq!(fs::read(dest.join("sentinel.bin")).unwrap(), b"keep synthetic");
+        // New selection is refused at real existing destination. No write.
+        assert!(crate::transfer::prepare_transfer(path.clone(), dest.clone()).is_err());
+        assert_eq!(fs::read(dest.join("source.bin")).unwrap(), payload);
+        assert_eq!(fs::read(&path).unwrap(), payload);
+        println!("VHD83_NEW_CONSENT_AFTER_FULL_NATIVE_COPY_SHA_COLLISION_REFUSED");
+    }
 }
 
 
