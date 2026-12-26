@@ -258,6 +258,50 @@ async fn files(
         Ok(json_response(json!({"files":rows.iter().map(|r|json!({"id":r.id.as_str(),"label":r.label.as_str(),"size":r.size_bytes})).collect::<Vec<_>>()})))
     }).await
 }
+async fn download_proof(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    RoutePath(raw): RoutePath<String>,
+) -> ApiResult {
+    let key = bearer(&headers)?;
+    let id = FileId::new(&raw).map_err(|_| StatusCode::FORBIDDEN)?;
+    api.execute(move |store| {
+        let proof = store.download_proof(&*key, &id).map_err(reject_storage)?;
+        Ok(json_response(json!({
+            "id": proof.file.as_str(),
+            "label": proof.label.as_str(),
+            "revision": proof.revision,
+            "size": proof.size_bytes,
+            "sha256": proof.digest.as_str(),
+        })))
+    })
+    .await
+}
+
+async fn download_checked(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    RoutePath((raw, revision)): RoutePath<(String, String)>,
+) -> ApiResult {
+    let key = bearer(&headers)?;
+    let id = FileId::new(&raw).map_err(|_| StatusCode::FORBIDDEN)?;
+    let observed = revision.parse::<u64>().map_err(|_| StatusCode::FORBIDDEN)?;
+    if observed == 0
+        || observed > diskforge_domain::syncforge::sync_contract::MAX_SAFE_INTEGER
+        || observed.to_string() != revision
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    api.execute(move |store| {
+        let mut output = Vec::new();
+        store
+            .download_at_revision(&*key, &id, observed, &mut output)
+            .map_err(reject_storage)?;
+        download_response(output)
+    })
+    .await
+}
+
 async fn download(
     State(api): State<Api>,
     headers: HeaderMap,
@@ -270,17 +314,21 @@ async fn download(
         store
             .download(&*key, &id, &mut output)
             .map_err(reject_storage)?;
-        // Store already verified the committed blob. Bind the exact response
-        // bytes to a trusted TLS response digest, not a user-provided label.
-        let digest = hex(&Sha256::digest(&output));
-        let value =
-            header::HeaderValue::from_str(&digest).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        let mut response =
-            ([(header::CONTENT_TYPE, "application/octet-stream")], output).into_response();
-        response.headers_mut().insert("x-homecloud-sha256", value);
-        Ok(response)
+        download_response(output)
     })
     .await
+}
+
+fn download_response(output: Vec<u8>) -> ApiResult {
+    // Store already verified the committed blob. Bind exact response bytes to
+    // a trusted TLS response digest, not a user-provided label.
+    let digest = hex(&Sha256::digest(&output));
+    let value =
+        header::HeaderValue::from_str(&digest).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let mut response =
+        ([(header::CONTENT_TYPE, "application/octet-stream")], output).into_response();
+    response.headers_mut().insert("x-homecloud-sha256", value);
+    Ok(response)
 }
 async fn logout(State(api): State<Api>, headers: HeaderMap) -> ApiResult {
     let key = bearer(&headers)?;
@@ -455,6 +503,8 @@ fn router(api: Api) -> Router {
         .route("/v1/roots", get(roots))
         .route("/v1/folders/{id}", get(files))
         .route("/v1/files/{id}", get(download))
+        .route("/v1/files/{id}/proof", get(download_proof))
+        .route("/v1/files/{id}/revision/{revision}", get(download_checked))
         .route("/v1/upload", post(upload))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD))
         .layer(middleware::from_fn_with_state(api.clone(), boundary))

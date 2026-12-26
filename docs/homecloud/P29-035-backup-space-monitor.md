@@ -105,3 +105,35 @@ ou validation Windows. Elle ne modifie aucun comportement de production et
 ne valide ni la rétention durable des reçus par un hôte approuvé, ni le
 journal SyncForge commun. Le ticket #348 et ses gates non démontrés restent
 ouverts.
+
+## Complément : diagnostics des lectures de vérification
+
+Le moniteur conserve désormais la catégorie `BlobError` effectivement
+renvoyée lors de la lecture de vérification d'une source de sauvegarde,
+d'une archive à restaurer ou de la relecture d'un objet restauré. Avant,
+ces lectures pouvaient retourner `BackupError::Integrity` sans catégorie
+stockage, contrairement au staging et à la publication. Le résultat métier
+reste identique et aucune lecture, publication, permission ou révocation
+supplémentaire n'est autorisée. Une faute de validation interne du manifeste
+ou un refus sans opération `BlobStore` ne crée pas de catégorie artificielle.
+Les observations restent bornées et redacted dans le format `DFHC-OBS1`
+existant ; aucune chaîne système, chemin, clé ou donnée de contenu ajoutée.
+La capacité et les limites déjà vérifiées restent inchangées.
+
+La recette de faute réelle altère uniquement une source de fixture et une
+archive de fixture de même taille, puis isole ce dernier sous un autre nom
+pour distinguer `Integrity` (empreinte altérée) et `Refused` (nom attendu absent).
+Les vérifications refusent avant toute écriture dans leurs destinations et
+les rapports typés se rouvrent
+avec son reçu de journal indépendant. Cette précision ne conserve pas les
+reçus chez un hôte approuvé et ne mutualise pas le journal SyncForge en
+production. Ces éléments et le GO restent distincts et non validés.
+
+Preuve cloud sur base `a98668f5bbd1ca6ef92bba518908f7069e24cfaa`, Rust
+1.101.0 : test RED avant changement, 5 réussis et 2 échecs ciblés
+(`storage_error = None` au lieu de `Some(Integrity)`). Après changement,
+filtre `backup_monitor_` **7 réussis, zéro échec, zéro ignoré** (44,94 s),
+y compris l'erreur EFBIG de #527, les deux cas RED et l'archive isolée.
+La recette n'utilise aucune saturation physique, modification de droits,
+réseau ou donnée utilisateur. Elle ne justifie pas une clôture #348 à elle
+seule.
