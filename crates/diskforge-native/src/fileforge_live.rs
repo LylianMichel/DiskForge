@@ -119,9 +119,9 @@ pub struct LiveSelection {
     pub root_id: String,
     pub initial_parent: Option<EntryReference>,
 }
-/// Dormant native-only result. Contains newly observed references and layout,
-/// never the persisted fingerprints or a path. No Tauri command exposes it.
-#[derive(Debug)]
+/// Candidate result for a fresh native selection. Newly observed references
+/// and layout only; never the persisted fingerprints or paths.
+#[derive(Debug, Serialize)]
 pub struct LiveResumedSession {
     pub root_id: String,
     pub layout: crate::fileforge_session::SessionLayout,
@@ -384,6 +384,30 @@ impl NativeFileForgeState {
         });
         Ok(Some(NativeResumePreview { preview, witness }))
     }
+    /// One explicitly requested native interaction, shared by the dormant
+    /// desktop adapter and fixtures. Neither callback is a renderer-provided
+    /// path/approval: the desktop adapter supplies its trusted native dialogs.
+    /// No picker runs unless the native summary was accepted.
+    pub fn resume_with_confirmation(
+        &self,
+        store: &ResumeStore,
+        app_dir: &Path,
+        confirm: impl FnOnce(&SessionPreview) -> bool,
+        choose: impl FnOnce() -> Result<Option<PathBuf>, String>,
+    ) -> Result<Option<LiveResumedSession>, String> {
+        let Some(preview) = self.preview_workspace_session(store, app_dir)? else {
+            return Ok(None);
+        };
+        let permit = self.begin_resume_selection(&preview)?;
+        if !confirm(preview.summary()) {
+            return Ok(None);
+        }
+        let Some(selected) = choose()? else {
+            return Ok(None);
+        };
+        permit.finish_resume(&selected).map(Some)
+    }
+
     pub fn clear_workspace_session(
         &self,
         store: &ResumeStore,
@@ -462,8 +486,8 @@ pub struct NativeResumeSelectionPermit {
     pending: PendingResume,
 }
 impl NativeResumeSelectionPermit {
-    /// This candidate is not registered as IPC. The caller must pass the
-    /// independent native chooser result, never a persisted or renderer path.
+    /// The caller must pass the independent native chooser result, never a
+    /// persisted or renderer path. The candidate desktop entry point is gated.
     /// A closed root is mandatory; commit only after every location reconciles.
     pub fn finish_resume(mut self, selected_root: &Path) -> Result<LiveResumedSession, String> {
         {

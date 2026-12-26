@@ -1,4 +1,5 @@
 import { checkLayout, type FileForgeLayout } from "./fileForgeSessionApi";
+import { checkResumeInput,checkResumeResult,type FileForgeResumeInput,type FileForgeResumeResult } from "./fileForgeResumeApi";
 import { checkedEditResult, type FileForgeEditApi, type NativeEditRequest, type NativeEditResult } from "./fileForgeEditApi";
 import { useRef, useState, useLayoutEffect, useMemo } from "react";
 import { checkSelection, type AnalysisOrigin, type FileForgeNativeApi, type LiveSelection } from "./fileForgeNativeApi";
@@ -8,6 +9,7 @@ import { checkSelection, type AnalysisOrigin, type FileForgeNativeApi, type Live
 export function useFileForge(api:FileForgeNativeApi|null,editApi:FileForgeEditApi|null=null,onMutation?: (result:NativeEditResult|null)=>Promise<void>|void,hostToken?:object){
   const [selection,setSelection]=useState<LiveSelection|null>(null);
   const [restoredLayout,setRestoredLayout]=useState<{root_id:string;layout:FileForgeLayout}|null>(null);
+  const [restoredWorkspace,setRestoredWorkspace]=useState<FileForgeResumeResult|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const [operationMessage,setOperationMessage]=useState("");
@@ -17,7 +19,7 @@ export function useFileForge(api:FileForgeNativeApi|null,editApi:FileForgeEditAp
   const currentAdapter=()=>committed.current===adapterToken;
   useLayoutEffect(()=>{
     if(currentAdapter())return;
-    committed.current=adapterToken;setSelection(null);setRestoredLayout(null);
+    committed.current=adapterToken;setSelection(null);setRestoredLayout(null);setRestoredWorkspace(null);
     setError(selection!==null||lock.current?"Moteur remplacé. Choisissez à nouveau la racine FileForge.":"");setOperationMessage("");
     // Do not release an in-flight edit/picker lock until its own result arrives.
   },[adapterToken]);
@@ -35,7 +37,7 @@ export function useFileForge(api:FileForgeNativeApi|null,editApi:FileForgeEditAp
         throw new Error("La disposition nécessite une nouvelle sélection racine.");
       }
       if(!currentAdapter())return false;
-      setSelection(next);
+      setSelection(next);setRestoredWorkspace(null);
       setRestoredLayout(layout===null?null:{root_id:next.root_id,layout});
       if(origin!==null)window.location.hash="#/explorateur";
       return true;
@@ -49,10 +51,48 @@ export function useFileForge(api:FileForgeNativeApi|null,editApi:FileForgeEditAp
     try{return await chooseInternal(null,checkLayout(value));}
     catch{return false;}
   };
+  // No restore is attempted on mount, startup, layout load, route change,
+  // or when a root is already open. The candidate API must be explicit.
+  const resume=async()=>{
+    if(!api?.resume||!currentAdapter()||selection!==null||lock.current)return false;
+    lock.current=true;setBusy(true);setError("");setOperationMessage("");
+    try{
+      const answer=await api.resume.choose();
+      if(answer===null){
+        if(currentAdapter())setOperationMessage("Aucune session enregistrée ou reprise annulée. Aucun accès n’a été accordé.");
+        return false;
+      }
+      const next=checkResumeResult(answer);
+      if(!currentAdapter()){
+        // An obsolete, freshly selected generation must not be published.
+        await api.close(next.root_id).catch(()=>{});
+        return false;
+      }
+      setSelection({root_id:next.root_id,initial_parent:next.tabs[next.layout.active]});
+      setRestoredLayout(null);setRestoredWorkspace(next);
+      setOperationMessage("Session reprise après sélection native. Toutes les références ont été renouvelées.");
+      return true;
+    }catch{
+      if(currentAdapter())setError("Reprise indisponible : disque absent, dossier déplacé, remplacé ou sélection refusée. La session enregistrée est conservée. Reconnectez le disque ou choisissez une nouvelle racine.");
+      return false;
+    }finally{lock.current=false;setBusy(false);}
+  };
+  const saveWorkspace=async(value:FileForgeResumeInput)=>{
+    if(!api?.resume||!currentAdapter()||!selection||value.root_id!==selection.root_id||lock.current)return false;
+    lock.current=true;setBusy(true);setError("");setOperationMessage("");
+    try{
+      const saved=await api.resume.save(checkResumeInput(value));
+      if(currentAdapter())setOperationMessage(saved?"Session enregistrée localement. Aucun droit d’accès n’a été conservé.":"Enregistrement annulé. La session précédemment enregistrée est conservée.");
+      return saved;
+    }catch{
+      if(currentAdapter())setError("Session refusée ou indisponible. Tous les dossiers doivent encore être valides ; l’enregistrement précédent n’est pas remplacé automatiquement.");
+      return false;
+    }finally{lock.current=false;setBusy(false);}
+  };
   const close=async()=>{
     if(!api||!currentAdapter()||!selection||lock.current)return;
     lock.current=true;setBusy(true);setError("");
-    try{await api.close(selection.root_id);if(currentAdapter()){setSelection(null);setRestoredLayout(null);}}
+    try{await api.close(selection.root_id);if(currentAdapter()){setSelection(null);setRestoredLayout(null);setRestoredWorkspace(null);}}
     catch{if(currentAdapter())setError("La sélection n’a pas pu être fermée.");}
     finally{lock.current=false;setBusy(false);}
   };
@@ -63,7 +103,7 @@ export function useFileForge(api:FileForgeNativeApi|null,editApi:FileForgeEditAp
       const answer=checkedEditResult(await editApi.edit(request),request.root_id);
       if(currentAdapter())setOperationMessage(answer.message);
       if(answer.selection_revoked){
-        if(currentAdapter()){setSelection(current=>current?.root_id===request.root_id?null:current);setRestoredLayout(null);}
+        if(currentAdapter()){setSelection(current=>current?.root_id===request.root_id?null:current);setRestoredLayout(null);setRestoredWorkspace(null);}
         // Both applied and kernel-uncertain outcomes invalidate the exact
         // observation IDs returned by the native coordinator.
         await onMutation?.(answer);
@@ -71,13 +111,13 @@ export function useFileForge(api:FileForgeNativeApi|null,editApi:FileForgeEditAp
     }catch{
       // Native rejection may be before effect, or the renderer may have lost
       // the result after publication. Do not retain apparently valid entries.
-      if(currentAdapter()){setSelection(current=>current?.root_id===request.root_id?null:current);setRestoredLayout(null);
+      if(currentAdapter()){setSelection(current=>current?.root_id===request.root_id?null:current);setRestoredLayout(null);setRestoredWorkspace(null);
       setError("Action refusée ou non confirmée. Choisissez à nouveau la racine et vérifiez les noms.");}
       // A transport failure may also be before the kernel attempt. Let the
       // shared scan coordinator re-check the completed observation read-only.
       try{await onMutation?.(null);}catch{/* keep the error and revoked catalogue */}
     }finally{lock.current=false;setBusy(false);}
   };
-  return {api,editApi,selection,busy,error,operationMessage,restoredLayout,choose,chooseRestoredLayout,close,performEdit};
+  return {api,editApi,selection,busy,error,operationMessage,restoredLayout,restoredWorkspace,choose,chooseRestoredLayout,resume,saveWorkspace,close,performEdit};
 }
 export type NativeFileForge=ReturnType<typeof useFileForge>;

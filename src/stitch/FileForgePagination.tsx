@@ -1,9 +1,10 @@
 import { FileForgeEditControls, type EditControls } from "./FileForgeEditControls";
-import {useEffect,useMemo,useRef,useState,type PointerEvent,type MouseEvent} from "react";
+import {useEffect,useLayoutEffect,useMemo,useRef,useState,type PointerEvent,type MouseEvent} from "react";
 import {ChevronLeft, ChevronRight, Folder, File, Link2} from "lucide-react";
 import {fixtureCatalog,FIXTURE_ROOT,isEntryRef,isFileItem,type EntryRef,type FileCatalog,type FileDetailsCatalog,type FileItem,type ListPage} from "./fileForgeCatalog";
 import {displayedEntries,entryName,pageRecommendations,type LibraryFilter,type PageSort} from "./fileForgeIntelligence";
 import {FileForgeMetadata} from "./FileForgeMetadata";
+import { checkPaneSession,MAX_SESSION_FAVORITES,type FileForgePaneSession } from "./fileForgeResumeApi";
 import {FileForgePresentation,navigateFileForgeEntries,type FileForgeViewMode} from "./fileforge/FileForgePresentation";
 
 const surface="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container dark:bg-dark-surface-container";
@@ -27,7 +28,7 @@ export function fileForgeScopeKey(catalog:FileCatalog,rootId:string,mode:"fixtur
   const origin=isEntryRef(initialParent,rootId)?initialParent.id:null;
   return JSON.stringify([catalogKey(catalog),rootId,mode,origin]);
 }
-type PaginationProps={catalog:FileCatalog;rootId:string;mode:"fixture"|"native";detailsCatalog?:FileDetailsCatalog;initialParent?:EntryRef|null;edits?:EditControls;copyIntent?:CopyIntentControls;viewMode?:FileForgeViewMode;onViewModeChange?:(mode:FileForgeViewMode)=>void};
+type PaginationProps={catalog:FileCatalog;rootId:string;mode:"fixture"|"native";detailsCatalog?:FileDetailsCatalog;initialParent?:EntryRef|null;edits?:EditControls;copyIntent?:CopyIntentControls;viewMode?:FileForgeViewMode;onViewModeChange?:(mode:FileForgeViewMode)=>void;initialSession?:FileForgePaneSession;onSessionChange?:(value:FileForgePaneSession|null)=>void};
 type Outcome={catalog:FileCatalog;requestKey:string;page:ListPage;error?:never}|{catalog:FileCatalog;requestKey:string;page?:never;error:string};
 
 /** Pure renderer, supplied with an explicit read-only adapter. No default
@@ -36,10 +37,11 @@ export function FileForgePagination(props:PaginationProps) {
   // A replaced catalogue, root or mode revokes old references even when IDs coincide.
   return <ScopedPagination key={fileForgeScopeKey(props.catalog,props.rootId,props.mode,props.initialParent)} {...props}/>;
 }
-function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null,edits,copyIntent,viewMode,onViewModeChange}:PaginationProps) {
+function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null,edits,copyIntent,viewMode,onViewModeChange,initialSession,onSessionChange}:PaginationProps) {
   const activeDetails=detailsCatalog===catalog?detailsCatalog:undefined;
-  const [initialRef]=useState<EntryRef|null>(()=>isEntryRef(initialParent,rootId)?initialParent:null);
-  const [history,setHistory]=useState<Visit|null>(null);
+  const [restored]=useState(()=>initialSession?checkPaneSession(initialSession,rootId):null);
+  const [initialRef]=useState<EntryRef|null>(()=>restored?restored.history[restored.cursor]:isEntryRef(initialParent,rootId)?initialParent:null);
+  const [history,setHistory]=useState<Visit|null>(()=>restored?{entries:restored.history,cursor:restored.cursor}:null);
   const [navigation,setNavigation]=useState<Navigation|null>(null);
   // Only a freshly validated listing commits a cursor. While loading or after
   // a refusal, the old listing is never exposed as an authority.
@@ -51,9 +53,17 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
   const [query,setQuery]=useState("");
   const [library,setLibrary]=useState<LibraryFilter>("all");
   const [sort,setSort]=useState<PageSort>("original");
-  const [favorites,setFavorites]=useState<FileItem[]>([]);
+  // Restored favorites are fresh, revalidated references, not persisted
+  // names. A human-readable label is recovered only from a listed page.
+  const [favorites,setFavorites]=useState<{entry_ref:EntryRef;label:string}[]>(()=>restored?restored.favorites.map((entry_ref,index)=>({entry_ref,label:"Favori "+(index+1)})):[]);
   const scopedFavorites=favorites.filter(item=>item.entry_ref.root_id===rootId);
-  const toggleFavorite=(item:FileItem)=>setFavorites(v=>v.some(old=>old.entry_ref.root_id===item.entry_ref.root_id&&old.entry_ref.id===item.entry_ref.id)?v.filter(old=>old.entry_ref.root_id!==item.entry_ref.root_id||old.entry_ref.id!==item.entry_ref.id):[...v,{...item}]);
+  const favoriteSelected=(ref:EntryRef)=>scopedFavorites.some(f=>sameRef(f.entry_ref,ref));
+  const removeFavorite=(ref:EntryRef)=>setFavorites(values=>values.filter(item=>!sameRef(item.entry_ref,ref)));
+  const toggleFavorite=(item:FileItem)=>setFavorites(values=>{
+    if(values.some(old=>sameRef(old.entry_ref,item.entry_ref)))return values.filter(old=>!sameRef(old.entry_ref,item.entry_ref));
+    if(item.kind!=="directory"||values.length>=MAX_SESSION_FAVORITES)return values;
+    return [...values,{entry_ref:item.entry_ref,label:entryName(item)}];
+  });
   const [localMode,setLocalMode]=useState<FileForgeViewMode>("list");
   const presentationMode=viewMode??localMode;
   const setPresentationMode=(mode:FileForgeViewMode)=>{setLocalMode(mode);onViewModeChange?.(mode);};
@@ -79,6 +89,15 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
           const entries=[...previous.entries.slice(0,previous.cursor+1),parent].slice(-MAX_VISITS);
           return {entries,cursor:entries.length-1};
         });
+        setFavorites(values=>{
+          let changed=false;
+          const next=values.map(favorite=>{
+            const observed=page.items.find(item=>item.kind==="directory"&&sameRef(item.entry_ref,favorite.entry_ref));
+            if(!observed||favorite.label===entryName(observed))return favorite;
+            changed=true;return {...favorite,label:entryName(observed)};
+          });
+          return changed?next:values;
+        });
         setNavigation(null);
       }
     }).catch(()=>{
@@ -86,6 +105,15 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
     });
     return()=>{active=false;};
   },[catalog,requestKey]);
+  // Publish only a committed, current listing. A pending/error/replaced
+  // page or unmounted pane never supplies a snapshot to the explicit save.
+  useLayoutEffect(()=>{
+    if(!onSessionChange)return;
+    const value=result?.page&&navigation===null&&history
+      ?{history:[...history.entries],cursor:history.cursor,favorites:scopedFavorites.map(item=>item.entry_ref)}:null;
+    onSessionChange(value);
+    return()=>onSessionChange(null);
+  },[onSessionChange,result,navigation,history,favorites]);
   useEffect(()=>{
     if(!result||!focusAfterNavigation.current)return;
     focusAfterNavigation.current=false;
@@ -124,7 +152,7 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
   const selectedEntry=visible.find(item=>item.entry_ref.id===selected?.id&&item.entry_ref.root_id===selected?.root_id)??null;
   const selectedIndex=selectedEntry?visible.indexOf(selectedEntry):0;
   const secondaryActions=(item:FileItem)=><>
-    {item.kind==="directory"&&<button type="button" className={button} aria-label={"Favori "+entryName(item)} aria-pressed={scopedFavorites.some(f=>f.entry_ref.id===item.entry_ref.id)} onClick={()=>toggleFavorite(item)}>★</button>}
+    {item.kind==="directory"&&<button type="button" className={button} aria-label={"Favori "+entryName(item)} aria-pressed={favoriteSelected(item.entry_ref)} disabled={!favoriteSelected(item.entry_ref)&&scopedFavorites.length>=MAX_SESSION_FAVORITES} onClick={()=>toggleFavorite(item)}>★</button>}
     {mode==="native"&&copyIntent&&item.kind==="file"&&<button type="button" className={button+" cursor-grab active:cursor-grabbing touch-none select-none"} data-copy-intent-source="" draggable={false} onPointerDown={copyIntent.start} onClick={copyIntent.choose} aria-label={"Marquer une intention de copie : "+entryName(item)}>Intention de copie</button>}
   </>;
   return <section className={surface+" min-w-0 flex flex-col gap-gutter-md p-gutter-md"} aria-label="FileForge navigation">
@@ -136,8 +164,8 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
         <button type="button" className={button+(presentationMode==="grid"?" bg-light-primary-container dark:bg-dark-primary-container":"")} aria-pressed={presentationMode==="grid"} onClick={()=>setPresentationMode("grid")}>Grille</button>
       </div>}
       <div role="group" aria-label="Historique des dossiers" className="flex flex-wrap gap-gutter-xs">
-        <button type="button" className={button} disabled={!history||history.cursor===0} onClick={()=>moveHistory(-1)}><ChevronLeft aria-hidden="true" className="w-4 h-4 inline"/>Dossier précédent</button>
-        <button type="button" className={button} disabled={!history||history.cursor===history.entries.length-1} onClick={()=>moveHistory(1)}>Dossier suivant<ChevronRight aria-hidden="true" className="w-4 h-4 inline"/></button>
+        <button type="button" className={button} disabled={!history||history.cursor===0||(restored!==null&&!result)} onClick={()=>moveHistory(-1)}><ChevronLeft aria-hidden="true" className="w-4 h-4 inline"/>Dossier précédent</button>
+        <button type="button" className={button} disabled={!history||history.cursor===history.entries.length-1||(restored!==null&&!result)} onClick={()=>moveHistory(1)}>Dossier suivant<ChevronRight aria-hidden="true" className="w-4 h-4 inline"/></button>
       </div>
       <button type="button" className={button} disabled={!parent} onClick={()=>enter(null)}>Revenir à la racine</button>
       </div>
@@ -150,7 +178,7 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
       </div>
       <p className={muted+" text-body-sm"}>Filtrage instantané des seules entrées déjà affichées sur cette page, pas de recherche récursive. Les bibliothèques sont des indices fondés sur leurs noms, extensions et tailles observées.</p>
       {page&&<p role="status">{visible.length} résultat(s) sur {page.items.length} entrées de la page.</p>}
-      {scopedFavorites.length>0&&<div role="group" aria-label="Favoris de la session" className="flex flex-wrap gap-gutter-xs">{scopedFavorites.map(item=><span key={item.entry_ref.id} className="inline-flex gap-gutter-xs"><button className={button} type="button" onClick={()=>enter(item.entry_ref)}>{entryName(item)}</button><button className={button} type="button" aria-label={"Retirer le favori "+entryName(item)} onClick={()=>toggleFavorite(item)}>×</button></span>)}</div>}
+      {scopedFavorites.length>0&&<div role="group" aria-label="Favoris de la session" className="flex flex-wrap gap-gutter-xs">{scopedFavorites.map(item=><span key={item.entry_ref.id} className="inline-flex gap-gutter-xs"><button className={button} type="button" onClick={()=>enter(item.entry_ref)}>{item.label}</button><button className={button} type="button" aria-label={"Retirer le favori "+item.label} onClick={()=>removeFavorite(item.entry_ref)}>×</button></span>)}</div>}
     </div>
     {!result&&<p role="status" aria-busy="true">Chargement…</p>}
     {result?.error&&<div role="alert" className="p-gutter-md rounded border border-light-error dark:border-dark-error"><p>{result.error}</p><button className={button} type="button" onClick={renew}>Réessayer</button>{history&&<button className={button} type="button" onClick={returnToLastVisit}>Revenir au dernier dossier validé</button>}</div>}
