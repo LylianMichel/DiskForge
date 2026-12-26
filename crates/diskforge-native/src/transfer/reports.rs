@@ -567,6 +567,7 @@ mod native {
         };
         static NEXT: AtomicU64 = AtomicU64::new(0);
         const DATA: &[u8] = b"fixture rapport uniquement";
+        mod history_boundaries;
 
         #[test]
         fn sync_journal_native_export_is_filtered_and_refuses_collision() {
