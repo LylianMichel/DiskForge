@@ -1,5 +1,5 @@
 //! #39: deliberately test-only. No renderer, picker or runtime entry point.
-//! Real NTFS proof for an owned synthetic single-stream fixture only.
+//! Real NTFS proof for owned synthetic fixtures only; nontrivial streams refused.
 use super::*;
 use crate::transfer::{copy_to_partial, verify_partial};
 use diskforge_scanner::CancellationToken;
@@ -7,14 +7,16 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Seek, SeekFrom},
+    mem::offset_of,
     os::windows::ffi::OsStrExt,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::GENERIC_READ,
     Storage::FileSystem::{
-        FileDispositionInfo, GetDiskFreeSpaceExW, SetFileInformationByHandle,
-        FILE_DISPOSITION_INFO, FILE_WRITE_DATA,
+        FileDispositionInfo, FileStreamInfo, GetDiskFreeSpaceExW, GetFileInformationByHandleEx,
+        SetFileInformationByHandle, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_NORMAL,
+        FILE_DISPOSITION_INFO, FILE_STREAM_INFO, FILE_WRITE_DATA,
     },
 };
 
@@ -117,13 +119,73 @@ impl Fixture {
     }
 }
 
+// A known ordinary file must expose precisely the unnamed data stream.
+// No enumeration by path, unbounded allocations, ADS reads or alternate names.
+fn exact_default_stream(bytes: &[u8], expected: u64) -> io::Result<()> {
+    const HEADER: usize = offset_of!(FILE_STREAM_INFO, StreamName);
+    const DEFAULT_NAME: [u8; 14] = [58, 0, 58, 0, 36, 0, 68, 0, 65, 0, 84, 0, 65, 0];
+    const _: () = {
+        assert!(offset_of!(FILE_STREAM_INFO, NextEntryOffset) == 0);
+        assert!(offset_of!(FILE_STREAM_INFO, StreamNameLength) == 4);
+        assert!(offset_of!(FILE_STREAM_INFO, StreamSize) == 8);
+        assert!(offset_of!(FILE_STREAM_INFO, StreamAllocationSize) == 16);
+        assert!(HEADER == 24);
+    };
+    let refused = || io::Error::other("Flux additionnel, inconnu ou preuve ambiguë");
+    if bytes.len() < HEADER + DEFAULT_NAME.len() {
+        return Err(refused());
+    }
+    let next = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+    let name_len = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    let stream_len = i64::from_le_bytes(bytes[8..16].try_into().unwrap());
+    let allocation = i64::from_le_bytes(bytes[16..24].try_into().unwrap());
+    if next != 0
+        || name_len != DEFAULT_NAME.len() as u32
+        || u64::try_from(stream_len).ok() != Some(expected)
+        || allocation < 0
+        || bytes[HEADER..HEADER + DEFAULT_NAME.len()] != DEFAULT_NAME
+    {
+        return Err(refused());
+    }
+    Ok(())
+}
+
+fn require_simple_stream(file: &File, expected: u64) -> io::Result<()> {
+    // FILE_STREAM_INFO requires eight-byte alignment. All storage initialized,
+    // a fixed 4096-byte bound; overflow, unsupported, EOF and every error refuse.
+    let mut buffer = [u64::MAX; 512];
+    // SAFETY: held file handle, aligned initialized buffer of the stated size.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStreamInfo,
+            buffer.as_mut_ptr().cast(),
+            size_of::<[u64; 512]>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: buffer completely initialized, byte view within allocation.
+    let bytes = unsafe {
+        std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), size_of::<[u64; 512]>())
+    };
+    exact_default_stream(bytes, expected)
+}
+
 fn read_proof(file: &mut File) -> io::Result<(Identity, [u8; 32])> {
     let before = info(file)?;
     let id = check_info(&before, false)?;
     let len = file_size(&before);
-    if len > MAX || before.dwFileAttributes & FILE_ATTRIBUTE_READONLY != 0 {
+    if len > MAX
+        || !matches!(
+            before.dwFileAttributes,
+            FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NORMAL
+        )
+    {
         return Err(io::Error::other("Source ou copie refusée"));
     }
+    require_simple_stream(file, len)?;
     file.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::new();
     (&mut *file).take(MAX + 1).read_to_end(&mut bytes)?;
@@ -135,6 +197,7 @@ fn read_proof(file: &mut File) -> io::Result<(Identity, [u8; 32])> {
     {
         return Err(io::Error::other("Preuve modifiée"));
     }
+    require_simple_stream(file, len)?;
     Ok((id, Sha256::digest(&bytes).into()))
 }
 
@@ -393,9 +456,7 @@ fn ntfs_two_step_refuses_collision_and_changed_source_or_destination() {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
-    use windows_sys::Win32::Storage::FileSystem::{
-        SetFileAttributesW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_SYSTEM,
-    };
+    use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_SYSTEM};
     // SAFETY: NUL-terminated exclusively created fixture path, never an OS file.
     assert_ne!(
         unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_SYSTEM) },
@@ -433,4 +494,72 @@ fn ntfs_two_step_refuses_busy_source_and_target() {
         f.both();
     }
     eprintln!("#39 competing writers refused before disposition");
+}
+
+#[test]
+#[ignore = "Explicit #39 hosted Windows fixture only"]
+fn ntfs_two_step_refuses_ads_before_copy_and_removal() {
+    assert!(hosted_windows(), "refused: hosted Windows fixture only");
+    // Parse failure must never become authorization. A bounded incomplete,
+    // multi-record, oversized-name or incorrect-size response is refused.
+    let mut wire = [0u8; 38];
+    wire[4..8].copy_from_slice(&14u32.to_le_bytes());
+    wire[8..16].copy_from_slice(&(CONTENT.len() as i64).to_le_bytes());
+    wire[24..38].copy_from_slice(&[58, 0, 58, 0, 36, 0, 68, 0, 65, 0, 84, 0, 65, 0]);
+    assert!(exact_default_stream(&wire, CONTENT.len() as u64).is_ok());
+    assert!(exact_default_stream(&wire[..37], CONTENT.len() as u64).is_err());
+    assert!(exact_default_stream(&wire, CONTENT.len() as u64 + 1).is_err());
+    let mut invalid = wire;
+    invalid[0..4].copy_from_slice(&40u32.to_le_bytes());
+    assert!(exact_default_stream(&invalid, CONTENT.len() as u64).is_err());
+    let mut invalid = wire;
+    invalid[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(exact_default_stream(&invalid, CONTENT.len() as u64).is_err());
+    let mut invalid = wire;
+    invalid[24] = 0;
+    assert!(exact_default_stream(&invalid, CONTENT.len() as u64).is_err());
+
+    const ADS: &str = "synthetic.bin:fixture-metadata";
+    const EXTRA: &[u8] = b"synthetic extra data";
+    let f = Fixture::with_setup(|root| {
+        fs::write(root.join("source").join(ADS), EXTRA).unwrap();
+    });
+    let extra = f.owned.0.join("source").join(ADS);
+    // Verify the exact stream gate fails on a real ADS-bearing file, not just
+    // a generic selection failure. Neither stream is ever copied or removed.
+    let source = open_object(&f.source, NAME, false, GENERIC_READ, FILE_SHARE_READ).unwrap();
+    assert!(require_simple_stream(&source, CONTENT.len() as u64).is_err());
+    drop(source);
+    assert!(confirmed_copy(&f, true).is_err());
+    assert_eq!(fs::read(&extra).unwrap(), EXTRA);
+    assert_eq!(fs::read(&f.paths()[0]).unwrap(), CONTENT);
+    assert!(!f.paths()[1].exists());
+
+    // A named stream added after the verified copy, on either exact file,
+    // must invalidate the second confirmation even if default bytes/IDs match.
+    for side in [0, 1] {
+        let f = Fixture::new();
+        let receipt = confirmed_copy(&f, true).unwrap();
+        let dir = if side == 0 { &f.source } else { &f.destination };
+        let folder = if side == 0 { "source" } else { "destination" };
+        let extra = f.owned.0.join(folder).join(ADS);
+        fs::write(&extra, EXTRA).unwrap();
+        let file = open_object(dir, NAME, false, GENERIC_READ, FILE_SHARE_READ).unwrap();
+        assert_eq!(
+            info_id(&info(&file).unwrap()).unwrap(),
+            if side == 0 {
+                receipt.source
+            } else {
+                receipt.destination
+            }
+        );
+        assert!(require_simple_stream(&file, CONTENT.len() as u64).is_err());
+        drop(file);
+        assert!(receipt.prepare_removal().is_err());
+        f.both();
+        assert_eq!(fs::read(&extra).unwrap(), EXTRA);
+    }
+    eprintln!(
+        "#39 ADS before copy and after either side's publication refused; both streams intact"
+    );
 }

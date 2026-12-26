@@ -311,11 +311,11 @@ jobs:
           if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Fixture uniquement runner Windows hébergé' }
           $filter = 'fileforge::edits::move_two_step::ntfs_two_step'
           $listed = cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --lib $filter -- --list
-          if ($LASTEXITCODE -ne 0 -or @($listed | Select-String 'ntfs_two_step.*: test').Count -ne 3) { throw 'Trois scénarios NTFS requis' }
+          if ($LASTEXITCODE -ne 0 -or @($listed | Select-String 'ntfs_two_step.*: test').Count -ne 4) { throw 'Quatre scénarios NTFS requis' }
           $executed = cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --lib $filter -- --ignored --nocapture
           $exit = $LASTEXITCODE
           $executed | Write-Output
-          if ($exit -ne 0 -or -not ($executed -match '3 passed; 0 failed')) { throw 'Validation #39 non réussie' }
+          if ($exit -ne 0 -or -not ($executed -match '4 passed; 0 failed')) { throw 'Validation #39 non réussie' }
       - name: Tester l'inventaire d'applications Windows ARM64 (fixture volatile dédiée)
         shell: pwsh
         env:
