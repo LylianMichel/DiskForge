@@ -2,7 +2,7 @@ import { FileForgeLayoutLoad, FileForgeLayoutSave } from "./FileForgeSessionCont
 import { checkLayout, MAX_LAYOUT_TABS, type FileForgeLayout, type FileForgeLayoutApi } from "./fileForgeSessionApi";
 import type { FileForgeViewMode } from "./fileforge/FileForgePresentation";
 import type { EditControls } from "./FileForgeEditControls";
-import { useEffect, useRef, useState, type PointerEvent, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent, type MouseEvent, type KeyboardEvent } from "react";
 import { useCopyIntentPointer, type CopyPane } from "./fileForgeCopyIntent";
 import { FolderOpen, PanelLeft, Plus, X } from "lucide-react";
 import { FileForgePagination, fileForgeScopeKey } from "./FileForgePagination";
@@ -32,6 +32,7 @@ function ScopedWorkspace({api,selection,edits,copyIntentAvailable=false,layoutAp
   const tabGroup=useRef<HTMLDivElement>(null);
   const [intention,setIntention]=useState(false);
   const [keyboardSource,setKeyboardSource]=useState<CopyPane|null>(null);
+  const keyboardSourceButton=useRef<HTMLButtonElement|null>(null);
   const leftPane=useRef<HTMLElement>(null);
   const rightPane=useRef<HTMLElement>(null);
   const focusIntentNext=useRef(false);
@@ -42,13 +43,24 @@ function ScopedWorkspace({api,selection,edits,copyIntentAvailable=false,layoutAp
     if(intention&&focusIntentNext.current){focusIntentNext.current=false;intentContinue.current?.focus();}
   },[intention]);
   const enabled=double&&copyIntentAvailable;
-  const clearState=()=>{focusIntentNext.current=false;setKeyboardSource(null);setIntention(false);};
+  const clearState=()=>{focusIntentNext.current=false;keyboardSourceButton.current=null;setKeyboardSource(null);setIntention(false);};
   const pointer=useCopyIntentPointer(enabled,{left:leftPane,right:rightPane},clearState,()=>{clearState();setIntention(true);});
   const clear=()=>{pointer.cancel();clearState();};
   const sourceControls=(pane:CopyPane)=>enabled?{
     start:(event:PointerEvent<HTMLButtonElement>)=>pointer.start(pane,event),
-    choose:(event:MouseEvent<HTMLButtonElement>)=>{if(pointer.consumeClick(event))return;clear();setKeyboardSource(pane);},
+    choose:(event:MouseEvent<HTMLButtonElement>)=>{if(pointer.consumeClick(event))return;clear();keyboardSourceButton.current=event.currentTarget;setKeyboardSource(pane);},
   }:undefined;
+  const cancelKeyboardIntent=(event:KeyboardEvent<HTMLElement>)=>{
+    if(event.key!=="Escape"||keyboardSource===null||event.defaultPrevented)return;
+    const target=event.target;
+    // Do not override Escape in a search field or other native form control.
+    if(target instanceof HTMLElement&&target.closest("input, select, textarea, [contenteditable=true]"))return;
+    event.preventDefault();
+    const source=keyboardSourceButton.current;
+    clear();
+    if(source?.isConnected&&!source.disabled&&!source.closest("[hidden]"))source.focus();
+    else tabGroup.current?.querySelector<HTMLButtonElement>(`[data-fileforge-tab="${active}"]`)?.focus();
+  };
   const keyboardTarget=(pane:CopyPane)=>enabled&&keyboardSource!==null&&keyboardSource!==pane
     ?<button className={button} type="button" onClick={()=>{clear();focusIntentNext.current=true;setIntention(true);}}>Marquer ce panneau comme destination</button>:null;
   const focusCopy=()=>{
@@ -86,17 +98,17 @@ function ScopedWorkspace({api,selection,edits,copyIntentAvailable=false,layoutAp
     {enabled&&<section aria-label="Intention de copie FileForge" className={surface+" p-gutter-md flex flex-col gap-gutter-xs"}>
       <p className={muted+" text-body-sm"}>Maintenez puis glissez le bouton Intention de copie d’un fichier ordinaire vers l’autre panneau, ou cliquez sur ce bouton puis sur Marquer ce panneau comme destination. Aucun chemin ou identifiant n’est transmis. Aucune opération ne démarre ici.</p>
       {pointer.target!==null&&<p role="status">Relâchez sur le panneau opposé pour marquer l’intention.</p>}
-      {keyboardSource!==null&&<p role="status">Choisissez l’autre panneau pour marquer l’intention.</p>}
+      {keyboardSource!==null&&<p role="status">Choisissez l’autre panneau pour marquer l’intention. Échap annule ce choix.</p>}
       {intention&&<><p role="status">Intention marquée. Ce geste n’a lancé aucune copie. Le fichier et le dossier cible doivent être choisis à nouveau dans les dialogues natifs, puis confirmés.</p><div className="flex flex-wrap gap-gutter-xs"><button className={button} type="button" aria-controls="fileforge-native-copy" ref={intentContinue} onClick={focusCopy}>Aller à la copie native</button><button type="button" className={button} onClick={clear}>Effacer l’intention</button></div></>}
     </section>}
     <div className={"grid gap-gutter-md "+(double?"grid-cols-1 xl:grid-cols-2":"grid-cols-1")}>
-      <section ref={leftPane} aria-label="Panneau gauche FileForge" data-copy-intent-target={pointer.target==="left"?"true":undefined} className={"min-w-0 "+(pointer.target==="left"?"ring-2 ring-accent rounded-md":"")}>
+      <section ref={leftPane} aria-label="Panneau gauche FileForge" onKeyDown={cancelKeyboardIntent} data-copy-intent-target={pointer.target==="left"?"true":undefined} className={"min-w-0 "+(pointer.target==="left"?"ring-2 ring-accent rounded-md":"")}>
         {keyboardTarget("left")}
         {tabs.map(tab=><div key={tab.id} hidden={tab.id!==active}>
           <FileForgePagination catalog={api} detailsCatalog={api} rootId={selection.root_id} mode="native" initialParent={tab.parent} edits={edits} copyIntent={sourceControls("left")} viewMode={tab.view} onViewModeChange={view=>setTabs(items=>items.map(item=>item.id===tab.id?{...item,view}:item))}/>
         </div>)}
       </section>
-      {double&&<section ref={rightPane} aria-label="Panneau droit FileForge" data-copy-intent-target={pointer.target==="right"?"true":undefined} className={"min-w-0 "+(pointer.target==="right"?"ring-2 ring-accent rounded-md":"")}>
+      {double&&<section ref={rightPane} aria-label="Panneau droit FileForge" onKeyDown={cancelKeyboardIntent} data-copy-intent-target={pointer.target==="right"?"true":undefined} className={"min-w-0 "+(pointer.target==="right"?"ring-2 ring-accent rounded-md":"")}>
         {keyboardTarget("right")}
         <FileForgePagination catalog={api} detailsCatalog={api} rootId={selection.root_id} mode="native" edits={edits} copyIntent={sourceControls("right")} viewMode={rightMode} onViewModeChange={setRightMode}/>
       </section>}

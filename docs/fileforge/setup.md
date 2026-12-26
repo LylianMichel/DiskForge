@@ -25,7 +25,7 @@
 | VS Code | non détecté sur ce cloud |
 | SQLite / MSVC / WebView2 natifs | ne pas extrapoler à partir de Linux ; rust crate bundled déjà présente dans le dépôt |
 
-La CI Windows S5–S7 du candidat #212 au SHA 0a12c731 a validé x64 et ARM64. Ce n'est pas un relevé du poste FileForge et ne remplace pas le test sur le SHA S8/S9.
+La CI Windows S5–S7 du candidat #212 au SHA 0a12c731 a validé x64 et ARM64. L'outillage commun a été revérifié le 25 décembre sur le candidat #532, avec les versions et résultats détaillés dans [setup commun](../setup.md#vérification-de-loutillage-en-ci--25-décembre-2026). Les tests FileForge et SQLite sont inclus dans la CI ; ce relevé ne remplace pas l'attestation du poste DEV.
 
 ## Terminal PowerShell existant
 
@@ -78,4 +78,4 @@ Le dernier démarre l'app native existante ; `npm run dev` affiche uniquement la
 |---|---|---|---|---|---|
 | EN ATTENTE | EN ATTENTE | EN ATTENTE | EN ATTENTE | EN ATTENTE | EN ATTENTE |
 
-DEV choisit les installations strictement nécessaires et confirme les versions réelles. Aucune installation ni vérification sur son PC n'a été effectuée dans cette préparation.
+DEV choisit les installations strictement nécessaires et confirme les versions réelles. Le relevé public ci-dessus est celui des runners, et non un inventaire privé du poste. La validation du poste est consignée séparément avant clôture.
