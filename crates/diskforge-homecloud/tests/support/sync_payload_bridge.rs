@@ -32,7 +32,10 @@ mod grant_mock;
 #[path = "../../../diskforge-native/tests/support/syncforge_transport_mock/pairing_mock.rs"]
 mod pairing_mock;
 
-use block_receipts_mock::{BlockError, BlockEvidence, BlockPlan, MockReceipt, ReceiptDecision, ReceiptLedger, FIXTURE_MAX_BLOCK_BYTES};
+use block_receipts_mock::{
+    BlockError, BlockEvidence, BlockPlan, MockReceipt, ReceiptDecision, ReceiptLedger,
+    FIXTURE_MAX_BLOCK_BYTES,
+};
 use grant_mock::FixtureDecision;
 use sync_contract::{Digest, Identifier};
 
@@ -251,10 +254,7 @@ fn check_grant(
     }
 }
 
-async fn read_fixed<R: AsyncRead + Unpin>(
-    reader: &mut R,
-    bytes: &mut [u8],
-) -> Result<(), Failure> {
+async fn read_fixed<R: AsyncRead + Unpin>(reader: &mut R, bytes: &mut [u8]) -> Result<(), Failure> {
     reader.read_exact(bytes).await.map_err(|error| {
         if error.kind() == io::ErrorKind::UnexpectedEof {
             Failure::Truncated
@@ -265,11 +265,11 @@ async fn read_fixed<R: AsyncRead + Unpin>(
     Ok(())
 }
 
-async fn write_fixed<W: AsyncWrite + Unpin>(
-    writer: &mut W,
-    bytes: &[u8],
-) -> Result<(), Failure> {
-    writer.write_all(bytes).await.map_err(|_| Failure::Interrupted)?;
+async fn write_fixed<W: AsyncWrite + Unpin>(writer: &mut W, bytes: &[u8]) -> Result<(), Failure> {
+    writer
+        .write_all(bytes)
+        .await
+        .map_err(|_| Failure::Interrupted)?;
     writer.flush().await.map_err(|_| Failure::Interrupted)
 }
 
@@ -320,10 +320,18 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
             return Err(Failure::Header);
         }
         let nonce: [u8; 32] = actual_header[16..].try_into().unwrap();
-        verify_tag(&key, b"block-request", context, &actual_header[..16], &nonce)
-            .map_err(|_| Failure::Replay)?;
+        verify_tag(
+            &key,
+            b"block-request",
+            context,
+            &actual_header[..16],
+            &nonce,
+        )
+        .map_err(|_| Failure::Replay)?;
         if fault == Fault::RevokeBeforeBlock {
-            policy.revoke(binding.pairing_nonce).map_err(Failure::Grant)?;
+            policy
+                .revoke(binding.pairing_nonce)
+                .map_err(Failure::Grant)?;
         }
         let decision = check_grant(policy, binding, request_scope, owner_scope, nonce)?;
         // The sender withholds every payload block until this authenticated
@@ -338,7 +346,10 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
             }
             let bound = remaining.min(CHUNK as u64) as usize;
             audit.payload_reads += 1;
-            let count = tls.read(&mut buffer[..bound]).await.map_err(|_| Failure::Interrupted)?;
+            let count = tls
+                .read(&mut buffer[..bound])
+                .await
+                .map_err(|_| Failure::Interrupted)?;
             reads += 1;
             if fault == Fault::Cancel {
                 cancelled.store(true, Ordering::Release);
@@ -381,7 +392,12 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
         return Err(Failure::Truncated);
     }
     let mut extra = [0u8; 1];
-    if tls.read(&mut extra).await.map_err(|_| Failure::Interrupted)? != 0 {
+    if tls
+        .read(&mut extra)
+        .await
+        .map_err(|_| Failure::Interrupted)?
+        != 0
+    {
         return Err(Failure::Suffix);
     }
     if digest_hasher(whole) != plan.independently_expected {
@@ -449,7 +465,13 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
     tls.shutdown().await.map_err(|_| Failure::Interrupted)
 }
 
-async fn run(fixture: &Fixture, plan: &Plan, payload: &[u8], fault: Fault, audit: &mut Audit) -> Result<Proof, Failure> {
+async fn run(
+    fixture: &Fixture,
+    plan: &Plan,
+    payload: &[u8],
+    fault: Fault,
+    audit: &mut Audit,
+) -> Result<Proof, Failure> {
     // Quota/geometry and grant ledger capacity before any payload handshake or I/O.
     let ledger = ReceiptLedger::new(plan.validate()?);
     if plan.blocks.len() >= GRANT_REQUEST_LIMIT {
@@ -477,7 +499,9 @@ async fn run(fixture: &Fixture, plan: &Plan, payload: &[u8], fault: Fault, audit
             true,
         )
         .map_err(Failure::Grant)?;
-        policy.register(receipt, owner, owner_scope).map_err(Failure::Grant)?;
+        policy
+            .register(receipt, owner, owner_scope)
+            .map_err(Failure::Grant)?;
     }
     // A new pairing nonce identifies the owner grant. A distinct fresh
     // session nonce and TLS exporter bind this newly authenticated stream;
@@ -504,12 +528,19 @@ async fn run(fixture: &Fixture, plan: &Plan, payload: &[u8], fault: Fault, audit
     )
     .build()
     .map_err(|_| Failure::Tls)?;
-    let server_identity = if fault == Fault::WrongPeer { "server-alt" } else { "server" };
+    let server_identity = if fault == Fault::WrongPeer {
+        "server-alt"
+    } else {
+        "server"
+    };
     let mut server = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|_| Failure::Tls)?
         .with_client_cert_verifier(verifier)
-        .with_single_cert(vec![fixture.certificate(server_identity)], fixture.key(server_identity))
+        .with_single_cert(
+            vec![fixture.certificate(server_identity)],
+            fixture.key(server_identity),
+        )
         .map_err(|_| Failure::Tls)?;
     server.alpn_protocols = vec![ALPN.to_vec()];
     server.max_early_data_size = 0;
@@ -529,8 +560,14 @@ async fn run(fixture: &Fixture, plan: &Plan, payload: &[u8], fault: Fault, audit
     let server = server.map_err(|_| Failure::Tls)?;
     let cc = client.get_ref().1;
     let sc = server.get_ref().1;
-    let client_pin = cc.peer_certificates().and_then(|certs| certs.first()).map(leaf_fingerprint);
-    let server_pin = sc.peer_certificates().and_then(|certs| certs.first()).map(leaf_fingerprint);
+    let client_pin = cc
+        .peer_certificates()
+        .and_then(|certs| certs.first())
+        .map(leaf_fingerprint);
+    let server_pin = sc
+        .peer_certificates()
+        .and_then(|certs| certs.first())
+        .map(leaf_fingerprint);
     if client_pin != Some(binding.peer_pin)
         || server_pin != Some(binding.local_pin)
         || cc.protocol_version() != Some(ProtocolVersion::TLSv1_3)
@@ -587,15 +624,22 @@ async fn p14_022_actual_mtls_bounded_payload_and_independent_digest() {
     // The test mirror must remain identical to the native worker constant.
     assert!(include_str!("../../../diskforge-native/src/transfer.rs")
         .contains("pub const BLOCK_BYTES: usize = 64 * 1024;"));
-    assert!(include_str!("../../src/sync_device_grant.rs")
-        .contains("const MAX_REQUESTS: usize = 256;"));
+    assert!(
+        include_str!("../../src/sync_device_grant.rs").contains("const MAX_REQUESTS: usize = 256;")
+    );
     let fixture = Fixture::new();
     let mut source = vec![b'a'; FIXTURE_MAX_BLOCK_BYTES as usize];
     source.extend_from_slice(b"trusted synthetic tail");
-    let plan = Plan::from_source(&source, FIXTURE_MAX_BLOCK_BYTES as usize, source.len() as u64);
+    let plan = Plan::from_source(
+        &source,
+        FIXTURE_MAX_BLOCK_BYTES as usize,
+        source.len() as u64,
+    );
     let transmitted = source.clone();
     let mut audit = Audit::default();
-    let proof = run(&fixture, &plan, &transmitted, Fault::None, &mut audit).await.unwrap();
+    let proof = run(&fixture, &plan, &transmitted, Fault::None, &mut audit)
+        .await
+        .unwrap();
     assert_eq!(proof.bytes, source.len() as u64);
     assert!(proof.reads > source.len() / CHUNK);
     assert_eq!(audit.accepted_bytes, proof.bytes);
@@ -632,7 +676,10 @@ async fn p14_022_actual_mtls_refuses_quota_scope_replay_digest_and_interruption(
         (Fault::WrongScope, Failure::Grant(Refusal::WrongDirectory)),
         (Fault::WrongPeer, Failure::Binding),
         (Fault::BadChallenge, Failure::Binding),
-        (Fault::RevokeBeforeBlock, Failure::Grant(Refusal::RevokedOrUnknown)),
+        (
+            Fault::RevokeBeforeBlock,
+            Failure::Grant(Refusal::RevokedOrUnknown),
+        ),
         (Fault::Replay, Failure::Replay),
         (Fault::Truncated, Failure::Truncated),
         (Fault::Corrupt, Failure::BlockHash),
@@ -650,7 +697,14 @@ async fn p14_022_actual_mtls_refuses_quota_scope_replay_digest_and_interruption(
             Err(actual) => assert_eq!(actual, expected),
             Ok(_) => panic!("a negative fixture unexpectedly succeeded"),
         }
-        if matches!(fault, Fault::NoOwner | Fault::WrongScope | Fault::WrongPeer | Fault::BadChallenge | Fault::RevokeBeforeBlock) {
+        if matches!(
+            fault,
+            Fault::NoOwner
+                | Fault::WrongScope
+                | Fault::WrongPeer
+                | Fault::BadChallenge
+                | Fault::RevokeBeforeBlock
+        ) {
             assert_eq!(audit.payload_reads, 0);
         }
         if !matches!(fault, Fault::Suffix | Fault::WrongFinal | Fault::Replay) {
