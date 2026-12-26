@@ -35,10 +35,23 @@ d'architecture, [PostgreSQL](https://www.postgresql.org/download/) /
 [psql](https://www.postgresql.org/docs/current/app-psql.html).
 Le socle n'a pas besoin de PostgreSQL, mais le serveur réel devra choisir
 et valider son stockage et sa DB, les migrations et les droits. Ne jamais
-inventer une version de PostgreSQL ni marquer ce prérequis installé.
+inventer une version de PostgreSQL ni confondre outil installé et serveur opérationnel.
 
 Prévoir ensuite une VM/sandbox de test dédiée à données fictives, un
 répertoire neuf, deux comptes test distincts, accès LAN explicitement
 approuvé, aucun port public ni compte réel. Ne pas exécuter de script
 d'installation ici ; vérifier outils et permissions avec DEV, confirmer choix
 de stack et consigner résultats avant gate P29-009.
+
+## Relevé cible actualisé — 26 décembre 2026
+
+Le [relevé de versions Windows ARM64 dans docs/setup.md](../setup.md)
+consigne les outils réellement présents, dont PostgreSQL et son client
+18.4. Le relevé cloud de la section précédente reste historique.
+La sélection active Node.js 22.18.0 n'est pas compatible avec le lockfile
+malgré deux autres versions constatées ; le terminal de travail reste à
+vérifier. L'état du service PostgreSQL du poste n'a pas pu être constaté
+sans privilèges ; aucune demande d'élévation, démarrage ou modification.
+La CI de référence exécute PostgreSQL 17.12 en fixture Linux, sans
+démontrer l'état de la version 18.4 du poste. Stockage dédié, serveur de
+test local, deux comptes fictifs et GO DEV restent à valider pour #315.
