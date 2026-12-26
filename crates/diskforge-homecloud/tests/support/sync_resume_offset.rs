@@ -34,6 +34,9 @@ struct Checkpoint {
     plan_hash: [u8; 32],
     nonce: [u8; 32],
     last_session: Option<[u8; 32]>,
+    // Only the fresh-authorization fixture can establish this from its
+    // independent owner observation; never read it as an authority.
+    owner_anchor_context: Option<([u8; 32], u64)>,
     prefix: Zeroizing<Vec<u8>>,
     status: Status,
 }
@@ -47,6 +50,7 @@ impl Checkpoint {
             plan_hash: plan.hash(),
             nonce: fresh_pair_nonce().unwrap(),
             last_session: None,
+            owner_anchor_context: None,
             prefix: Zeroizing::new(Vec::new()),
             status: Status::Planned,
         }
@@ -96,7 +100,11 @@ impl Checkpoint {
             end = end_next;
             count += 1;
         }
-        if end != self.prefix.len() {
+        if end != self.prefix.len()
+            || self
+                .owner_anchor_context
+                .is_some_and(|(_, generation)| generation != count as u64)
+        {
             return Err(Failure::Binding);
         }
         Ok((count, whole, ledger))
@@ -107,6 +115,7 @@ impl Checkpoint {
 enum SegmentFault {
     None,
     CutMidSecond,
+    CutMidThird,
     WrongPin,
     Corrupt,
     ReplayChallenge([u8; 32]),
@@ -118,6 +127,11 @@ struct SegmentAudit {
     sent: u64,
     first_offset: Option<u64>,
     sender_challenge: Option<[u8; 32]>,
+    // Independently observed by the sender *after* verifying each
+    // block-ack MAC. An ACK for offset N follows receiver acceptance of
+    // every preceding complete block in this fixture.
+    authenticated_ack_offset: Option<u64>,
+    authenticated_ack_context: Option<[u8; 32]>,
 }
 
 fn segment_context(checkpoint: &Checkpoint, plan: &Plan, session_nonce: [u8; 32]) -> Vec<u8> {
@@ -128,6 +142,11 @@ fn segment_context(checkpoint: &Checkpoint, plan: &Plan, session_nonce: [u8; 32]
     body.extend_from_slice(&checkpoint.source.version.to_be_bytes());
     body.extend_from_slice(&(checkpoint.prefix.len() as u64).to_be_bytes());
     body.extend_from_slice(digest(&checkpoint.prefix).as_str().as_bytes());
+    if let Some((old_context, generation)) = checkpoint.owner_anchor_context {
+        body.extend_from_slice(b"fresh-owner-anchor-fixture-v1");
+        body.extend_from_slice(&old_context);
+        body.extend_from_slice(&generation.to_be_bytes());
+    }
     body
 }
 
@@ -276,10 +295,15 @@ async fn segment_send<S: AsyncRead + AsyncWrite + Unpin>(
         write_fixed(&mut tls, &frame).await?;
         read_fixed(&mut tls, &mut mac).await?;
         verify_tag(&key, b"block-ack", transcript, &frame, &mac)?;
+        audit.authenticated_ack_offset = Some(block.offset);
+        audit.authenticated_ack_context = Some(Sha256::digest(transcript).into());
         let begin = block.offset as usize;
         let end = begin + block.size_bytes as usize;
         audit.first_offset.get_or_insert(block.offset);
-        if fault == SegmentFault::CutMidSecond && index == 1 {
+        if (fault == SegmentFault::CutMidSecond && index == 1)
+            || (fault == SegmentFault::CutMidThird && index == 2)
+        {
+            assert!(end - begin > 17);
             write_fixed(&mut tls, &source[begin..begin + 17]).await?;
             audit.sent += 17;
             return Ok(());
@@ -434,7 +458,10 @@ async fn attempt(
     .map_err(|_| Failure::Interrupted)?;
     if matches!(received, Err(Failure::Interrupted))
         && sent.is_ok()
-        && fault == SegmentFault::CutMidSecond
+        && matches!(
+            fault,
+            SegmentFault::CutMidSecond | SegmentFault::CutMidThird
+        )
         && !checkpoint.prefix.is_empty()
     {
         checkpoint.status = Status::Interrupted;
@@ -697,3 +724,6 @@ async fn p14_024_verified_offset_resume_expired_grant_reads_nothing() {
     assert_eq!(rx.received, 0);
     assert_eq!(tx.sent, 0);
 }
+
+#[path = "sync_resume_offset/fresh_authorization.rs"]
+mod fresh_authorization;
