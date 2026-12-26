@@ -3,6 +3,7 @@
 //! OS association, shell execution, content export or snapshot is introduced.
 //! The proof deliberately remains BlockedUntilNativeAssociationProof.
 mod handler_observation;
+mod trusted_reader_policy;
 
 use super::*;
 use diskforge_domain::fileforge::open_policy::{

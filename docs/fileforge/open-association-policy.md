@@ -160,3 +160,75 @@ avec un chemin d'application explicite ne prouve pas quel fichier est
 consommé par le lecteur. À défaut de choix et preuve, seule consultation
 interne TXT est une option séparée, sans satisfaire l'ouverture OS #100.
 Le gate reste OFF : aucun lancement ou changement d'association.
+
+
+### Choix lecteur de confiance (contrat test-only, 26/12/2026)
+
+Le propriétaire retient le principe « lecteurs fiables uniquement ». Ce choix
+ne constitue ni autorisation de lancer un lecteur, ni preuve de l'association
+Windows par défaut, ni modification du critère de clôture #100. Le résultat
+natif antérieur reste `blocked=Delegated` (22 appels d'observation, aucun
+lancement) et `BlockedUntilNativeAssociationProof` reste inchangé.
+
+`association_candidate/trusted_reader_policy.rs` ajoute exclusivement un
+contrat de décision **synthétique**, compilé sous le module Windows
+`#[cfg(test)]`. Aucun lecteur réel, code de lancement, IPC, configuration,
+certificat, nouvelle dépendance, signature ni autorisation OS. La liste
+`DEFAULT_ALLOWLIST` est vide ; le pin positif des tests est fictif et ne peut
+pas être interprété comme une autorité de production.
+
+- Identifiant de lecteur fermé `controlled-text` seulement ; aucune chaîne
+  arbitraire, chemin fourni par renderer, commande, option, fichier actif,
+  URL, association ou fallback. Refus de liste vide, inconnu, doublons.
+- Valeurs attendues indépendantes de l'observation du lecteur : version,
+  architecture, SHA-256 du **PE complet**, signataire, digest/clé de manifeste
+  signé, expiration, identités du volume/dossier d'installation/exécutable,
+  empreinte du chemin absolu. Les fixtures d'attestation imposent égalité
+  exacte, signatures valides et révocation connue, NTFS local, fichier
+  ordinaire unique, no-follow, installation protégée et handle exact ; toute
+  incertitude/observation changée refuse. Les booléens ne sont que des valeurs
+  **simulées** : aucune signature Authenticode n'a été vérifiée.
+- Confirmation synthétique à usage unique, liée à lecteur, nonce, génération
+  et référence d'entrée ; annulation/référence invalide/changement/expiration
+  refusent avant d'appeler le lecteur de fixture. Évidence source pré/post
+  correspondante, TXT UTF-8 strict, seul flux principal, 0–256 Kio ; deux
+  lectures de fixture et SHA concordants. Snapshot RAM possédé immuable,
+  aucun fichier temporaire, exécution de texte ni chemin transmis.
+- Accusé de réception simulé (nonce, longueur, SHA) unique, borné dans le temps,
+  consommé sans créer de capacité de lancement. L'unique résultat positif
+  signifie `MockConsumptionOnlyRuntimeBlocked`. Six tests ciblés couvrent
+  refus du lecteur, attestation exacte, consentement/annulation/stale,
+  source/écriture simulée, copie de snapshot et ACK incorrect/absent/dupliqué/
+  expiré. Ils n'exercent ni vrai dialogue, ni programme, ni transport OS.
+
+#### Portes restantes avant un éventuel essai natif
+
+Une future liste ne peut être provisionnée qu'à partir d'un manifeste signé
+et d'une clé de confiance déjà ancrée, avec accord précis du propriétaire sur
+le lecteur/version/architecture et pin complet du binaire. Les candidats
+actuels du projet sont non signés (README). Une signature seule, un hash
+calculé depuis le binaire inconnu, un certificat importé pour réussir un
+test ou un nom d'EXE ne suffisent pas. Les attestations réelles doivent être
+obtenues indépendamment sur handles natifs stables, vérifier la signature et
+la chaîne/révocation en échec fermé, la portée des ACL et la résolution
+exacte du processus/chargement de dépendances. Une requête de nom d'image
+du processus ne prouve pas l'identité des octets mappés.
+
+Le seul lecteur envisageable à ce stade serait un lecteur texte **dédié
+contrôlé**, signé et épinglé, qui lit un snapshot via un canal anonyme
+hérité explicitement, sans aucun chemin/argument de données, script, URL,
+plugin, enregistrement ni réseau. Il faut une nouvelle recette autorisée,
+des preuves natives x64 et ARM64, un confinement effectif (handles hérités
+allowlistés, dépendances et environnement fiables, cycle de vie, attente
+bornée, aucune production de descendants/fichiers), preuve de consommation
+du snapshot et un vrai consentement. Aucun `ShellExecute`, commande de
+registre, ouverture par défaut ou lecteur tiers arbitraire. Pas d'activation
+tant que ces preuves ou un pin indépendant sont absents.
+
+Sources : [WINTRUST_FILE_INFO](https://learn.microsoft.com/windows/win32/api/wintrust/ns-wintrust-wintrust_file_info),
+[signature PE et sections non couvertes](https://learn.microsoft.com/en-us/windows/win32/seccrypto/example-c-program--verifying-the-signature-of-a-pe-file),
+[CreateProcessW](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw),
+[héritage explicite des handles](https://learn.microsoft.com/en-us/windows/desktop/ProcThread/inheritance).
+Le lecteur borné est une variante produit distincte ; ni une consultation
+interne ni ce contrat simulé ne prouvent l'ouverture via association OS
+demandée dans #100. #100 et #101 restent ouverts.
