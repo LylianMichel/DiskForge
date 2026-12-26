@@ -1,6 +1,6 @@
 # #108 / PR #418 — diagnostic du déplacement NTFS local
 
-**Diagnostic uniquement**, non exécuté sur Windows à la date de préparation. Pas de modification de la production, de commande de déplacement, de route IPC, de partage d'accès utilisateur, de privilège, d'activation, de fermeture de ticket ni de fusion de PR.
+**Diagnostic uniquement**, exécuté sur runner Windows ARM64 le 25/12/2026 (résultats contrôlés ci-dessous). Pas de modification de la production, de commande de déplacement, de route IPC, de partage d'accès utilisateur, de privilège, d'activation, de fermeture de ticket ni d'autorisation de fusion du candidat de déplacement #418.
 
 ## Observation déjà obtenue
 
@@ -35,4 +35,21 @@ Pour autoriser un futur correctif :
 2. Montrer que chaque barrière est atomique ou empêche la mutation concurrente **pendant** l'appel noyau. Aucun joker, chemin absolu, élévation, assouplissement de partage non prouvé, réessai ou copy/delete. Si l'API ne permet pas cette preuve, conserver la fonctionnalité indisponible.
 3. Rejouer le test positif original de #418, les négatifs, l'invalidation du scan/selection, la cible Windows ARM64 et x64 réelles, puis CI complète de l'arbre exact sur `dev` actualisé. Le test actuel ne valide aucune de ces portes.
 
-Cette fixture préparatoire **n'a pas été exécutée Windows** et son succès futur ne suffit jamais à clore #108 ou déclarer #418 fusionnable.
+La fixture préparatoire a été exécutée sur Windows ARM64 (voir relevé ci-dessous). Son succès en tant que diagnostic ne valide pas le déplacement FileForge, ne suffit pas à clore #108/#39 et ne rend pas #418 fusionnable.
+
+## Résultat réellement observé — relevé du 26/12/2026
+
+La PR de diagnostic [#506](https://github.com/LylianMichel/DiskForge/pull/506), head `4e38bb254147f8198f386663473169b90e246b20`, est fusionnée. Le [run 51788422256](https://github.com/LylianMichel/DiskForge/actions/runs/51788422256) est vert ; le [job Windows ARM64 160103875085](https://github.com/LylianMichel/DiskForge/actions/runs/51788422256/job/160103875085) confirme l'exécution explicite de `observe_cross_parent_target_share_compatibility` dans le pas dédié. Les résultats bruts ont été relevés dans ce log, pas extrapolés du succès du job :
+
+| Condition de diagnostic | Ouverture concurrente attributs | Ouverture concurrente data | Ouverture concurrente DELETE | Collision | Nom neuf |
+|---|---|---|---|---|---|
+| Strict `FILE_SHARE_READ` | Ouverte | Refus Win32 32 | Refus Win32 32 | Refus Win32 32 | Refus Win32 32 |
+| Contrôle expérimental `FILE_SHARE_READ\|FILE_SHARE_WRITE` | Ouverte | Ouverte | Refus Win32 32 | Refus Win32 183 | Publication réussie |
+
+Le test confirme identité et contenu de l'objet à son emplacement observé, témoin de collision inchangé, témoin indépendant inchangé ; les fixtures sont restées dans le runner éphémère. Le contrôle expérimental est un déplacement NTFS réel de **fixture**, mais utilise une politique différente du produit et admet l'ouverture concurrente data. Une sonde d'ouverture n'est pas une preuve d'absence de mutation. Aucune conversion reparse n'a été tentée ni exclue atomiquement ; aucune garantie de verrouillage alternatif n'est démontrée. La documentation Microsoft citée plus haut explique la réouverture de la cible par le noyau avec un accès en écriture ; pas de correction valable par simple ajout de ce partage. Aucun changement de production, aucun nouvel essai destructif, ni relâchement des verrous n'est justifié.
+
+## Conséquence pour le jalon #39 (P07-039)
+
+- Le critère de rapport est documenté par la [recette x64 de copie, export JSON et restauration](../verification-P07-041-securite.md) du candidat portable `1dd0aab231878ace79c0b2ea8022d2c238cab6cc`. Les trois fichiers synthétiques de 33 octets ont la même empreinte ; la source a été volontairement conservée. Ce scénario est une **copie**, pas un déplacement.
+- Le déplacement produit reste non démontré : #418 est rouge sur l'assertion positive, #506 montre seulement le mécanisme de refus strict et un contrôle expérimental non admissible en production. La création/renommage dans un seul dossier ne prouve pas non plus le déplacement entre deux dossiers.
+- **NO-GO pour considérer #39 achevé** : #38 est fermé, mais #39 et #108 restent ouverts. Le code de déplacement ne doit pas être activé tant que la portée autorisée, la concurrence pendant l'appel et le résultat positif ne sont pas prouvés sans affaiblir les garanties. Aucun tag, release, suppression de fichier système ou merge vers main.
