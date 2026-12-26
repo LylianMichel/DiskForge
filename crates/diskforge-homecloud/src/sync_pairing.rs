@@ -199,14 +199,56 @@ impl PairingApproval {
 /// A local cryptographic observation only, **not** a filesystem grant or
 /// proof that the other peer has durably saved consent. No stream is
 /// returned; no data transfer can be authorized by this type.
-#[derive(Debug)]
 pub struct PairingReceipt {
     revision: u64,
+    nonce: [u8; 32],
+    local_pin: Fingerprint,
+    peer_pin: Fingerprint,
+    expires: Instant,
+}
+
+impl std::fmt::Debug for PairingReceipt {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PairingReceipt")
+            .field("revision", &self.revision)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PairingReceipt {
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub(crate) fn matches_binding(
+        &self,
+        nonce: &[u8; 32],
+        local_pin: &Fingerprint,
+        peer_pin: &Fingerprint,
+    ) -> bool {
+        &self.nonce == nonce && &self.local_pin == local_pin && &self.peer_pin == peer_pin
+    }
+
+    pub(crate) fn expires_at(&self) -> Instant {
+        self.expires
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(
+        revision: u64,
+        nonce: [u8; 32],
+        local_pin: Fingerprint,
+        peer_pin: Fingerprint,
+        expires: Instant,
+    ) -> Self {
+        Self {
+            revision,
+            nonce,
+            local_pin,
+            peer_pin,
+            expires,
+        }
     }
 }
 
@@ -273,6 +315,10 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     approval.live(revision)?;
     Ok(PairingReceipt {
         revision: approval.revision,
+        nonce: approval.nonce,
+        local_pin: approval.local_pin,
+        peer_pin: approval.peer_pin,
+        expires: approval.expires,
     })
 }
 
