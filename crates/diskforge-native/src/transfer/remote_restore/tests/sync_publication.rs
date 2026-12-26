@@ -367,3 +367,91 @@ fn p14_023_verified_input_cancel_and_late_collision_never_overwrite() {
     assert!(rows[0].error.is_some());
     assert!(rows[0].partial_name.is_some());
 }
+
+#[cfg(target_os = "linux")]
+mod authenticated_pipe {
+    use super::*;
+    use std::io::Read;
+    use std::os::{fd::FromRawFd, unix::fs::FileTypeExt};
+
+    fn fixture_pipe_reader(variable: &str) -> std::fs::File {
+        assert_eq!(std::env::var("DF_SYNC_PIPE_FIXTURE").as_deref(), Ok("hosted-v1"));
+        let fd: u32 = std::env::var(variable).unwrap().parse().unwrap();
+        assert!((3..=1024).contains(&fd));
+        let descriptor = format!("/proc/self/fd/{fd}");
+        assert!(std::fs::read_link(&descriptor)
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("pipe:["));
+        assert!(std::fs::metadata(&descriptor).unwrap().file_type().is_fifo());
+        // SAFETY: pass_fds gives this child sole ownership of the checked
+        // inherited pipe descriptor. The caller verifies distinct descriptors
+        // and consumes each exactly once. No other File owns this handle.
+        let file = unsafe { std::fs::File::from_raw_fd(fd as i32) };
+        assert!(file.metadata().unwrap().file_type().is_fifo());
+        file
+    }
+
+    fn consume_fixture(expect_publish: bool) {
+        assert_ne!(std::env::var("DF_SYNC_DATA_FD").unwrap().parse::<u32>().unwrap(), std::env::var("DF_SYNC_COMMIT_FD").unwrap().parse::<u32>().unwrap());
+        let mut original = vec![b'd'; FIXTURE_MAX_BLOCK_BYTES as usize];
+        original.extend_from_slice(b"fixed synthetic pipe fixture");
+        let source = source_fixture(&original);
+        let observed = source.dir().read(SOURCE).unwrap();
+        let expected = Expected::from_source(&observed);
+        let destination = Fixture::new();
+        let journal_fixture = Fixture::new();
+        let mut received = Vec::new();
+        fixture_pipe_reader("DF_SYNC_DATA_FD")
+            .take(original.len() as u64 + 1)
+            .read_to_end(&mut received)
+            .unwrap();
+        let cancel = CancellationToken::default();
+        let checked = expected.verify(&received, OWNER_ELIGIBLE, true, &cancel);
+        // Owner fixture is local and independent; the supervisor's token
+        // attests only that the exact producer test finished successfully.
+        // Neither the pipe nor token grants any native runtime authority.
+        let mut commit = Vec::new();
+        fixture_pipe_reader("DF_SYNC_COMMIT_FD")
+            .take(2)
+            .read_to_end(&mut commit)
+            .unwrap();
+        let candidate = match (checked, commit.as_slice()) {
+            (Ok(data), [0x71]) => Some(data),
+            _ => None,
+        };
+        assert_eq!(candidate.is_some(), expect_publish);
+        assert_empty(&destination);
+        assert_empty(&journal_fixture);
+        if let Some(data) = candidate {
+            let path = journal_fixture.0.join("homecloud-restore-journal.sqlite3");
+            let journal = journal::RemoteRestoreJournal::fixture_create_new(&path).unwrap();
+            let receipt = publish(data, &destination, &journal, &cancel, || true).unwrap();
+            assert_eq!(receipt.size_bytes, original.len() as u64);
+            let final_bytes = destination.dir().read(OUTPUT).unwrap();
+            assert_eq!(final_bytes, original);
+            assert_eq!(digest(&final_bytes), expected.whole);
+            assert!(destination.dir().symlink_metadata(PART_NAME).is_err());
+            drop(journal);
+            let rows = journal::RemoteRestoreJournal::fixture_read_rows(&path).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].status, "published");
+        } else {
+            assert_empty(&destination);
+            assert_empty(&journal_fixture);
+        }
+        assert_source(&source, &original);
+    }
+
+    #[test]
+    #[ignore = "isolated hosted pipe supervisor only"]
+    fn dfu_020_verified_pipe_publishes_only_fixed_fixture() {
+        consume_fixture(true);
+    }
+
+    #[test]
+    #[ignore = "isolated hosted pipe supervisor only"]
+    fn dfu_020_invalid_pipe_never_publishes() {
+        consume_fixture(false);
+    }
+}
