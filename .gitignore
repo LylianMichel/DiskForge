@@ -37,3 +37,4 @@ homecloud-local/
 
 # FileForge isolated QA frontend build
 dist-fileforge-resume-qa/
+dist-fileforge-resume-controls-qa/

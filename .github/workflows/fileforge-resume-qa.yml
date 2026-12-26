@@ -3,6 +3,13 @@ name: FileForge QA fixture candidate
 on:
   push:
     branches: [test/P11-019-fileforge-resume-qa]
+    # The independent controls-only workflow covers its own files. Any
+    # shared source, manifest or old QA change still triggers this suite.
+    paths-ignore:
+      - 'tests/qa/fileforge-resume-controls/**'
+      - 'tests/frontend/fileforge-qa-controls.test.mjs'
+      - 'src-tauri/qa-fileforge-resume-controls/**'
+      - '.github/workflows/fileforge-resume-qa-controls.yml'
 
 permissions:
   contents: read
