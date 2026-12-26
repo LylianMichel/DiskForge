@@ -21,6 +21,8 @@ $held=Join-Path $fixturesDir 'selected-held'
 $proc=$null
 $window=$null
 $stage='preflight'
+$script:uiaOperation='preflight'
+$script:uiaControl='none'
 $proof=[ordered]@{
     result='NOT_RUN'
     stage=$stage
@@ -60,18 +62,33 @@ function Get-Window([Diagnostics.Process]$process,[string]$title,[int]$seconds=2
     } while ([DateTime]::UtcNow -lt $end)
     Unavailable 'native-window-or-dialog-not-observed'
 }
+# WebView may replace accessibility nodes on React state transitions. Only
+# retry read-only UIA observations after a typed stale-element exception;
+# never retry InvokePattern, which could already have consumed a stage.
+function Is-StaleElement($exception) {
+    for($e=$exception;$null -ne $e;$e=$e.InnerException) {
+        if($e.GetType().FullName -eq 'System.Windows.Automation.ElementNotAvailableException'){return $true}
+    }
+    return $false
+}
 function Get-Named($scope,[string]$label,[string]$type='Button',[int]$seconds=12) {
     $end=[DateTime]::UtcNow.AddSeconds($seconds)
     $condition=[System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::NameProperty,$label)
     do {
         $matches=@()
-        $elements=$scope.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
-        for($i=0;$i -lt $elements.Count;$i++){
-            $element=$elements[$i]
-            if ($element.Current.Name -ceq $label -and
-                ($type -eq 'Any' -or $element.Current.ControlType.ProgrammaticName -eq "ControlType.$type") -and
-                $element.Current.IsEnabled) { $matches+=,$element }
+        try {
+            $elements=$scope.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
+            for($i=0;$i -lt $elements.Count;$i++){
+                $element=$elements[$i]
+                if ($element.Current.Name -ceq $label -and
+                    ($type -eq 'Any' -or $element.Current.ControlType.ProgrammaticName -eq "ControlType.$type") -and
+                    $element.Current.IsEnabled) { $matches+=,$element }
+            }
+        } catch {
+            if(-not (Is-StaleElement $_.Exception)){throw}
+            Start-Sleep -Milliseconds 250
+            continue
         }
         if($matches.Count -eq 1){ return $matches[0] }
         if($matches.Count -gt 1){ Unavailable 'ambiguous-UIA-control' }
@@ -88,7 +105,12 @@ function Invoke-Control($element) {
     $pattern.Invoke()
 }
 function Invoke-Button($scope,[string]$label) {
-    Invoke-Control (Get-Named $scope $label)
+    $script:uiaControl=$label
+    $script:uiaOperation='find'
+    $element=Get-Named $scope $label
+    $script:uiaOperation='invoke-once'
+    Invoke-Control $element
+    $script:uiaOperation='invoked'
 }
 function Get-EvidenceText($scope) {
     $pattern=$null
@@ -150,7 +172,12 @@ function Wait-Evidence($scope,[Diagnostics.Process]$process,[scriptblock]$predic
     do{
         Invoke-Button $scope 'Relever les compteurs natifs QA'
         Start-Sleep -Milliseconds 350
-        $e=Read-Evidence $scope $process
+        $script:uiaOperation='read-evidence'
+        try{$e=Read-Evidence $scope $process}
+        catch{
+            if(-not (Is-StaleElement $_.Exception)){throw}
+            $e=$null
+        }
         if($null -ne $e){$observed=$true;if(& $predicate $e){return $e}}
         Start-Sleep -Milliseconds 350
     }while([DateTime]::UtcNow -lt $end)
@@ -383,7 +410,16 @@ try{
     $message=$_.Exception.Message
     if($message.StartsWith('NOT_RUN:')){$proof.result='NOT_RUN_OR_PARTIAL_GUI';$proof['reason']=$message}
     elseif($message.StartsWith('FAIL:')){$proof.result='FAIL_OBSERVED';$proof['reason']=$message}
-    else{$proof.result='NOT_RUN_OR_PARTIAL_GUI';$proof['reason']='NOT_RUN:UIAutomation-or-runner-error'}
+    else{
+        $proof.result='NOT_RUN_OR_PARTIAL_GUI';$proof['reason']='NOT_RUN:UIAutomation-or-runner-error'
+        # Omit raw exception message/stack (may include paths). Only record
+        # exact internal control/operation and bounded exception types/codes.
+        $types=@()
+        for($e=$_.Exception;$null -ne $e -and $types.Count -lt 4;$e=$e.InnerException){
+            $types+=,[ordered]@{type=$e.GetType().FullName;hresult=$e.HResult}
+        }
+        Add-Proof 'uia-failure-diagnostic' ([ordered]@{operation=$script:uiaOperation;control=$script:uiaControl;exceptions=$types})
+    }
     $proof.stage=$stage
 }finally{
     if($null -ne $proc){
