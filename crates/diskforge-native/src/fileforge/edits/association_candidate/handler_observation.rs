@@ -10,10 +10,8 @@ use windows_sys::Win32::UI::Shell::{
     ASSOCSTR_DROPTARGET, ASSOCSTR_EXECUTABLE,
 };
 
-const FLAGS: u32 = ASSOCF_NOFIXUPS
-    | ASSOCF_NOTRUNCATE
-    | ASSOCF_INIT_IGNOREUNKNOWN
-    | ASSOCF_IGNOREBASECLASS;
+const FLAGS: u32 =
+    ASSOCF_NOFIXUPS | ASSOCF_NOTRUNCATE | ASSOCF_INIT_IGNOREUNKNOWN | ASSOCF_IGNOREBASECLASS;
 const MAX_WIDE: u32 = 4096;
 const TXT: [u16; 5] = [46, 116, 120, 116, 0];
 const OPEN: [u16; 5] = [111, 112, 101, 110, 0];
@@ -185,8 +183,18 @@ fn ordinary_executable_shape(path: &str) -> bool {
                 && ext.eq_ignore_ascii_case("exe")
                 && !matches!(
                     name.to_ascii_lowercase().as_str(),
-                    "cmd" | "powershell" | "pwsh" | "wscript" | "cscript" | "rundll32"
-                        | "mshta" | "regsvr32" | "explorer" | "conhost" | "wt" | "bash"
+                    "cmd"
+                        | "powershell"
+                        | "pwsh"
+                        | "wscript"
+                        | "cscript"
+                        | "rundll32"
+                        | "mshta"
+                        | "regsvr32"
+                        | "explorer"
+                        | "conhost"
+                        | "wt"
+                        | "bash"
                 );
         }
     }
