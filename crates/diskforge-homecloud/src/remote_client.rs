@@ -13,12 +13,16 @@ use hyper::{
     Method, Request, StatusCode,
 };
 use hyper_util::rt::TokioIo;
-use rustls::{pki_types::ServerName, ClientConfig, RootCertStore};
+use rustls::{
+    pki_types::{CertificateDer, ServerName},
+    ClientConfig, RootCertStore,
+};
+use rustls_pki_types::pem::SectionKind;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{self, Cursor},
+    io,
     net::{Ipv4Addr, SocketAddr},
     pin::Pin,
     sync::{
@@ -557,14 +561,17 @@ impl HomeCloudClient {
         }
         let mut roots = RootCertStore::empty();
         let mut count = 0;
-        for cert in rustls_pemfile::read_all(&mut Cursor::new(ca_pem)) {
-            match cert.map_err(|_| ClientError::Trust)? {
-                rustls_pemfile::Item::X509Certificate(cert) => {
+        for item in crate::transport_pem::sections(ca_pem) {
+            let (kind, der) = item.map_err(|_| ClientError::Trust)?;
+            match kind {
+                SectionKind::Certificate => {
                     count += 1;
                     if count > 4 {
                         return Err(ClientError::Trust);
                     }
-                    roots.add(cert).map_err(|_| ClientError::Trust)?;
+                    roots
+                        .add(CertificateDer::from(der.into_vec()))
+                        .map_err(|_| ClientError::Trust)?;
                 }
                 _ => return Err(ClientError::Trust),
             }
@@ -1052,6 +1059,7 @@ impl HomeCloudClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
     #[tokio::test]
     async fn reader_body_withholds_final_frame_until_exact_eof_and_hash() {
         let bytes = vec![b'x'; UPLOAD_CHUNK + 3];

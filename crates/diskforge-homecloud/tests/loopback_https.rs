@@ -1,7 +1,11 @@
 #![cfg(all(target_os = "linux", feature = "loopback-server"))]
 use diskforge_domain::homecloud::contract::{AccountId, DisplayName};
 use diskforge_homecloud::{durable::DurableService, loopback::LoopbackServer};
-use rustls::{pki_types::ServerName, ClientConfig, RootCertStore};
+use rustls::{
+    pki_types::{CertificateDer, ServerName},
+    ClientConfig, RootCertStore,
+};
+use rustls_pki_types::pem::PemObject;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -140,7 +144,7 @@ fn certs(fixture: &Fixture) -> PathBuf {
 fn connector(ca: Option<&Path>) -> TlsConnector {
     let mut roots = RootCertStore::empty();
     if let Some(path) = ca {
-        let certs = rustls_pemfile::certs(&mut BufReader::new(fs::File::open(path).unwrap()))
+        let certs = CertificateDer::pem_reader_iter(BufReader::new(fs::File::open(path).unwrap()))
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         for cert in certs {
@@ -480,6 +484,90 @@ async fn streamed_https_body_is_verified_before_any_named_stage_or_quota() {
         .download(token.bearer(), &id, &mut restored)
         .unwrap();
     assert_eq!(restored, payload);
+}
+
+#[cfg(feature = "loopback-client")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pem_migration_actual_tls_chain_and_reject_mixed_duplicate_or_malformed() {
+    use diskforge_homecloud::{
+        loopback::LoopbackError,
+        remote_client::{ClientError, HomeCloudClient},
+    };
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
+    let fixture = Fixture::new();
+    let certificates = certs(&fixture);
+    let ca = fs::read(certificates.join("ca.pem")).unwrap();
+    let leaf = fs::read(certificates.join("server.pem")).unwrap();
+    let key = Zeroizing::new(fs::read(certificates.join("server.key")).unwrap());
+    let malformed = b"-----BEGIN CERTIFICATE-----\n!bad-base64!\n-----END CERTIFICATE-----\n";
+    let public = b"-----BEGIN PUBLIC KEY-----\nYQ==\n-----END PUBLIC KEY-----\n";
+    // Deliberately synthetic DER of one byte, not private key material.
+    let synthetic_section = |label: &str, body: &str| {
+        format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----\n")
+    };
+    let extra_private = synthetic_section("PRIVATE KEY", "YQ==").into_bytes();
+    let truncated_private = format!("-----BEGIN {}-----\nYQ==\n", "PRIVATE KEY");
+    let private_file = |name: &str, bytes: &[u8]| {
+        let path = certificates.join(name);
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    };
+    // All rejected candidates are newly generated fixture material. No port
+    // is opened on these refusals because TLS material is checked first.
+    let invalid_certs = [
+        [leaf.as_slice(), public.as_slice()].concat(),
+        [leaf.as_slice(), extra_private.as_slice()].concat(),
+        [leaf.as_slice(), malformed.as_slice()].concat(),
+        leaf.repeat(5),
+    ];
+    for (i, invalid) in invalid_certs.iter().enumerate() {
+        let path = private_file(&format!("bad-cert-{i}.pem"), invalid);
+        let store = DurableService::initialize(&fixture.dir(&format!("invalid-cert-{i}"))).unwrap();
+        assert!(matches!(
+            LoopbackServer::bind(store, &path, &certificates.join("server.key")).await,
+            Err(LoopbackError::Refused)
+        ));
+    }
+    let invalid_keys = [
+        Zeroizing::new([key.as_slice(), key.as_slice()].concat()),
+        Zeroizing::new([key.as_slice(), leaf.as_slice()].concat()),
+        Zeroizing::new([key.as_slice(), truncated_private.as_bytes()].concat()),
+    ];
+    for (i, invalid) in invalid_keys.iter().enumerate() {
+        let path = private_file(&format!("bad-key-{i}.pem"), invalid);
+        let store = DurableService::initialize(&fixture.dir(&format!("invalid-key-{i}"))).unwrap();
+        assert!(matches!(
+            LoopbackServer::bind(store, &certificates.join("server.pem"), &path).await,
+            Err(LoopbackError::Refused)
+        ));
+    }
+    // Correct chain (leaf then issuer), one key, and independently selected
+    // CA still establish actual authenticated TLS to 127.0.0.1 only.
+    let full_chain = private_file("chain.pem", &[leaf.as_slice(), ca.as_slice()].concat());
+    let store = DurableService::initialize(&fixture.dir("valid-chain")).unwrap();
+    let server = LoopbackServer::bind(store, &full_chain, &certificates.join("server.key"))
+        .await
+        .unwrap();
+    let address = server.address();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(server.serve(rx));
+    for bad_ca in [
+        [ca.as_slice(), public.as_slice()].concat(),
+        [ca.as_slice(), extra_private.as_slice()].concat(),
+        [ca.as_slice(), malformed.as_slice()].concat(),
+        ca.repeat(5),
+        Vec::new(),
+    ] {
+        assert!(matches!(
+            HomeCloudClient::new(address, &bad_ca, true),
+            Err(ClientError::Trust)
+        ));
+    }
+    let mut client = HomeCloudClient::new(address, &ca, true).unwrap();
+    client.health().await.unwrap();
+    assert!(tx.send(()).is_ok());
+    task.await.unwrap().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
