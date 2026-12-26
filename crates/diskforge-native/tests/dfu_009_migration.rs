@@ -294,3 +294,215 @@ fn fixture_uses_current_legacy_schema() {
         "copied_bytes<total_bytes"
     )));
 }
+
+// DFU-011 Q08: use only the exclusively created synthetic legacy pair.
+// These cases exercise the existing test-only migration runner, not a
+// production migration, and never touch files referenced in the test DB.
+fn raw_legacy_pair(f: &Fixture) -> (Vec<u8>, Vec<u8>) {
+    (
+        fs::read(f.0.join(SCAN)).unwrap(),
+        fs::read(f.0.join(JOURNAL)).unwrap(),
+    )
+}
+
+fn assert_no_staging(f: &Fixture) {
+    for name in [COMMON, "restored"] {
+        assert_eq!(
+            fs::symlink_metadata(f.0.join(name)).unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
+    }
+}
+
+fn assert_backup_bytes(f: &Fixture, original: &(Vec<u8>, Vec<u8>)) {
+    assert_eq!(fs::read(f.0.join("backup").join(SCAN)).unwrap(), original.0);
+    assert_eq!(
+        fs::read(f.0.join("backup").join(JOURNAL)).unwrap(),
+        original.1
+    );
+}
+
+#[test]
+fn dfu_011_q08_actual_invalid_sqlite_header_aborts_backup_without_source_mutation() {
+    // The existing tampered-backup test alters valid SQL data. Here an actual
+    // SQLite file is made structurally unreadable before attempting backup.
+    for name in [SCAN, JOURNAL] {
+        let f = Fixture::new(true);
+        let path = f.0.join(name);
+        let mut bytes = fs::read(&path).unwrap();
+        assert_eq!(&bytes[..16], b"SQLite format 3\0");
+        bytes[0] = b'X';
+        fs::write(&path, &bytes).unwrap();
+        // Confirm that SQLite itself rejects a structural read, separately
+        // from the migration helper's generic refusal.
+        let corrupt =
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .and_then(|c| c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)));
+        assert!(
+            !matches!(corrupt, Ok(ref status) if status == "ok"),
+            "corrupt header unexpectedly passed integrity"
+        );
+        let before = raw_legacy_pair(&f);
+        assert!(backup_fixture(&f.0).is_err());
+        assert_eq!(raw_legacy_pair(&f), before);
+        // Existing helper deliberately keeps its exclusively created backup
+        // copies even when validation fails. They are NOT an accepted proof.
+        assert_backup_bytes(&f, &before);
+        assert_no_staging(&f);
+    }
+}
+
+#[test]
+fn dfu_011_q08_legacy_journal_version_zero_refused_without_downgrade() {
+    let f = Fixture::new(true);
+    let c = Connection::open(f.0.join(JOURNAL)).unwrap();
+    c.pragma_update(None, "user_version", 0).unwrap();
+    assert_eq!(
+        c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "ok"
+    );
+    drop(c);
+    // Structurally valid but unrecognized prior version: never normalize or
+    // silently upgrade/downgrade its version marker to fit the current schema.
+    let before = raw_legacy_pair(&f);
+    assert!(backup_fixture(&f.0).is_err());
+    assert_eq!(raw_legacy_pair(&f), before);
+    assert_backup_bytes(&f, &before);
+    assert_no_staging(&f);
+}
+
+#[derive(Clone, Copy)]
+enum MigrationPhase {
+    InitialBackup,
+    StagedMigration,
+}
+
+fn modify_fixture_row(c: &Connection, name: &str) {
+    let changed = if name == SCAN {
+        c.execute("UPDATE scan_cache SET scanned_at=1700000999 WHERE id=1", [])
+            .unwrap()
+    } else {
+        c.execute("UPDATE transfers SET updated_at=1700000999 WHERE id=9", [])
+            .unwrap()
+    };
+    assert_eq!(changed, 1);
+}
+fn assert_fixture_row_modified(c: &Connection, name: &str) {
+    let sql = if name == SCAN {
+        "SELECT scanned_at FROM scan_cache WHERE id=1"
+    } else {
+        "SELECT updated_at FROM transfers WHERE id=9"
+    };
+    assert_eq!(
+        c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(),
+        1700000999
+    );
+}
+
+fn refuse_migration_phase(f: &Fixture, proof: Option<&BackupProof>) {
+    match proof {
+        None => assert!(backup_fixture(&f.0).is_err()),
+        Some(proof) => assert!(migrate_fixture(&f.0, proof, false).is_err()),
+    }
+    assert_no_staging(f);
+}
+
+#[test]
+fn dfu_011_q08_real_wal_sidecars_refuse_backup_and_staging_preserving_active_database() {
+    for name in [SCAN, JOURNAL] {
+        for phase in [
+            MigrationPhase::InitialBackup,
+            MigrationPhase::StagedMigration,
+        ] {
+            let f = Fixture::new(true);
+            let original = raw_legacy_pair(&f);
+            let proof = match phase {
+                MigrationPhase::InitialBackup => None,
+                MigrationPhase::StagedMigration => Some(backup_fixture(&f.0).unwrap()),
+            };
+            let path = f.0.join(name);
+            let c = Connection::open(&path).unwrap();
+            let mode: String = c
+                .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode.to_ascii_lowercase(), "wal");
+            c.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+            // The UPDATE is committed into a genuine WAL. Keep the
+            // connection open so SQLite has not checkpointed on close.
+            modify_fixture_row(&c, name);
+            assert_fixture_row_modified(&c, name);
+            let wal = f.0.join(format!("{name}-wal"));
+            let shm = f.0.join(format!("{name}-shm"));
+            let before = raw_legacy_pair(&f);
+            let wal_before = fs::read(&wal).unwrap();
+            let shm_before = fs::read(&shm).unwrap();
+            assert!(wal_before.len() > 32);
+            assert!(!shm_before.is_empty());
+            assert!(file_hash(&path, 256 * 1024 * 1024).is_err());
+            refuse_migration_phase(&f, proof.as_ref());
+            assert_eq!(raw_legacy_pair(&f), before);
+            assert_eq!(fs::read(&wal).unwrap(), wal_before);
+            assert_eq!(fs::read(&shm).unwrap(), shm_before);
+            assert_fixture_row_modified(&c, name);
+            if proof.is_some() {
+                assert_backup_bytes(&f, &original);
+            }
+            // Normal SQLite connection close, not manual sidecar removal
+            // and not a test of crash/recovery or source state after checkpoint.
+            drop(c);
+        }
+    }
+}
+
+#[test]
+fn dfu_011_q08_actual_rollback_journal_refuses_migration_and_preserves_pending_transaction() {
+    for name in [SCAN, JOURNAL] {
+        for phase in [
+            MigrationPhase::InitialBackup,
+            MigrationPhase::StagedMigration,
+        ] {
+            let f = Fixture::new(true);
+            let original = raw_legacy_pair(&f);
+            let proof = match phase {
+                MigrationPhase::InitialBackup => None,
+                MigrationPhase::StagedMigration => Some(backup_fixture(&f.0).unwrap()),
+            };
+            let path = f.0.join(name);
+            let c = Connection::open(&path).unwrap();
+            let mode: String = c
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode.to_ascii_lowercase(), "delete");
+            c.execute_batch("BEGIN IMMEDIATE").unwrap();
+            modify_fixture_row(&c, name);
+            assert_fixture_row_modified(&c, name);
+            let journal = f.0.join(format!("{name}-journal"));
+            let before = raw_legacy_pair(&f);
+            let journal_before = fs::read(&journal).unwrap();
+            assert!(!journal_before.is_empty());
+            assert!(file_hash(&path, 256 * 1024 * 1024).is_err());
+            refuse_migration_phase(&f, proof.as_ref());
+            assert_eq!(raw_legacy_pair(&f), before);
+            assert_eq!(fs::read(&journal).unwrap(), journal_before);
+            assert_fixture_row_modified(&c, name);
+            if proof.is_some() {
+                assert_backup_bytes(&f, &original);
+            }
+            // The migration attempt did not settle or modify the transaction.
+            // Roll back explicitly on the fixture's original connection.
+            c.execute_batch("ROLLBACK").unwrap();
+            drop(c);
+            assert_eq!(raw_legacy_pair(&f), original);
+            assert_eq!(
+                fs::symlink_metadata(&journal).unwrap_err().kind(),
+                ErrorKind::NotFound
+            );
+        }
+    }
+}
