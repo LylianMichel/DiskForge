@@ -375,7 +375,10 @@ mod authenticated_pipe {
     use std::os::{fd::FromRawFd, unix::fs::FileTypeExt};
 
     fn fixture_pipe_reader(variable: &str) -> std::fs::File {
-        assert_eq!(std::env::var("DF_SYNC_PIPE_FIXTURE").as_deref(), Ok("hosted-v1"));
+        assert_eq!(
+            std::env::var("DF_SYNC_PIPE_FIXTURE").as_deref(),
+            Ok("hosted-v1")
+        );
         let fd: u32 = std::env::var(variable).unwrap().parse().unwrap();
         assert!((3..=1024).contains(&fd));
         let descriptor = format!("/proc/self/fd/{fd}");
@@ -383,7 +386,10 @@ mod authenticated_pipe {
             .unwrap()
             .to_string_lossy()
             .starts_with("pipe:["));
-        assert!(std::fs::metadata(&descriptor).unwrap().file_type().is_fifo());
+        assert!(std::fs::metadata(&descriptor)
+            .unwrap()
+            .file_type()
+            .is_fifo());
         // SAFETY: pass_fds gives this child sole ownership of the checked
         // inherited pipe descriptor. The caller verifies distinct descriptors
         // and consumes each exactly once. No other File owns this handle.
@@ -393,7 +399,16 @@ mod authenticated_pipe {
     }
 
     fn consume_fixture(expect_publish: bool) {
-        assert_ne!(std::env::var("DF_SYNC_DATA_FD").unwrap().parse::<u32>().unwrap(), std::env::var("DF_SYNC_COMMIT_FD").unwrap().parse::<u32>().unwrap());
+        assert_ne!(
+            std::env::var("DF_SYNC_DATA_FD")
+                .unwrap()
+                .parse::<u32>()
+                .unwrap(),
+            std::env::var("DF_SYNC_COMMIT_FD")
+                .unwrap()
+                .parse::<u32>()
+                .unwrap()
+        );
         let mut original = vec![b'd'; FIXTURE_MAX_BLOCK_BYTES as usize];
         original.extend_from_slice(b"fixed synthetic pipe fixture");
         let source = source_fixture(&original);

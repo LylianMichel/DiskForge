@@ -371,7 +371,11 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
             block_hash.update(&buffer[..count]);
             candidate.update(&buffer[..count]);
             if let Some(bytes) = verified_capture.as_mut() {
-                if bytes.len().checked_add(count).is_none_or(|len| len > PIPE_LENGTH) {
+                if bytes
+                    .len()
+                    .checked_add(count)
+                    .is_none_or(|len| len > PIPE_LENGTH)
+                {
                     return Err(Failure::Binding);
                 }
                 bytes.extend_from_slice(&buffer[..count]);
@@ -742,7 +746,10 @@ async fn p14_022_actual_mtls_refuses_quota_scope_replay_digest_and_interruption(
 
 fn fixture_pipe_writer() -> std::fs::File {
     use std::os::{fd::FromRawFd, unix::fs::FileTypeExt};
-    assert_eq!(std::env::var("DF_SYNC_PIPE_FIXTURE").as_deref(), Ok("hosted-v1"));
+    assert_eq!(
+        std::env::var("DF_SYNC_PIPE_FIXTURE").as_deref(),
+        Ok("hosted-v1")
+    );
     let fd: u32 = std::env::var("DF_SYNC_DATA_FD").unwrap().parse().unwrap();
     assert!((3..=1024).contains(&fd));
     let descriptor = format!("/proc/self/fd/{fd}");
@@ -750,7 +757,10 @@ fn fixture_pipe_writer() -> std::fs::File {
         .unwrap()
         .to_string_lossy()
         .starts_with("pipe:["));
-    assert!(std::fs::metadata(&descriptor).unwrap().file_type().is_fifo());
+    assert!(std::fs::metadata(&descriptor)
+        .unwrap()
+        .file_type()
+        .is_fifo());
     // SAFETY: the isolated supervisor passes this dedicated anonymous pipe
     // descriptor, owned exclusively by this child, exactly once. FIFO and
     // descriptor range are checked above. No second File owns this handle.
@@ -764,11 +774,18 @@ async fn emit_pipe_fixture(fault: Fault, truncate: bool) {
     let fixture = Fixture::new();
     let mut source = Zeroizing::new(vec![b'd'; FIXTURE_MAX_BLOCK_BYTES as usize]);
     source.extend_from_slice(PIPE_TAIL);
-    let plan = Plan::from_source(&source, FIXTURE_MAX_BLOCK_BYTES as usize, PIPE_LENGTH as u64);
+    let plan = Plan::from_source(
+        &source,
+        FIXTURE_MAX_BLOCK_BYTES as usize,
+        PIPE_LENGTH as u64,
+    );
     let mut audit = Audit::default();
     let result = run_inner(&fixture, &plan, &source, fault, &mut audit, true).await;
     if fault == Fault::NoOwner {
-        assert!(matches!(result, Err(Failure::Grant(Refusal::RevokedOrUnknown))));
+        assert!(matches!(
+            result,
+            Err(Failure::Grant(Refusal::RevokedOrUnknown))
+        ));
         assert_eq!(audit.payload_reads, 0);
         assert_eq!(audit.accepted_bytes, 0);
         return;
@@ -777,7 +794,11 @@ async fn emit_pipe_fixture(fault: Fault, truncate: bool) {
     let received = proof.verified_capture.unwrap();
     assert_eq!(proof.bytes, PIPE_LENGTH as u64);
     assert_eq!(received.as_slice(), source.as_slice());
-    let end = if truncate { received.len() - 1 } else { received.len() };
+    let end = if truncate {
+        received.len() - 1
+    } else {
+        received.len()
+    };
     // Emit only actual successfully authenticated, SHA-verified receiver
     // bytes, never the trusted source, certificate or exporter material.
     fixture_pipe_writer().write_all(&received[..end]).unwrap();
