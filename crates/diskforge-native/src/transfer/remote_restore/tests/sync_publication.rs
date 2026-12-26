@@ -5,14 +5,14 @@ use super::*;
 use diskforge_domain::syncforge::{fixture_scope, sync_contract};
 use std::cell::Cell;
 
+#[path = "../../../../tests/support/syncforge_transport_mock/block_payload_fixture.rs"]
+mod block_payload_fixture;
 #[path = "../../../../tests/support/syncforge_transport_mock/block_receipts_mock.rs"]
 mod block_receipts_mock;
 #[path = "../../../../tests/support/syncforge_transport_mock/grant_mock.rs"]
 mod grant_mock;
 #[path = "../../../../tests/support/syncforge_transport_mock/pairing_mock.rs"]
 mod pairing_mock;
-#[path = "../../../../tests/support/syncforge_transport_mock/block_payload_fixture.rs"]
-mod block_payload_fixture;
 
 mod fixture_block_size {
     pub use crate::transfer::BLOCK_BYTES;
@@ -235,7 +235,12 @@ fn p14_023_wrong_block_final_cancel_and_missing_owner_do_not_stage() {
         Err(InputFailure::Block(BlockRefusal::BlockHash))
     ));
     assert!(matches!(
-        expected.verify(&original[..original.len()-1], OWNER_ELIGIBLE, true, &cancel),
+        expected.verify(
+            &original[..original.len() - 1],
+            OWNER_ELIGIBLE,
+            true,
+            &cancel
+        ),
         Err(InputFailure::Block(BlockRefusal::Truncated))
     ));
     let mut suffix = original.to_vec();

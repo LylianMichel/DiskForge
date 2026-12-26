@@ -2,6 +2,7 @@
 //! The plan and independent final digest are fixture evidence only. No path,
 //! filesystem, socket, IPC, grant, persistent state or runtime transport.
 
+use super::fixture_block_size::BLOCK_BYTES;
 use super::{
     block_receipts_mock::{
         BlockError, BlockEvidence, BlockPlan, MockReceipt, ReceiptDecision, ReceiptLedger,
@@ -10,7 +11,6 @@ use super::{
     grant_mock::FixtureDecision,
     sync_contract::{Digest, Identifier},
 };
-use super::fixture_block_size::BLOCK_BYTES;
 use diskforge_scanner::CancellationToken;
 use sha2::{Digest as _, Sha256};
 use std::io::{self, Read};
@@ -439,7 +439,6 @@ fn p14_022_interrupted_read_and_empty_fixture_are_explicit() {
     assert_eq!(empty.calls, 1);
 }
 
-
 /// Private test-only composition seam: the same immutable input slice that
 /// passes the existing verifier may be independently rehashed by the
 /// native publication fixture. This never grants a filesystem capability.
@@ -459,14 +458,7 @@ pub(super) fn verify_fixture_input(
     if expected.len() > FIXTURE_MAX_BLOCKS_PER_FILE {
         return Err(Refusal::Plan(BlockError::Limit));
     }
-    let mut verifier = Verifier::new(
-        id(),
-        1,
-        total,
-        quota,
-        expected.clone(),
-        independent_final,
-    )?;
+    let mut verifier = Verifier::new(id(), 1, total, quota, expected.clone(), independent_final)?;
     let mut reader = std::io::Cursor::new(input);
     for block in expected {
         verifier.accept(
