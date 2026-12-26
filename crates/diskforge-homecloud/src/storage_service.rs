@@ -2922,6 +2922,312 @@ pub(crate) mod tests {
         assert!(out.is_empty());
     }
     #[test]
+    fn three_state_fixture_1_explicit_authority_exact_read_only() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let owner = service.login(&a, PASSWORD_A).unwrap();
+        let foreign = service.login(&b, PASSWORD_B).unwrap();
+        let file = service
+            .upload(
+                owner.bearer(),
+                &fa,
+                "fixture-one.txt",
+                3,
+                proof(b"one").as_str(),
+                &mut &b"one"[..],
+            )
+            .unwrap()
+            .file;
+        let revision = service
+            .observe_file(owner.bearer(), &file)
+            .unwrap()
+            .revision;
+        let grant = service
+            .create_share(
+                owner.bearer(),
+                &file,
+                revision,
+                std::time::Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let mut output = Vec::new();
+        assert_eq!(
+            service.download(foreign.bearer(), &file, &mut output),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            service.shared_download(
+                grant.token.bearer(),
+                &file,
+                SharePermission::Write,
+                &mut output
+            ),
+            Err(ShareError::Refused)
+        );
+        assert!(output.is_empty());
+        let result = service
+            .shared_download(
+                grant.token.bearer(),
+                &file,
+                SharePermission::Read,
+                &mut output,
+            )
+            .unwrap();
+        assert_eq!(result.size_bytes, 3);
+        assert_eq!(output, b"one");
+        assert_eq!(proof(&output), proof(b"one"));
+        assert_eq!(
+            service.roots(grant.token.bearer()),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            service.files(grant.token.bearer(), &fa),
+            Err(StorageError::Refused)
+        );
+        assert!(service.share_audit(foreign.bearer()).unwrap().is_empty());
+        assert_eq!(
+            service
+                .observe_file(owner.bearer(), &file)
+                .unwrap()
+                .revision,
+            revision
+        );
+    }
+
+    #[test]
+    fn three_state_fixture_2_revocation_requires_fresh_authority_and_revision() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let owner = service.login(&a, PASSWORD_A).unwrap();
+        let foreign = service.login(&b, PASSWORD_B).unwrap();
+        let file = service
+            .upload(
+                owner.bearer(),
+                &fa,
+                "fixture-two.txt",
+                3,
+                proof(b"two").as_str(),
+                &mut &b"two"[..],
+            )
+            .unwrap()
+            .file;
+        let revision = service
+            .observe_file(owner.bearer(), &file)
+            .unwrap()
+            .revision;
+        let ttl = std::time::Duration::from_secs(60);
+        let first = service
+            .create_share(owner.bearer(), &file, revision, ttl, true)
+            .unwrap();
+        let mut prior = Vec::new();
+        service
+            .shared_download(
+                first.token.bearer(),
+                &file,
+                SharePermission::Read,
+                &mut prior,
+            )
+            .unwrap();
+        assert_eq!(prior, b"two");
+        service
+            .revoke_share(owner.bearer(), first.id, true)
+            .unwrap();
+        let mut blocked = Vec::new();
+        assert_eq!(
+            service.shared_download(
+                first.token.bearer(),
+                &file,
+                SharePermission::Read,
+                &mut blocked
+            ),
+            Err(ShareError::Refused)
+        );
+        assert_eq!(
+            service.download(first.token.bearer(), &file, &mut blocked),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            service.roots(first.token.bearer()),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(
+            service.files(first.token.bearer(), &fa),
+            Err(StorageError::Refused)
+        );
+        let before = std::fs::read_dir(&root.0).unwrap().count();
+        assert_eq!(
+            service.upload(
+                first.token.bearer(),
+                &fa,
+                "refused-copy.txt",
+                3,
+                proof(b"two").as_str(),
+                &mut &b"two"[..]
+            ),
+            Err(StorageError::Refused)
+        );
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), before);
+        assert!(blocked.is_empty());
+        // A revocation does not erase a copy previously read legitimately.
+        assert_eq!(prior, b"two");
+        // Re-observe the actual object after an authorized rename. Neither a
+        // stale revision nor a new token request without fresh confirmation
+        // constitutes authority for that observed object.
+        let changed = service
+            .organize_file(owner.bearer(), &file, revision, &fa, "fixture-two-new.txt")
+            .unwrap();
+        assert!(changed.revision > revision);
+        assert!(matches!(
+            service.create_share(owner.bearer(), &file, revision, ttl, true),
+            Err(ShareError::Refused)
+        ));
+        assert!(matches!(
+            service.create_share(owner.bearer(), &file, changed.revision, ttl, false),
+            Err(ShareError::Refused)
+        ));
+        assert!(matches!(
+            service.create_share(foreign.bearer(), &file, changed.revision, ttl, true),
+            Err(ShareError::Refused)
+        ));
+        let second = service
+            .create_share(owner.bearer(), &file, changed.revision, ttl, true)
+            .unwrap();
+        assert_ne!(first.id, second.id);
+        assert!(first.token.bearer() != second.token.bearer());
+        let mut fresh = Vec::new();
+        let result = service
+            .shared_download(
+                second.token.bearer(),
+                &file,
+                SharePermission::Read,
+                &mut fresh,
+            )
+            .unwrap();
+        assert_eq!(result.label.as_str(), "fixture-two-new.txt");
+        assert_eq!(fresh, prior);
+        assert_eq!(
+            service.shared_download(
+                first.token.bearer(),
+                &file,
+                SharePermission::Read,
+                &mut blocked
+            ),
+            Err(ShareError::Refused)
+        );
+        assert!(blocked.is_empty());
+        assert_eq!(
+            service
+                .observe_file(owner.bearer(), &file)
+                .unwrap()
+                .revision,
+            changed.revision
+        );
+        use crate::share_audit::ShareAction;
+        let history = service.share_audit(owner.bearer()).unwrap();
+        assert_eq!(history.len(), 5);
+        assert_eq!(
+            history
+                .iter()
+                .map(|event| (event.action, event.grant))
+                .collect::<Vec<_>>(),
+            vec![
+                (ShareAction::Created, first.id),
+                (ShareAction::Downloaded, first.id),
+                (ShareAction::Revoked, first.id),
+                (ShareAction::Created, second.id),
+                (ShareAction::Downloaded, second.id)
+            ]
+        );
+        assert!(service.share_audit(foreign.bearer()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn three_state_fixture_3_strict_refusal_without_complete_proof() {
+        let root = RootFixture::new();
+        let (mut service, a, b, fa, _fb) = setup(&root);
+        let owner = service.login(&a, PASSWORD_A).unwrap();
+        let foreign = service.login(&b, PASSWORD_B).unwrap();
+        let file = service
+            .upload(
+                owner.bearer(),
+                &fa,
+                "fixture-three.txt",
+                5,
+                proof(b"three").as_str(),
+                &mut &b"three"[..],
+            )
+            .unwrap()
+            .file;
+        let observed = service.observe_file(owner.bearer(), &file).unwrap();
+        let ttl = std::time::Duration::from_secs(60);
+        let prior_blobs = std::fs::read_dir(&root.0).unwrap().count();
+        assert!(matches!(
+            service.create_share(owner.bearer(), &file, observed.revision, ttl, false),
+            Err(ShareError::Refused)
+        ));
+        assert!(matches!(
+            service.create_share(owner.bearer(), &file, 0, ttl, true),
+            Err(ShareError::Refused)
+        ));
+        assert!(matches!(
+            service.create_share(owner.bearer(), &file, observed.revision + 1, ttl, true),
+            Err(ShareError::Refused)
+        ));
+        assert!(matches!(
+            service.create_share(
+                owner.bearer(),
+                &file,
+                observed.revision,
+                std::time::Duration::ZERO,
+                true
+            ),
+            Err(ShareError::Refused)
+        ));
+        assert!(matches!(
+            service.create_share(foreign.bearer(), &file, observed.revision, ttl, true),
+            Err(ShareError::Refused)
+        ));
+        assert!(matches!(
+            service.create_share(&[], &file, observed.revision, ttl, true),
+            Err(ShareError::Refused)
+        ));
+        let mut denied = Vec::new();
+        for token in [&[][..], &[0; 31][..], &[0; 32][..]] {
+            assert_eq!(
+                service.shared_download(token, &file, SharePermission::Read, &mut denied),
+                Err(ShareError::Refused)
+            );
+            assert_eq!(
+                service.download(token, &file, &mut denied),
+                Err(StorageError::Refused)
+            );
+            assert_eq!(
+                service.upload(
+                    token,
+                    &fa,
+                    "refused-copy.txt",
+                    5,
+                    proof(b"three").as_str(),
+                    &mut &b"three"[..]
+                ),
+                Err(StorageError::Refused)
+            );
+        }
+        assert!(denied.is_empty());
+        assert!(service.share_audit(owner.bearer()).unwrap().is_empty());
+        assert!(service.share_audit(foreign.bearer()).unwrap().is_empty());
+        assert_eq!(
+            service.observe_file(owner.bearer(), &file).unwrap(),
+            observed
+        );
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), prior_blobs);
+        let mut own = Vec::new();
+        service.download(owner.bearer(), &file, &mut own).unwrap();
+        assert_eq!(own, b"three");
+    }
+
+    #[test]
     fn share_revocation_owner_only_and_immediate() {
         let root = RootFixture::new();
         let (mut service, a, b, fa, _fb) = setup(&root);
