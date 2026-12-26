@@ -11,7 +11,11 @@ fn historical_path_is_not_authority_and_native_reports_are_redacted() {
     let historical_source = missing.join("synthetic-history-source-marker.txt");
     let journal = Journal::open(&journal_path).unwrap();
     let failed = journal
-        .plan("synthetic-history-source-marker", "synthetic-history-path-marker", 1)
+        .plan(
+            "synthetic-history-source-marker",
+            "synthetic-history-path-marker",
+            1,
+        )
         .unwrap()
         .id;
     let original = journal.get(id).unwrap();
@@ -50,8 +54,14 @@ fn historical_path_is_not_authority_and_native_reports_are_redacted() {
     assert!(!missing.exists());
 
     const KEYS: [&str; 8] = [
-        "schema", "id", "operation", "total_bytes", "copied_bytes", "status",
-        "updated_at_unix", "restore_candidate",
+        "schema",
+        "id",
+        "operation",
+        "total_bytes",
+        "copied_bytes",
+        "status",
+        "updated_at_unix",
+        "restore_candidate",
     ];
     let export = f.0.join("export");
     for (row_id, status, candidate) in [(id, "published", true), (failed, "failed", false)] {
@@ -106,7 +116,14 @@ fn historical_path_is_not_authority_and_native_reports_are_redacted() {
     assert!(prepare_restore(&journal_path, failed, good.clone(), restore.clone()).is_err());
     assert!(prepare_restore(&journal_path, 0, good.clone(), restore.clone()).is_err());
     assert!(fs::read_dir(&restore).unwrap().next().is_none());
-    assert_eq!(Journal::open(&journal_path).unwrap().recent().unwrap().len(), 2);
+    assert_eq!(
+        Journal::open(&journal_path)
+            .unwrap()
+            .recent()
+            .unwrap()
+            .len(),
+        2
+    );
 
     // A native-selected backup with the correct digest in a DIFFERENT
     // directory works; the old journal path remains absent throughout.
@@ -127,11 +144,24 @@ fn historical_path_is_not_authority_and_native_reports_are_redacted() {
 
     let journal = Journal::open(&journal_path).unwrap();
     assert_eq!(journal.recent().unwrap().len(), 3);
-    assert_eq!(serde_json::to_value(journal.get(id).unwrap()).unwrap(), before);
-    assert_eq!(serde_json::to_value(journal.get(failed).unwrap()).unwrap(), failed_before);
+    assert_eq!(
+        serde_json::to_value(journal.get(id).unwrap()).unwrap(),
+        before
+    );
+    assert_eq!(
+        serde_json::to_value(journal.get(failed).unwrap()).unwrap(),
+        failed_before
+    );
     drop(journal);
     assert!(prepare_restore(&journal_path, id, good, restore.clone()).is_err());
     assert_eq!(fs::read(restore.join("demo.txt")).unwrap(), restored);
-    assert_eq!(Journal::open(&journal_path).unwrap().recent().unwrap().len(), 3);
+    assert_eq!(
+        Journal::open(&journal_path)
+            .unwrap()
+            .recent()
+            .unwrap()
+            .len(),
+        3
+    );
     println!("P07_041_NATIVE_HISTORICAL_PATH_REDACTION_RESTORE_PASS");
 }
