@@ -109,15 +109,52 @@ Cette preuve de migrations, authentification/ACL de comptes fictifs et
 quotas concurrents sur runner est distincte de PostgreSQL 18.4 installé sur le poste.
 Elle n'atteste ni serveur actif sur le poste, ni accès local, ni serveur de production.
 
-### Checklist restant à valider pour #315
+### Vérification physique complémentaire — 26 décembre, 13 h 36–37 (Europe/Paris)
 
-- [x] Consigner les versions/OS réels des outils installés.
-- [ ] Confirmer dans le terminal de travail la sélection Node.js/npm compatibles.
-- [ ] Confirmer la provenance des outils retenus et, uniquement après accord DEV,
-  le fonctionnement d'une instance PostgreSQL de test locale.
-- [ ] Choisir et vérifier un stockage neuf dédié, isolé des données personnelles.
-- [ ] Vérifier deux comptes fictifs distincts et leurs accès dans cet environnement
-  autorisé, sans exposer de serveur à un réseau.
-- [ ] Consigner le GO DEV et les preuves de la cible.
+Recette autorisée sur le portable Windows ARM64 réel. Les versions Git
+2.54.0.windows.1, VS Code 1.151.1, Rust/Cargo 1.100.1 stable ARM64 ont
+été revérifiées. Node sélectionné par le PATH reste 22.18.0 ; le binaire
+Node 22.24.0 compatible et son CLI npm associé 10.9.9 ont été
+explicitement sélectionnés et leurs versions réellement exécutées.
+**Aucun changement permanent du PATH système** ; utiliser cette sélection
+explicite pour la recette, et ne pas supposer que le terminal par défaut
+est corrigé. Les outils déjà installés ont été vérifiés opérationnellement,
+sans nouvel installateur ni réaudit cryptographique de leur provenance.
 
-Le ticket #315 demeure ouvert ; voir également [setup HomeCloud](homecloud/setup.md).
+PostgreSQL 18.4 : versions de `initdb`, `pg_ctl`, `psql` et `postgres`
+vérifiées. Sur un répertoire neuf et synthétique du disque C:, distinct
+des données personnelles, `initdb` a initialisé un cluster avec SCRAM.
+Le lancement par `pg_ctl` a démarré une instance temporaire non-service,
+écoute exclusivement 127.0.0.1 ; le répertoire de données exact et l'adresse
+d'écoute ont été contrôlés après démarrage. Aucun service PostgreSQL
+existant ni règle de pare-feu n'a été modifié.
+
+| Contrôle SQL | Résultat observé |
+|---|---|
+| Deux rôles fictifs non administrateurs, lecture de leur propre ligne | 1 + 1 |
+| Lecture/écriture croisée | 2 refus |
+| Mot de passe erroné | 1 refus |
+| Contrôle final d'intégrité des lignes | 2 lignes inchangées |
+| Arrêt de l'instance temporaire | QA_STOP_OK ; `pg_ctl status` code 3 (aucun serveur) |
+| Nettoyage contrôlé | `postmaster.pid` absent, fichier temporaire de mot de passe supprimé |
+
+Les traces sont synthétiques, sans identité de compte, valeur de secret,
+chemin personnel ni sortie de scan. Le modèle a vérifié une instance SQL
+locale isolée réelle, et non le service HomeCloud en production, une
+connexion LAN/WAN ou la migration HomeCloud complète. L'accès au
+gestionnaire de services historique reste non vérifié. La preuve Linux
+PostgreSQL 17.12 ci-dessus reste distincte.
+
+### Checklist P29-002 (#315) — preuve de la recette cible
+
+- [x] Consigner versions/OS des outils réellement présents.
+- [x] Vérifier le binaire Node 22.24.0 et son npm 10.9.9 par sélection explicite ;
+  PATH permanent inchangé et ancien Node par défaut identifié.
+- [x] Vérifier l'instance PostgreSQL 18.4 de test, son stockage local dédié
+  synthétique et ses deux comptes distincts.
+- [x] Vérifier droits, refus, intégrité, arrêt et absence de processus de test.
+- [x] GO DEV explicite le 26 décembre à 13 h 37 : fusion de la PR #568 et
+  clôture de #315 après vérifications de la PR.
+
+La recette cible est documentée ; fusion et clôture restent distinctes
+de cette preuve. Voir aussi [setup HomeCloud](homecloud/setup.md).

@@ -23,7 +23,7 @@ Commandes réellement utilisées : `uname -sm`, `git --version`,
 `npm --version`, `command -v psql`, `command -v postgres`,
 `command -v code`. Cache Rust existant, tests et build offline uniquement.
 
-## DEV PENDING
+## Prérequis DEV et limites d'exploitation
 
 Sur Windows cible, vérifier ces versions et l'architecture native
 (ARM64/x64), Visual Studio C++ Build Tools, SDK et WebView2 selon
@@ -48,10 +48,18 @@ de stack et consigner résultats avant gate P29-009.
 Le [relevé de versions Windows ARM64 dans docs/setup.md](../setup.md)
 consigne les outils réellement présents, dont PostgreSQL et son client
 18.4. Le relevé cloud de la section précédente reste historique.
-La sélection active Node.js 22.18.0 n'est pas compatible avec le lockfile
-malgré deux autres versions constatées ; le terminal de travail reste à
-vérifier. L'état du service PostgreSQL du poste n'a pas pu être constaté
-sans privilèges ; aucune demande d'élévation, démarrage ou modification.
-La CI de référence exécute PostgreSQL 17.12 en fixture Linux, sans
-démontrer l'état de la version 18.4 du poste. Stockage dédié, serveur de
-test local, deux comptes fictifs et GO DEV restent à valider pour #315.
+Le relevé initial constatait Node.js 22.18.0 sélectionné par le PATH et
+l'accès refusé au gestionnaire de services. La recette complémentaire
+physique du 26 décembre à 13 h 36–37, détaillée dans [docs/setup.md](../setup.md),
+a vérifié par sélection explicite Node 22.24.0 et npm 10.9.9 sans modifier
+le PATH permanent, puis PostgreSQL 18.4 local dans un répertoire neuf
+synthétique sur C:, SCRAM, instance non-service limitée à 127.0.0.1.
+Deux rôles non administrateurs distincts ont lu leurs lignes ; accès
+croisés et mot de passe invalide refusés, deux lignes finales intactes.
+L'instance de test a été arrêtée et son fichier de mot de passe temporaire
+supprimé. Aucun service existant ni pare-feu modifié.
+
+La preuve cible répond au setup local #315, avec GO DEV explicite à 13 h 37
+pour la PR #568 après contrôles de la PR. Le test Linux PG17.12 reste
+séparé ; ni HomeCloud LAN/WAN, ni mise en production, ni modification
+permanente du PATH ne sont revendiquées.

@@ -109,6 +109,33 @@ jobs:
           test "$(git -C "$source_root/source" rev-parse HEAD)" = "$GITHUB_SHA"
           python3 "$source_root/source/scripts/homecloud-local-package-smoke.py"
 
+      # Explicit local installer candidate: no install on user's computers and
+      # no heavy second build on ordinary PRs. Same CLI as the documented recipe.
+      - name: P29-037 - installation Linux explicite (opt-in)
+        if: github.event_name == 'pull_request' && github.repository == 'LylianMichel/DiskForge' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feat/homecloud-local-install-350' && github.base_ref == 'dev'
+        timeout-minutes: 12
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          if [ "$GITHUB_ACTIONS" != true ] || [ "$RUNNER_OS" != Linux ] || [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then
+            echo "REFUS : installation locale de test uniquement sur runner Linux hébergé"; exit 1
+          fi
+          source_root="$(mktemp -d /tmp/df-homecloud-explicit-ci.XXXXXXXX)"
+          cleanup() {
+            local result=$?
+            trap - EXIT
+            if [ -d "$source_root/source" ]; then
+              git worktree remove "$source_root/source" || result=1
+            fi
+            rmdir "$source_root" || result=1
+            exit "$result"
+          }
+          trap cleanup EXIT
+          git worktree add --detach "$source_root/source" "$GITHUB_SHA"
+          test "$(git -C "$source_root/source" rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B "$source_root/source/scripts/homecloud-local-install-smoke.py"
+
       - name: Tester le contrat d'inventaire des applications
         run: cargo +stable test --locked --manifest-path crates/diskforge-native/Cargo.toml --features application-inventory --lib application_inventory::tests
 
