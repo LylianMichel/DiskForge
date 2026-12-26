@@ -224,8 +224,7 @@ fn verify_frame(
     key: &hmac::Key,
     frame: &[u8; FRAME_LEN],
 ) -> Result<(), PairingError> {
-    hmac::verify(key, &frame[..BODY_LEN], &frame[BODY_LEN..])
-        .map_err(|_| PairingError::Binding)?;
+    hmac::verify(key, &frame[..BODY_LEN], &frame[BODY_LEN..]).map_err(|_| PairingError::Binding)?;
     if frame[..BODY_LEN] != approval.body(false) {
         return Err(PairingError::Binding);
     }
@@ -446,10 +445,7 @@ mod tests {
         );
         let mut stale = approval(3, 2);
         stale.revision = 8;
-        assert_eq!(
-            verify_frame(&stale, &a, &frame),
-            Err(PairingError::Binding)
-        );
+        assert_eq!(verify_frame(&stale, &a, &frame), Err(PairingError::Binding));
         let mut altered = frame;
         altered[10] ^= 1;
         assert_eq!(
