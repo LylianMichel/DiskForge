@@ -112,7 +112,9 @@ def main():
     layout_ipc = {"fileforge_session::fileforge_layout_load", "fileforge_session::fileforge_layout_save", "fileforge_session::fileforge_layout_clear"}
     require({name for name in registered if name.startswith("fileforge_session::")} == layout_ipc,
             "session FileForge : les trois IPC de disposition restent seuls autorisés")
-    resume_symbols = ("ResumeStore", "save_resume_session", "finish_resume", "restore_selected", "fileforge-session.sqlite3")
+    resume_symbols = ("ResumeStore", "save_resume_session", "finish_resume", "restore_selected", "fileforge-session.sqlite3",
+                      "NativeResumePreview", "NativeResumeSelectionPermit", "begin_resume_selection",
+                      "preview_workspace_session", "save_workspace_session", "clear_workspace_session")
     # Native resume remains dormant until privacy/Windows/interaction review.
     for path in (ROOT / "src-tauri/src").rglob("*.rs"):
         require(not any(symbol in path.read_text(encoding="utf-8") for symbol in resume_symbols),

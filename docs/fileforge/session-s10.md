@@ -127,8 +127,33 @@ Le service natif `ResumeStore::save_workspace` remplace la capture incomplète. 
 ### Cycle de vie natif
 
 1. La sauvegarde est un appel explicite du propriétaire `NativeFileForgeState::save_workspace_session` sur le **catalogue effectivement sélectionné**. Les références d'historique et de favoris sont bornées et validées comme des références observées de cette racine, puis rouvertes par chaînes de répertoires no-follow avec identité/volume exacts avant écriture. Une poignée de métadonnées ne prouve pas le droit de lister : un sondage d'itérateur par racine, ancêtre et emplacement final vérifie la permission de lecture actuelle (au plus une entrée par vérification, aucun nom ni contenu retenu). Une feuille lisible derrière un ancêtre traversable mais non listable ne doit pas être enregistrée, car sa chaîne ne serait pas reconstituable. Les droits révoqués, références de fichier, anciennes références, substitutions et liens provoquent un refus entier.
-2. Après fermeture explicite de la racine, `preview_workspace_session` retourne seulement modes, indice actif, comptes d'historique/favoris et un témoin natif opaque de révision qui compare le document exact. Ni chemins ni empreintes d'emplacement ne sortent du service natif. `clear_workspace_session` efface uniquement une session valide sur demande, racine fermée et sélecteur au repos. Annuler le sélecteur ne modifie ni base, ni aperçu, ni droits.
+2. Après fermeture explicite de la racine, `preview_workspace_session` retourne seulement modes, indice actif, comptes d'historique/favoris et un témoin natif opaque de révision qui compare le document exact. Ni chemins ni empreintes d'emplacement ne sortent du service natif. `clear_workspace_session` efface uniquement une session valide sur demande, racine fermée et sélecteur au repos. Annuler le sélecteur ne modifie ni la base ni les droits ; le témoin d’aperçu consommé n’est pas réarmé.
 3. Le propriétaire exige un **nouveau dossier choisi indépendamment par un sélecteur natif de confiance**, jamais un ancien chemin, une suggestion de la base ou une valeur du renderer. `finish_resume` vérifie la révision exacte et la racine du catalogue neuf, résout chaque emplacement unique par enfants immédiats bornés, rouvrant/revalidant toutes les chaînes et permissions. Avant remise des nouveaux identifiants, il reconfirme tous les emplacements et compare à nouveau le document persisté. Une session changée/effacée depuis son aperçu, même si sa disposition visible n'a pas changé, ou un seul endroit indisponible (y compris un favori ou une visite non courante) refuse **tout**. Aucun repli, aucune autorisation/relecture d'ancien identifiant ou ouverture d'un ancien fichier. La sélection nouvelle est abandonnée sur échec ; aucun catalogue partiel n'est remis. La navigation ultérieure reste soumise à tous les contrôles du catalogue natif.
+
+### Liaison de génération de l'aperçu natif (candidate dormante)
+
+Le propriétaire retient en mémoire un seul aperçu natif explicite, associé à
+son état, à la révision exacte, à une copie du service et à son dossier
+app-owned. Deux aperçus du même document ont des témoins distincts. Un
+aperçu étranger, obsolète ou déjà consommé ne peut pas ouvrir le sélecteur
+de reprise ; un nouvel aperçu est nécessaire après refus. Une sélection
+ordinaire (même annulée), l'effacement ou le remplacement de l'aperçu
+invalide le précédent. Le permis de reprise dédié consomme le témoin dès
+son émission ; le résultat de sélection native ne fournit que la racine
+fraîche, jamais une révision, un service ou un dossier de base alternatif.
+Annulation ou refus libère la sélection, mais n'arment pas de nouveau le
+témoin ni ne changent la base. La vérification de révision avant/après
+réconciliation reste obligatoire ; un changement externe pendant le
+sélecteur refuse la reprise entière et ne modifie pas la base.
+
+Les tests du propriétaire couvrent deux générations de contenu identique,
+deux propriétaires indépendants, une sélection suivie de fermeture,
+l'annulation, l'usage concurrent du sélecteur et une écriture extérieure
+pendant le sélecteur. Les favoris et positions restaurés ne contiennent
+que les nouvelles références, l'ancienne génération reste refusée.
+Les nouvelles méthodes figurent également dans la garde statique des
+symboles natifs interdits côté Tauri/renderer. Aucun raccordement IPC ni
+recette physique : #104/#106 restent ouverts.
 
 ### Tests et intégration encore requise
 
@@ -136,4 +161,4 @@ Les fixtures réelles de service testent les deux côtés du curseur, favoris or
 
 **Aucune activation runtime.** P07-041 reste inchangée : seuls les trois IPC de disposition existants sont autorisés et aucun accès Tauri/renderer à la reprise complète n'a été ajouté. #104 et #106 restent ouverts tant que l'intégration et la recette physique sont manquantes.
 
-Proposition d'intégration **distincte**, à revoir avant d'ajouter la moindre commande : le renderer ne devra transmettre que l'état explicitement sauvegardé de l'historique/favoris depuis les pages validées de la sélection courante, en DTO strict et borné. Le propriétaire devra retenir le témoin natif de révision d'une seule prévisualisation récente, l'invalider au changement de sélection/adapter/effacement, ne jamais transmettre les empreintes ou suggérer un chemin, et déclencher lui-même le sélecteur de dossier natif (annulation possible, pas de répertoire imposé). Les onglets et le panneau droit ne devront appliquer que les nouvelles références du résultat complet ; les noms de favoris devront être relus dans ce catalogue, jamais issus de SQLite. Un refus révoque tout état de reprise. L'intégration devra maintenir l'absence de chargement/sauvegarde au démarrage ou en arrière-plan, les bornes, contrôles et les permissions actuelles, conserver le bouton de disposition autonome, et obtenir revue explicite de confidentialité/interaction avant toute évolution de la garde. Recette réelle Windows NTFS : redémarrage de l'exécutable, consentement/annulation, dossier/volume différent, ACL révoquée, disque absent et USB débranché/rebranché, remplacement/jonction, base altérée, même SID concurrent et navigation clavier des onglets restaurés. Les preuves Linux ne prétendent pas démontrer ces scénarios Windows physiques.
+Proposition d'intégration **distincte**, à revoir avant d'ajouter la moindre commande : le renderer ne devra transmettre que l'état explicitement sauvegardé de l'historique/favoris depuis les pages validées de la sélection courante, en DTO strict et borné. Le raccordement devra utiliser le témoin natif d'une seule prévisualisation récente désormais retenu par le propriétaire, l'invalider aussi au changement d'adapter, ne jamais transmettre les empreintes ou suggérer un chemin, et déclencher le sélecteur de dossier natif via le permis dédié (annulation possible, pas de répertoire imposé). Les onglets et le panneau droit ne devront appliquer que les nouvelles références du résultat complet ; les noms de favoris devront être relus dans ce catalogue, jamais issus de SQLite. Un refus révoque tout état de reprise. L'intégration devra maintenir l'absence de chargement/sauvegarde au démarrage ou en arrière-plan, les bornes, contrôles et les permissions actuelles, conserver le bouton de disposition autonome, et obtenir revue explicite de confidentialité/interaction avant toute évolution de la garde. Recette réelle Windows NTFS : redémarrage de l'exécutable, consentement/annulation, dossier/volume différent, ACL révoquée, disque absent et USB débranché/rebranché, remplacement/jonction, base altérée, même SID concurrent et navigation clavier des onglets restaurés. Les preuves Linux ne prétendent pas démontrer ces scénarios Windows physiques.
