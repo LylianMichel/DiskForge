@@ -232,3 +232,57 @@ Sources : [WINTRUST_FILE_INFO](https://learn.microsoft.com/windows/win32/api/win
 Le lecteur borné est une variante produit distincte ; ni une consultation
 interne ni ce contrat simulé ne prouvent l'ouverture via association OS
 demandée dans #100. #100 et #101 restent ouverts.
+
+
+### Observation Authenticode locale sur handle retenu — 26/12/2026
+
+Nouveau module Windows **#[cfg(test)]** de recette #100 : lecture bornée à
+32 Mio d'un fichier PE x64/ARM64 sur un volume local NTFS. Les ancêtres sont
+ouverts en lecture seule/no-follow et conservés ; l'ouverture relative du
+fichier exige un seul lien et un partage lecture seule (pas d'écriture ou
+suppression concurrente demandée). Les identités du parent et du fichier,
+la longueur, les attributs, le marqueur de modification et le nom final
+de handle sont revérifiés. Deux lectures SHA-256 du **fichier entier**,
+avant et après le contrôle Authenticode, doivent concorder. L'en-tête
+MZ/PE est observé sous bornes : aucun mappage de code ou validation
+complète de l'image PE n'est revendiqué.
+
+L'appel réel `WinVerifyTrust` utilise le handle lu et son nom final
+vérifié, WTD_UI_NONE et WTD_CACHE_ONLY_URL_RETRIEVAL, demande la révocation
+de chaîne (hors racine) et refuse MD2/MD4. Le state action CLOSE est
+toujours demandé après VERIFY, y compris si le retour est non nul. Il
+n'y a aucune récupération réseau de certificat demandée, import de
+certificat, changement d'association ou exécution. Le retour du
+fournisseur local, même égal à zéro, **ne constitue pas une attestation
+de fraîcheur**, une identité de signataire vérifiée indépendamment, un
+pin ou une autorisation ; aucun `ReaderEvidence` n'est créé. Les
+résultats restent privés et bloqués, la liste indépendante est toujours
+vide. Une course ABA (p. ex. vue mémoire modifiée) ne peut pas être exclue
+par deux lectures ; ni les ACL d'installation, ni les dépendances, ni la
+preuve de consommation ne sont validées.
+
+Trois tests de fixture : appels réels au fournisseur sur deux PE
+synthétiques non exécutables, sans certificat (refus + conservation des
+octets ; empreinte changeante à longueur/identité égales), remplacement
+de fichier à octets identiques (identité différente) et refus de lien
+multiple, chemins ambigus et en-têtes non PE. Un quatrième test ne tente
+d'observer qu'un nom de lecteur système fixé par le code
+(`C:\Windows\System32\notepad.exe`) sur le runner GitHub-hébergé Windows
+de cette PR exacte. Une installation absente, liée, protégée, occupée, un
+cache de confiance insuffisant ou tout résultat incertain reste un refus ;
+même une observation locale positive n'est ni une preuve de l'association
+.txt effective ni une approbation. Hors runner exact : NOT_RUN explicite.
+Aucun nom, chemin, hash ou identifiant du lecteur système n'est journalisé.
+Les traces ne donnent que catégorie, architecture si connue et codes
+retours du fournisseur ; CI Windows réelle à vérifier.
+
+Sources SDK officielles : [WINTRUST_FILE_INFO](https://learn.microsoft.com/windows/win32/api/wintrust/ns-wintrust-wintrust_file_info),
+[WINTRUST_DATA](https://learn.microsoft.com/windows/win32/api/wintrust/ns-wintrust-wintrust_data),
+[WinVerifyTrust](https://learn.microsoft.com/windows/win32/api/wintrust/nf-wintrust-winverifytrust),
+[GetFinalPathNameByHandleW](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew).
+Seules deux fonctionnalités dev déjà disponibles dans windows-sys 0.61
+sont ajoutées (WinTrust/Cryptography), pas de nouvelle version/crate ni de
+changement de fonctionnalités produit. Aucun GO, activation, fusion ou
+clôture du ticket #100/#101 ; le lecteur exact signé et épinglé, le
+manifeste indépendant, l'association directe et la consommation restent
+à démontrer.
