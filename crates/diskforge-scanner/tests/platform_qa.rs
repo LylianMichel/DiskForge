@@ -114,6 +114,107 @@ fn windows_list_permission_denied_preserves_readable_siblings() {
             output.status.code()
         );
     }
+    // Windows PowerShell's .NET Framework ACL APIs permit a DACL-only
+    // write with WRITE_DAC (normally held by the fixture owner). In contrast,
+    // icacls /restore can demand SeRestorePrivilege (error 1300 for a standard
+    // user). Do not request elevation, modify owner/group/SACL, or remove all
+    // deny ACEs. The baseline, added deny and restore use this same API.
+    // These scripts use only fixed paths relative to the unique test directory.
+    // Establish the baseline with the same DACL-only API as restoration.
+    // The test directory starts empty. A protected, explicit owner-only
+    // grant avoids normalization of inherited ACEs from an arbitrary host.
+    const SET_BASELINE: &str = r"
+        $ErrorActionPreference = 'Stop'
+        $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+        $path = [System.IO.Path]::Combine($env:DISKFORGE_QA_ACL_SCAN_DIR, 'blocked')
+        $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        $inherit = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+            $sid, [System.Security.AccessControl.FileSystemRights]::FullControl,
+            $inherit, [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow)
+        $acl.AddAccessRule($rule)
+        [System.IO.Directory]::SetAccessControl($path, $acl)
+    ";
+    const SAVE_DACL: &str = r"
+        $ErrorActionPreference = 'Stop'
+        $access = [System.Security.AccessControl.AccessControlSections]::Access
+        $dir = $env:DISKFORGE_QA_ACL_SCAN_DIR
+        $path = [System.IO.Path]::Combine($dir, 'blocked')
+        $snapshot = [System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($dir), 'original.dacl')
+        $acl = [System.IO.Directory]::GetAccessControl($path, $access)
+        if (-not $acl.AreAccessRulesProtected) { exit 1 }
+        $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+        $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+        $inherit = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+        if ($rules.Count -ne 1 -or $rules[0].IsInherited -or
+            -not $rules[0].IdentityReference.Equals($sid) -or
+            $rules[0].AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow -or
+            $rules[0].FileSystemRights -ne [System.Security.AccessControl.FileSystemRights]::FullControl -or
+            $rules[0].InheritanceFlags -ne $inherit -or
+            $rules[0].PropagationFlags -ne [System.Security.AccessControl.PropagationFlags]::None) {
+            exit 1
+        }
+        [System.IO.File]::WriteAllBytes($snapshot, $acl.GetSecurityDescriptorBinaryForm())
+    ";
+    const DENY_LIST: &str = r"
+        $ErrorActionPreference = 'Stop'
+        $access = [System.Security.AccessControl.AccessControlSections]::Access
+        $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+        $path = [System.IO.Path]::Combine($env:DISKFORGE_QA_ACL_SCAN_DIR, 'blocked')
+        $acl = [System.IO.Directory]::GetAccessControl($path, $access)
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+            $sid, [System.Security.AccessControl.FileSystemRights]::ListDirectory,
+            [System.Security.AccessControl.InheritanceFlags]::None,
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Deny)
+        $acl.AddAccessRule($rule)
+        [System.IO.Directory]::SetAccessControl($path, $acl)
+        $actual = [System.IO.Directory]::GetAccessControl($path, $access)
+        $denies = @($actual.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) |
+            Where-Object { $_.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Deny })
+        if ($denies.Count -ne 1 -or $denies[0].IsInherited -or
+            -not $denies[0].IdentityReference.Equals($sid) -or
+            $denies[0].FileSystemRights -ne [System.Security.AccessControl.FileSystemRights]::ListDirectory -or
+            $denies[0].InheritanceFlags -ne [System.Security.AccessControl.InheritanceFlags]::None -or
+            $denies[0].PropagationFlags -ne [System.Security.AccessControl.PropagationFlags]::None) {
+            exit 1
+        }
+    ";
+    const RESTORE_DACL: &str = r"
+        $ErrorActionPreference = 'Stop'
+        $access = [System.Security.AccessControl.AccessControlSections]::Access
+        $dir = $env:DISKFORGE_QA_ACL_SCAN_DIR
+        $path = [System.IO.Path]::Combine($dir, 'blocked')
+        $snapshot = [System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($dir), 'original.dacl')
+        $acl = [System.IO.Directory]::GetAccessControl($path, $access)
+        $acl.SetSecurityDescriptorBinaryForm([System.IO.File]::ReadAllBytes($snapshot), $access)
+        if (-not $acl.AreAccessRulesProtected) { exit 1 }
+        [System.IO.Directory]::SetAccessControl($path, $acl)
+    ";
+    fn dacl_only(scan: &Path, script: &str) -> std::io::Result<std::process::Output> {
+        Command::new("powershell.exe")
+            .current_dir(scan)
+            .env("DISKFORGE_QA_ACL_SCAN_DIR", scan)
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script,
+            ])
+            .output()
+    }
+    fn check_dacl_command(scan: &Path, script: &str, phase: &str) {
+        let output = dacl_only(scan, script).expect("Windows PowerShell available");
+        assert!(
+            output.status.success(),
+            "{phase}: DACL-only operation exit {:?}",
+            output.status.code()
+        );
+    }
+
     struct Restore<'a> {
         scan: &'a Path,
         armed: bool,
@@ -121,7 +222,7 @@ fn windows_list_permission_denied_preserves_readable_siblings() {
     impl Drop for Restore<'_> {
         fn drop(&mut self) {
             if self.armed {
-                let _ = icacls(self.scan, &[".", "/restore", "..\\original.acl", "/Q"]);
+                let _ = dacl_only(self.scan, RESTORE_DACL);
             }
         }
     }
@@ -134,36 +235,17 @@ fn windows_list_permission_denied_preserves_readable_siblings() {
     fs::create_dir(&blocked).unwrap();
     let hidden = blocked.join("unreadable.txt");
     fs::write(&visible, b"visible").unwrap();
-    fs::write(&hidden, b"blocked").unwrap();
-
-    let identity = Command::new("whoami.exe")
-        .args(["/user", "/fo", "csv", "/nh"])
-        .output()
-        .expect("resolve current test account");
-    assert!(identity.status.success(), "resolve current test SID");
-    // Parse only the final quoted CSV field; never print the account or SID.
-    let identity = String::from_utf8_lossy(&identity.stdout);
-    let sid = identity
-        .trim()
-        .rsplit(',')
-        .next()
-        .unwrap()
-        .trim_matches('"');
-    assert!(
-        sid.starts_with("S-1-")
-            && sid[4..]
-                .split('-')
-                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())),
-        "unexpected test SID format"
-    );
-    // Give this new synthetic directory a stable, explicit test baseline.
-    // Copy inherited ACEs rather than remove them; do not touch the parent or
-    // an existing user's directory. Windows may normalize inherited ACEs on
-    // /restore, so the baseline must be protected before the first snapshot.
-    check_acl_command(
-        icacls(&scan, &["blocked", "/inheritancelevel:d", "/Q"]),
+    // Only the freshly created empty blocked subtree receives this ACL.
+    // The owner grant is inheritable so the subsequent child remains readable;
+    // the denial added later explicitly has no inheritance flags.
+    check_dacl_command(
+        &scan,
+        SET_BASELINE,
         "establish explicit fixture-only DACL baseline",
     );
+    fs::write(&hidden, b"blocked").unwrap();
+    assert_eq!(fs::read(&hidden).unwrap(), b"blocked");
+
     assert!(
         fs::read_dir(&blocked).is_ok(),
         "fixture must be listable before denial"
@@ -174,6 +256,13 @@ fn windows_list_permission_denied_preserves_readable_siblings() {
     );
     let original = fs::read(fixture.path().join("original.acl")).unwrap();
     assert!(!original.is_empty(), "empty fixture DACL snapshot");
+    check_dacl_command(&scan, SAVE_DACL, "snapshot fixture DACL (access only)");
+    assert!(
+        !fs::read(fixture.path().join("original.dacl"))
+            .unwrap()
+            .is_empty(),
+        "empty binary fixture DACL snapshot"
+    );
 
     // Restore even on assertion failure. RD is list-directory on a directory;
     // no inherited ACE and no change to the volume or any existing directory.
@@ -181,11 +270,22 @@ fn windows_list_permission_denied_preserves_readable_siblings() {
         scan: &scan,
         armed: true,
     };
-    let deny = format!("*{sid}:(RD)");
+    // Prove the current non-elevated caller can round-trip the DACL before
+    // imposing any denial. Keep the same independent byte-level comparison.
+    check_dacl_command(&scan, RESTORE_DACL, "preflight DACL-only restore");
     check_acl_command(
-        icacls(&scan, &["blocked", "/deny", &deny, "/Q"]),
-        "deny list on synthetic directory",
+        icacls(&scan, &["blocked", "/save", "..\\preflight.acl", "/Q"]),
+        "save DACL after restore preflight",
     );
+    let preflight = fs::read(fixture.path().join("preflight.acl")).unwrap();
+    assert!(
+        preflight == original,
+        "DACL-only preflight did not preserve the exact fixture DACL (original bytes {}, restored bytes {}, first difference {:?})",
+        original.len(),
+        preflight.len(),
+        original.iter().zip(&preflight).position(|(a, b)| a != b)
+    );
+    check_dacl_command(&scan, DENY_LIST, "deny list on synthetic directory");
     let listing = fs::read_dir(&blocked).and_then(|mut entries| entries.next().transpose());
     assert_eq!(
         listing.err().map(|error| error.kind()),
@@ -193,9 +293,10 @@ fn windows_list_permission_denied_preserves_readable_siblings() {
     );
     let report =
         scan_selected_directory(&scan, ScanLimits::default(), &CancellationToken::default());
-    check_acl_command(
-        icacls(&scan, &[".", "/restore", "..\\original.acl", "/Q"]),
-        "restore original fixture DACL",
+    check_dacl_command(
+        &scan,
+        RESTORE_DACL,
+        "restore original fixture DACL (access only)",
     );
     check_acl_command(
         icacls(&scan, &["blocked", "/save", "..\\restored.acl", "/Q"]),
