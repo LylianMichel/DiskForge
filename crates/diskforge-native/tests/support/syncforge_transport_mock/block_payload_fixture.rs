@@ -10,13 +10,13 @@ use super::{
     grant_mock::FixtureDecision,
     sync_contract::{Digest, Identifier},
 };
-use diskforge_native::transfer::BLOCK_BYTES;
+use super::fixture_block_size::BLOCK_BYTES;
 use diskforge_scanner::CancellationToken;
 use sha2::{Digest as _, Sha256};
 use std::io::{self, Read};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Refusal {
+pub(super) enum Refusal {
     Plan(BlockError),
     Unauthorized,
     WrongPlan,
@@ -437,4 +437,47 @@ fn p14_022_interrupted_read_and_empty_fixture_are_explicit() {
     let mut empty = BoundedRead::new(b"");
     assert_eq!(v.finish(&mut empty, &cancel), Ok(()));
     assert_eq!(empty.calls, 1);
+}
+
+
+/// Private test-only composition seam: the same immutable input slice that
+/// passes the existing verifier may be independently rehashed by the
+/// native publication fixture. This never grants a filesystem capability.
+pub(super) fn verify_fixture_input(
+    input: &[u8],
+    expected: Vec<BlockEvidence>,
+    total: u64,
+    quota: u64,
+    independent_final: Digest,
+    decision: FixtureDecision,
+    cancel: &CancellationToken,
+) -> Result<(), Refusal> {
+    ensure_live(cancel)?;
+    if decision != FixtureDecision::EligibleFixtureOnly {
+        return Err(Refusal::Unauthorized);
+    }
+    if expected.len() > FIXTURE_MAX_BLOCKS_PER_FILE {
+        return Err(Refusal::Plan(BlockError::Limit));
+    }
+    let mut verifier = Verifier::new(
+        id(),
+        1,
+        total,
+        quota,
+        expected.clone(),
+        independent_final,
+    )?;
+    let mut reader = std::io::Cursor::new(input);
+    for block in expected {
+        verifier.accept(
+            &id(),
+            1,
+            block.offset,
+            block.size_bytes,
+            decision,
+            &mut reader,
+            cancel,
+        )?;
+    }
+    verifier.finish(&mut reader, cancel)
 }
