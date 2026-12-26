@@ -33,8 +33,14 @@ fn roots() -> (PathBuf, PathBuf, PathBuf) {
         let m = fs::symlink_metadata(path).unwrap();
         assert!(m.is_dir() && m.file_attributes() & 0x400 == 0);
     }
-    assert!(windows::available(&windows::open_destination(&source).unwrap(), &source).unwrap() <= 128 * 1024 * 1024);
-    assert!(windows::available(&windows::open_destination(&dest).unwrap(), &dest).unwrap() <= 256 * 1024 * 1024);
+    assert!(
+        windows::available(&windows::open_destination(&source).unwrap(), &source).unwrap()
+            <= 128 * 1024 * 1024
+    );
+    assert!(
+        windows::available(&windows::open_destination(&dest).unwrap(), &dest).unwrap()
+            <= 256 * 1024 * 1024
+    );
     (source, dest, host)
 }
 
@@ -52,7 +58,11 @@ fn host_budget(host: &std::path::Path) {
     assert!(total <= 512 * 1024 * 1024);
 }
 
-fn fixture_folders(source: &std::path::Path, dest: &std::path::Path, name: &str) -> (PathBuf, PathBuf) {
+fn fixture_folders(
+    source: &std::path::Path,
+    dest: &std::path::Path,
+    name: &str,
+) -> (PathBuf, PathBuf) {
     let source = source.join(name);
     let dest = dest.join(name);
     fs::create_dir(&source).unwrap();
@@ -65,7 +75,11 @@ fn filler(dest: &std::path::Path, host: &std::path::Path) {
     // At most the virtual destination's logical capacity in attempted writes.
     // Backing size and host margin are independently checked each series.
     let path = dest.join("capacity-filler.bin");
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path).unwrap();
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     let block = vec![0xA7u8; 1024 * 1024];
     let mut attempted = 0usize;
@@ -88,8 +102,17 @@ fn filler(dest: &std::path::Path, host: &std::path::Path) {
     println!("VHD83_FILLER_WIN32_112_ON_BOUNDED_DEST");
 }
 
-fn capacity_case(source: &std::path::Path, dest: &std::path::Path, host: &std::path::Path, journalled: bool) {
-    let (source, dest) = fixture_folders(source, dest, if journalled { "journalled" } else { "direct" });
+fn capacity_case(
+    source: &std::path::Path,
+    dest: &std::path::Path,
+    host: &std::path::Path,
+    journalled: bool,
+) {
+    let (source, dest) = fixture_folders(
+        source,
+        dest,
+        if journalled { "journalled" } else { "direct" },
+    );
     let payload = vec![0x53; SOURCE_BYTES];
     let path = source.join("source.bin");
     fs::write(&path, &payload).unwrap();
@@ -107,16 +130,31 @@ fn capacity_case(source: &std::path::Path, dest: &std::path::Path, host: &std::p
     let part_name = if journalled {
         let jpath = source.join("journal.sqlite3");
         let journal = Journal::open(&jpath).unwrap();
-        let plan = journal.plan("source.bin", "dest/source.bin", SOURCE_BYTES as u64).unwrap();
+        let plan = journal
+            .plan("source.bin", "dest/source.bin", SOURCE_BYTES as u64)
+            .unwrap();
         let result = execute_with_publisher(
-            &journal, plan, &mut handle, &directory, "source.bin", free,
-            &CancellationToken::default(), progress, never_publish,
-        ).unwrap();
+            &journal,
+            plan,
+            &mut handle,
+            &directory,
+            "source.bin",
+            free,
+            &CancellationToken::default(),
+            progress,
+            never_publish,
+        )
+        .unwrap();
         assert_eq!(result.status, "failed");
         let error = result.error.as_deref().unwrap();
-        assert!(error.contains("StorageFull") && error.contains("(os error 112)"), "VHD83_NO_JOURNAL_WIN32_112");
+        assert!(
+            error.contains("StorageFull") && error.contains("(os error 112)"),
+            "VHD83_NO_JOURNAL_WIN32_112"
+        );
         assert!(result.sha256.is_none());
-        assert!(result.copied_bytes >= BLOCK_BYTES as u64 && result.copied_bytes < SOURCE_BYTES as u64);
+        assert!(
+            result.copied_bytes >= BLOCK_BYTES as u64 && result.copied_bytes < SOURCE_BYTES as u64
+        );
         drop(journal);
         for _ in 0..2 {
             let rows = recent_operation_observations(&jpath).unwrap();
@@ -130,17 +168,34 @@ fn capacity_case(source: &std::path::Path, dest: &std::path::Path, host: &std::p
         println!("VHD83_REAL_JOURNAL_WIN32_112");
         result.partial_name.unwrap()
     } else {
-        let result = copy_to_partial(&mut handle, &directory, 42, SOURCE_BYTES as u64, free,
-            &CancellationToken::default(), progress).unwrap_err();
-        assert_eq!(result.error.raw_os_error(), Some(112), "VHD83_NO_ENGINE_WIN32_112");
+        let result = copy_to_partial(
+            &mut handle,
+            &directory,
+            42,
+            SOURCE_BYTES as u64,
+            free,
+            &CancellationToken::default(),
+            progress,
+        )
+        .unwrap_err();
+        assert_eq!(
+            result.error.raw_os_error(),
+            Some(112),
+            "VHD83_NO_ENGINE_WIN32_112"
+        );
         assert_eq!(result.error.kind(), io::ErrorKind::StorageFull);
-        assert!(result.copied_bytes >= BLOCK_BYTES as u64 && result.copied_bytes < SOURCE_BYTES as u64);
+        assert!(
+            result.copied_bytes >= BLOCK_BYTES as u64 && result.copied_bytes < SOURCE_BYTES as u64
+        );
         println!("VHD83_REAL_ENGINE_WIN32_112");
         result.partial_name.unwrap()
     };
     assert!(filled);
     assert_eq!(fs::read(&path).unwrap(), payload);
-    assert_eq!(fs::read(dest.join("sentinel.bin")).unwrap(), b"keep synthetic");
+    assert_eq!(
+        fs::read(dest.join("sentinel.bin")).unwrap(),
+        b"keep synthetic"
+    );
     assert!(!dest.join("source.bin").exists());
     assert!(crate::transfer::prepare_transfer(path.clone(), dest.clone()).is_err());
     println!("VHD83_REAL_FULL_PREFLIGHT_REFUSED");
@@ -162,7 +217,10 @@ fn capacity_case(source: &std::path::Path, dest: &std::path::Path, host: &std::p
         let state = NativeTransferState::default();
         let selection = FileOperationSelection::begin(&state, FileAction::Copy).unwrap();
         let plan = crate::transfer::prepare_transfer(path.clone(), dest.clone()).unwrap();
-        let fresh = selection.prepare(plan).start_after_native_confirmation(&journal_path).unwrap();
+        let fresh = selection
+            .prepare(plan)
+            .start_after_native_confirmation(&journal_path)
+            .unwrap();
         assert_ne!(fresh.journal_id, old[0].id);
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
@@ -179,7 +237,10 @@ fn capacity_case(source: &std::path::Path, dest: &std::path::Path, host: &std::p
         let rows = crate::transfer::recent_transfers(&journal_path).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].status, "published");
-        assert_eq!(serde_json::to_value(&rows[1]).unwrap(), serde_json::to_value(&old[0]).unwrap());
+        assert_eq!(
+            serde_json::to_value(&rows[1]).unwrap(),
+            serde_json::to_value(&old[0]).unwrap()
+        );
         use sha2::{Digest, Sha256};
         let destination = fs::read(dest.join("source.bin")).unwrap();
         let original = fs::read(&path).unwrap();
@@ -187,7 +248,10 @@ fn capacity_case(source: &std::path::Path, dest: &std::path::Path, host: &std::p
         assert_eq!(destination, original);
         assert_eq!(Sha256::digest(&destination), Sha256::digest(&original));
         assert_eq!(fs::read(&part_path).unwrap(), part);
-        assert_eq!(fs::read(dest.join("sentinel.bin")).unwrap(), b"keep synthetic");
+        assert_eq!(
+            fs::read(dest.join("sentinel.bin")).unwrap(),
+            b"keep synthetic"
+        );
         // New selection is refused at real existing destination. No write.
         assert!(crate::transfer::prepare_transfer(path.clone(), dest.clone()).is_err());
         assert_eq!(fs::read(dest.join("source.bin")).unwrap(), payload);
@@ -195,7 +259,6 @@ fn capacity_case(source: &std::path::Path, dest: &std::path::Path, host: &std::p
         println!("VHD83_NEW_CONSENT_AFTER_FULL_NATIVE_COPY_SHA_COLLISION_REFUSED");
     }
 }
-
 
 fn cancellation_and_fresh_plan(source: &std::path::Path, dest: &std::path::Path) {
     let (source, dest) = fixture_folders(source, dest, "cancel-retry");
@@ -207,20 +270,31 @@ fn cancellation_and_fresh_plan(source: &std::path::Path, dest: &std::path::Path)
     let free = windows::available(&directory, &dest).unwrap();
     let journal_path = source.join("journal.sqlite3");
     let journal = Journal::open(&journal_path).unwrap();
-    let plan = journal.plan("source.bin", "dest/source.bin", payload.len() as u64).unwrap();
+    let plan = journal
+        .plan("source.bin", "dest/source.bin", payload.len() as u64)
+        .unwrap();
     let gate = PauseControl::test_limit(Duration::from_secs(5));
     let token = CancellationToken::default();
     let mut resume_thread = None;
     let mut revalidated = false;
     let result = execute_with_pause(
-        &journal, plan, &mut handle, &directory, "source.bin", free, &token, Some(&gate),
+        &journal,
+        plan,
+        &mut handle,
+        &directory,
+        "source.bin",
+        free,
+        &token,
+        Some(&gate),
         |source_handle, dir, part| {
             let (part_handle, _, count) = part.expect("held native part required");
             assert_eq!(count, BLOCK_BYTES as u64);
             assert_eq!(part_handle.metadata()?.len(), count);
             windows::revalidate_source(source_handle, &path, payload.len() as u64)
                 .map_err(io::Error::other)?;
-            assert!(windows::available(dir, &dest).map_err(io::Error::other)? > payload.len() as u64);
+            assert!(
+                windows::available(dir, &dest).map_err(io::Error::other)? > payload.len() as u64
+            );
             revalidated = true;
             Ok(())
         },
@@ -240,8 +314,10 @@ fn cancellation_and_fresh_plan(source: &std::path::Path, dest: &std::path::Path)
                 gate.cancel(&token).unwrap();
             }
         },
-        never_publish, never_publish,
-    ).unwrap();
+        never_publish,
+        never_publish,
+    )
+    .unwrap();
     resume_thread.unwrap().join().unwrap();
     assert!(revalidated && token.is_cancelled());
     assert_eq!(result.status, "interrupted");
@@ -252,13 +328,19 @@ fn cancellation_and_fresh_plan(source: &std::path::Path, dest: &std::path::Path)
     drop(journal);
     drop(handle);
     drop(directory);
-    assert_eq!(recent_operation_observations(&journal_path).unwrap()[0].status, OperationStatus::Interrupted);
+    assert_eq!(
+        recent_operation_observations(&journal_path).unwrap()[0].status,
+        OperationStatus::Interrupted
+    );
     // New bounded native plan and separate explicit fixture authorization.
     // The old ID/part is never resumed, re-used, removed or published.
     let state = NativeTransferState::default();
     let selection = FileOperationSelection::begin(&state, FileAction::Copy).unwrap();
     let new_plan = crate::transfer::prepare_transfer(path.clone(), dest.clone()).unwrap();
-    let fresh = selection.prepare(new_plan).start_after_native_confirmation(&journal_path).unwrap();
+    let fresh = selection
+        .prepare(new_plan)
+        .start_after_native_confirmation(&journal_path)
+        .unwrap();
     assert_ne!(fresh.journal_id, result.id);
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -279,7 +361,10 @@ fn cancellation_and_fresh_plan(source: &std::path::Path, dest: &std::path::Path)
     assert_eq!(fs::read(&partial).unwrap(), payload[..2 * BLOCK_BYTES]);
     assert_eq!(fs::read(path).unwrap(), payload);
     assert_eq!(fs::read(dest.join("source.bin")).unwrap(), payload);
-    assert_eq!(fs::read(dest.join("sentinel.bin")).unwrap(), b"keep synthetic");
+    assert_eq!(
+        fs::read(dest.join("sentinel.bin")).unwrap(),
+        b"keep synthetic"
+    );
     println!("VHD83_NATIVE_PAUSE_RESUME_CANCEL_NEW_CONFIRMED_PLAN");
 }
 
@@ -302,16 +387,27 @@ fn crash_child(source: &std::path::Path, dest: &std::path::Path) -> ! {
     let directory = windows::open_destination(&dest).unwrap();
     let free = windows::available(&directory, &dest).unwrap();
     let journal = Journal::open(&source.join("journal.sqlite3")).unwrap();
-    let plan = journal.plan("source.bin", "dest/source.bin", payload.len() as u64).unwrap();
+    let plan = journal
+        .plan("source.bin", "dest/source.bin", payload.len() as u64)
+        .unwrap();
     let id = plan.id;
     let _ = execute_with_publisher(
-        &journal, plan, &mut handle, &directory, "source.bin", free,
-        &CancellationToken::default(), |_| {},
+        &journal,
+        plan,
+        &mut handle,
+        &directory,
+        "source.bin",
+        free,
+        &CancellationToken::default(),
+        |_| {},
         |part, dir, name| {
             assert_eq!(journal.get(id).unwrap().status, "verified");
             windows::publish(part, dir, name)?;
-            let mut marker = fs::OpenOptions::new().write(true).create_new(true)
-                .open(source.join("ready")).unwrap();
+            let mut marker = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(source.join("ready"))
+                .unwrap();
             marker.write_all(b"native-rename-done").unwrap();
             marker.sync_all().unwrap();
             std::thread::sleep(Duration::from_secs(60));
@@ -333,9 +429,18 @@ fn vhd83_capacity_and_crash() {
     capacity_case(&source, &dest, &host, true);
     cancellation_and_fresh_plan(&source, &dest);
     let child = Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", EXPECTED, "--nocapture", "--test-threads=1"])
+        .args([
+            "--ignored",
+            "--exact",
+            EXPECTED,
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("DFU83_CRASH_CHILD", "post-native-rename")
-        .stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
     let mut child = OwnChild(child);
     let deadline = Instant::now() + Duration::from_secs(30);
     let source = source.join("native-crash");
@@ -363,7 +468,10 @@ fn vhd83_capacity_and_crash() {
         assert!(observations[0].manual_review_required);
         assert_eq!(fs::read(source.join("source.bin")).unwrap(), payload);
         assert_eq!(fs::read(dest.join("source.bin")).unwrap(), payload);
-        assert_eq!(fs::read(dest.join("sentinel.bin")).unwrap(), b"keep synthetic");
+        assert_eq!(
+            fs::read(dest.join("sentinel.bin")).unwrap(),
+            b"keep synthetic"
+        );
         assert!(!dest.join(old[0].partial_name.as_deref().unwrap()).exists());
     }
     assert!(crate::transfer::prepare_transfer(source.join("source.bin"), dest).is_err());
