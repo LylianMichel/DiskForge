@@ -622,7 +622,6 @@ async fn sync_pair_tcp_tls13_cancel_disconnect_and_no_reuse() {
     assert!(matches!(s, Err(PairingError::UsedOrRevoked)));
 }
 
-
 // Pairing uses actual mutually authenticated TLS over the existing in-memory
 // duplex fixture. The owner decisions, directory identifiers and scope are
 // independent test fixtures, not native authorizations or filesystem access.
@@ -842,10 +841,7 @@ async fn p14_021_actual_tls_receipts_into_distinct_owner_grants() {
         Err(Refusal::Expired)
     );
     policy.advance_epoch(8).unwrap();
-    assert_eq!(
-        policy.observe(request_b, scope_b),
-        Err(Refusal::StaleEpoch)
-    );
+    assert_eq!(policy.observe(request_b, scope_b), Err(Refusal::StaleEpoch));
     // Results are eligibility observations only. No path, handle, file or
     // native transfer API is present or called by this test.
 }
