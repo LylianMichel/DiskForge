@@ -48,6 +48,8 @@ const EPOCH: u64 = 7;
 // One grant observation for readiness, then one per block; a 256-entry
 // request ledger admits at most 255 blocks for this candidate session.
 const GRANT_REQUEST_LIMIT: usize = 256;
+const PIPE_TAIL: &[u8] = b"fixed synthetic pipe fixture";
+const PIPE_LENGTH: usize = FIXTURE_MAX_BLOCK_BYTES as usize + PIPE_TAIL.len();
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Failure {
@@ -277,6 +279,7 @@ async fn write_fixed<W: AsyncWrite + Unpin>(writer: &mut W, bytes: &[u8]) -> Res
 struct Proof {
     bytes: u64,
     reads: usize,
+    verified_capture: Option<Zeroizing<Vec<u8>>>,
 }
 
 #[derive(Default)]
@@ -297,6 +300,7 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
     mut ledger: ReceiptLedger,
     fault: Fault,
     audit: &mut Audit,
+    capture: bool,
 ) -> Result<Proof, Failure> {
     let mut mac = [0; 32];
     write_fixed(&mut tls, &tag(&key, b"receiver", context, b"")).await?;
@@ -310,6 +314,7 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
     write_fixed(&mut tls, &tag(&key, b"ready-ack", context, b"")).await?;
 
     let mut whole = Sha256::new();
+    let mut verified_capture = capture.then(|| Zeroizing::new(Vec::with_capacity(PIPE_LENGTH)));
     let mut buffer = vec![0u8; CHUNK];
     let mut reads = 0usize;
     let cancelled = AtomicBool::new(false);
@@ -366,6 +371,16 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
             }
             block_hash.update(&buffer[..count]);
             candidate.update(&buffer[..count]);
+            if let Some(bytes) = verified_capture.as_mut() {
+                if bytes
+                    .len()
+                    .checked_add(count)
+                    .is_none_or(|len| len > PIPE_LENGTH)
+                {
+                    return Err(Failure::Binding);
+                }
+                bytes.extend_from_slice(&buffer[..count]);
+            }
             remaining -= count as u64;
         }
         let actual_digest = digest_hasher(block_hash);
@@ -407,6 +422,7 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(Proof {
         bytes: ledger.accepted_bytes(),
         reads,
+        verified_capture,
     })
 }
 
@@ -475,6 +491,20 @@ async fn run(
     fault: Fault,
     audit: &mut Audit,
 ) -> Result<Proof, Failure> {
+    run_inner(fixture, plan, payload, fault, audit, false).await
+}
+
+async fn run_inner(
+    fixture: &Fixture,
+    plan: &Plan,
+    payload: &[u8],
+    fault: Fault,
+    audit: &mut Audit,
+    capture: bool,
+) -> Result<Proof, Failure> {
+    if capture && plan.total != PIPE_LENGTH as u64 {
+        return Err(Failure::Binding);
+    }
     // Quota/geometry and grant ledger capacity before any payload handshake or I/O.
     let ledger = ReceiptLedger::new(plan.validate()?);
     if plan.blocks.len() >= GRANT_REQUEST_LIMIT {
@@ -601,7 +631,8 @@ async fn run(
                 plan,
                 ledger,
                 fault,
-                audit
+                audit,
+                capture
             ),
             send(
                 server,
@@ -714,6 +745,84 @@ async fn p14_022_actual_mtls_refuses_quota_scope_replay_digest_and_interruption(
             assert_eq!(audit.accepted_bytes, 0);
         }
     }
+}
+
+fn fixture_pipe_writer() -> std::fs::File {
+    use std::os::{fd::FromRawFd, unix::fs::FileTypeExt};
+    assert_eq!(
+        std::env::var("DF_SYNC_PIPE_FIXTURE").as_deref(),
+        Ok("hosted-v1")
+    );
+    let fd: u32 = std::env::var("DF_SYNC_DATA_FD").unwrap().parse().unwrap();
+    assert!((3..=1024).contains(&fd));
+    let descriptor = format!("/proc/self/fd/{fd}");
+    assert!(std::fs::read_link(&descriptor)
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("pipe:["));
+    assert!(std::fs::metadata(&descriptor)
+        .unwrap()
+        .file_type()
+        .is_fifo());
+    // SAFETY: the isolated supervisor passes this dedicated anonymous pipe
+    // descriptor, owned exclusively by this child, exactly once. FIFO and
+    // descriptor range are checked above. No second File owns this handle.
+    let file = unsafe { std::fs::File::from_raw_fd(fd as i32) };
+    assert!(file.metadata().unwrap().file_type().is_fifo());
+    file
+}
+
+async fn emit_pipe_fixture(fault: Fault, truncate: bool) {
+    use std::io::Write;
+    let fixture = Fixture::new();
+    let mut source = Zeroizing::new(vec![b'd'; FIXTURE_MAX_BLOCK_BYTES as usize]);
+    source.extend_from_slice(PIPE_TAIL);
+    let plan = Plan::from_source(
+        &source,
+        FIXTURE_MAX_BLOCK_BYTES as usize,
+        PIPE_LENGTH as u64,
+    );
+    let mut audit = Audit::default();
+    let result = run_inner(&fixture, &plan, &source, fault, &mut audit, true).await;
+    if fault == Fault::NoOwner {
+        assert!(matches!(
+            result,
+            Err(Failure::Grant(Refusal::RevokedOrUnknown))
+        ));
+        assert_eq!(audit.payload_reads, 0);
+        assert_eq!(audit.accepted_bytes, 0);
+        return;
+    }
+    let proof = result.unwrap();
+    let received = proof.verified_capture.unwrap();
+    assert_eq!(proof.bytes, PIPE_LENGTH as u64);
+    assert_eq!(received.as_slice(), source.as_slice());
+    let end = if truncate {
+        received.len() - 1
+    } else {
+        received.len()
+    };
+    // Emit only actual successfully authenticated, SHA-verified receiver
+    // bytes, never the trusted source, certificate or exporter material.
+    fixture_pipe_writer().write_all(&received[..end]).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "isolated hosted pipe supervisor only"]
+async fn dfu_020_emit_authenticated_fixture() {
+    emit_pipe_fixture(Fault::None, false).await;
+}
+
+#[tokio::test]
+#[ignore = "isolated hosted pipe supervisor only"]
+async fn dfu_020_emit_truncated_fixture() {
+    emit_pipe_fixture(Fault::None, true).await;
+}
+
+#[tokio::test]
+#[ignore = "isolated hosted pipe supervisor only"]
+async fn dfu_020_refused_fixture_emits_nothing() {
+    emit_pipe_fixture(Fault::NoOwner, false).await;
 }
 
 #[tokio::test]
