@@ -1,0 +1,489 @@
+//! Actual TLS on an in-memory duplex. No socket or user disk.
+#![cfg(all(
+    target_os = "linux",
+    any(feature = "loopback-server", feature = "loopback-client")
+))]
+use diskforge_homecloud::sync_pairing::{
+    fresh_pair_nonce, leaf_fingerprint, pair_as_client, pair_as_server, Fingerprint,
+    PairingApproval, PairingError,
+    PairingReceipt,
+};
+use rustls::{
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName},
+    ClientConfig, RootCertStore,
+};
+use std::{
+    fs,
+    future::{poll_fn, Future},
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    task::Poll,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::io::duplex;
+use tokio_rustls::TlsConnector;
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "df-sync-pair-{}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let fixture = Self(path);
+        ca(&fixture.0, "root");
+        ca(&fixture.0, "foreign");
+        leaf(&fixture.0, "client", "clientAuth", "client");
+        leaf(&fixture.0, "server", "serverAuth", "server");
+        leaf(&fixture.0, "client-alt", "clientAuth", "client");
+        leaf(&fixture.0, "server-alt", "serverAuth", "server");
+        fixture
+    }
+
+    fn trust(&self, name: &str) -> RootCertStore {
+        let mut trust = RootCertStore::empty();
+        trust.add(self.certificate(name)).unwrap();
+        trust
+    }
+
+    fn certificate(&self, name: &str) -> CertificateDer<'static> {
+        CertificateDer::from(fs::read(self.0.join(format!("{name}.der"))).unwrap())
+    }
+
+    fn key(&self, name: &str) -> PrivateKeyDer<'static> {
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            fs::read(self.0.join(format!("{name}.pk8"))).unwrap(),
+        ))
+    }
+
+    fn pin(&self, name: &str) -> Fingerprint {
+        leaf_fingerprint(&self.certificate(name))
+    }
+
+    fn approvals(&self, nonce: [u8; 32]) -> (PairingApproval, PairingApproval) {
+        let client = approved(nonce, self.pin("client"), self.pin("server"));
+        let server = approved(nonce, self.pin("server"), self.pin("client"));
+        (client, server)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn openssl(root: &Path, args: &[&str]) {
+    let output = Command::new("openssl")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap();
+    // Generated fixture keys and vendor diagnostics are never printed.
+    assert!(
+        output.status.success(),
+        "fixture certificate generation failed"
+    );
+}
+
+fn ca(root: &Path, name: &str) {
+    openssl(
+        root,
+        &[
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            &format!("/CN=DiskForge-test-{name}"),
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+            "-keyout",
+            &format!("{name}.key"),
+            "-out",
+            &format!("{name}.pem"),
+        ],
+    );
+    openssl(
+        root,
+        &[
+            "x509",
+            "-in",
+            &format!("{name}.pem"),
+            "-outform",
+            "DER",
+            "-out",
+            &format!("{name}.der"),
+        ],
+    );
+}
+
+fn leaf(root: &Path, name: &str, usage: &str, san: &str) {
+    openssl(
+        root,
+        &[
+            "req",
+            "-new",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-nodes",
+            "-subj",
+            &format!("/CN={name}.fixture.invalid"),
+            "-keyout",
+            &format!("{name}.key"),
+            "-out",
+            &format!("{name}.csr"),
+        ],
+    );
+    let extensions = format!("{name}.cnf");
+    fs::write(
+        root.join(&extensions),
+        format!(
+            "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage={usage}\nsubjectAltName=DNS:{san}.fixture.invalid\n"
+        ),
+    )
+    .unwrap();
+    openssl(
+        root,
+        &[
+            "x509",
+            "-req",
+            "-in",
+            &format!("{name}.csr"),
+            "-CA",
+            "root.pem",
+            "-CAkey",
+            "root.key",
+            "-CAcreateserial",
+            "-days",
+            "1",
+            "-extfile",
+            &extensions,
+            "-out",
+            &format!("{name}.pem"),
+        ],
+    );
+    openssl(
+        root,
+        &[
+            "x509",
+            "-in",
+            &format!("{name}.pem"),
+            "-outform",
+            "DER",
+            "-out",
+            &format!("{name}.der"),
+        ],
+    );
+    openssl(
+        root,
+        &[
+            "pkcs8",
+            "-topk8",
+            "-nocrypt",
+            "-in",
+            &format!("{name}.key"),
+            "-outform",
+            "DER",
+            "-out",
+            &format!("{name}.pk8"),
+        ],
+    );
+}
+
+fn approved(nonce: [u8; 32], local: Fingerprint, peer: Fingerprint) -> PairingApproval {
+    PairingApproval::from_confirmed_fingerprints(
+        nonce,
+        local,
+        peer,
+        7,
+        Duration::from_secs(30),
+        true,
+    )
+    .unwrap()
+}
+
+fn server_name() -> ServerName<'static> {
+    ServerName::try_from("server.fixture.invalid").unwrap()
+}
+
+async fn attempt(
+    fixture: &Fixture,
+    client: &mut PairingApproval,
+    server: &mut PairingApproval,
+    client_trust: RootCertStore,
+    server_trust: RootCertStore,
+) -> (
+    Result<PairingReceipt, PairingError>,
+    Result<PairingReceipt, PairingError>,
+) {
+    attempt_with_identity(
+        fixture,
+        client,
+        server,
+        client_trust,
+        server_trust,
+        "client",
+        "server",
+    )
+    .await
+}
+
+async fn attempt_with_identity(
+    fixture: &Fixture,
+    client: &mut PairingApproval,
+    server: &mut PairingApproval,
+    client_trust: RootCertStore,
+    server_trust: RootCertStore,
+    client_identity: &str,
+    server_identity: &str,
+) -> (
+    Result<PairingReceipt, PairingError>,
+    Result<PairingReceipt, PairingError>,
+) {
+    let (a, b) = duplex(8192);
+    let client_epoch = AtomicU64::new(7);
+    let server_epoch = AtomicU64::new(7);
+    tokio::join!(
+        pair_as_client(
+            a,
+            client,
+            &client_epoch,
+            client_trust,
+            vec![fixture.certificate(client_identity)],
+            fixture.key(client_identity),
+            server_name(),
+        ),
+        pair_as_server(
+            b,
+            server,
+            &server_epoch,
+            server_trust,
+            vec![fixture.certificate(server_identity)],
+            fixture.key(server_identity),
+        ),
+    )
+}
+
+#[tokio::test]
+async fn sync_pair_actual_tls13_mutual_pins_and_one_shot_approval() {
+    let fixture = Fixture::new();
+    let nonce = fresh_pair_nonce().unwrap();
+    assert_ne!(nonce, [0; 32]);
+    let (mut client, mut server) = fixture.approvals(nonce);
+    let (c, s) = attempt(
+        &fixture,
+        &mut client,
+        &mut server,
+        fixture.trust("root"),
+        fixture.trust("root"),
+    )
+    .await;
+    assert_eq!(c.unwrap().revision(), 7);
+    assert_eq!(s.unwrap().revision(), 7);
+
+    let (replay_c, replay_s) = attempt(
+        &fixture,
+        &mut client,
+        &mut server,
+        fixture.trust("root"),
+        fixture.trust("root"),
+    )
+    .await;
+    assert!(matches!(replay_c, Err(PairingError::UsedOrRevoked)));
+    assert!(matches!(replay_s, Err(PairingError::UsedOrRevoked)));
+}
+
+#[tokio::test]
+async fn sync_pair_actual_tls_refuses_wrong_pins_wrong_ca_and_anonymous_peer() {
+    let fixture = Fixture::new();
+    // The certificate is valid under the CA but not the independently
+    // approved fingerprint. Test this boundary in both roles.
+    for wrong_client_view in [true, false] {
+        let client_identity = if wrong_client_view { "client" } else { "client-alt" };
+        let server_identity = if wrong_client_view { "server-alt" } else { "server" };
+        let mut client = approved(
+            [2; 32],
+            fixture.pin(client_identity),
+            fixture.pin("server"),
+        );
+        let mut server = approved(
+            [2; 32],
+            fixture.pin(server_identity),
+            fixture.pin("client"),
+        );
+        let (c, s) = attempt_with_identity(
+            &fixture,
+            &mut client,
+            &mut server,
+            fixture.trust("root"),
+            fixture.trust("root"),
+            client_identity,
+            server_identity,
+        )
+        .await;
+        if wrong_client_view {
+            assert!(matches!(c, Err(PairingError::PeerIdentity)));
+            assert!(s.is_err());
+        } else {
+            assert!(matches!(s, Err(PairingError::PeerIdentity)));
+            assert!(c.is_err());
+        }
+    }
+
+    for client_foreign in [true, false] {
+        let (mut client, mut server) = fixture.approvals([3; 32]);
+        let (c, s) = attempt(
+            &fixture,
+            &mut client,
+            &mut server,
+            fixture.trust(if client_foreign { "foreign" } else { "root" }),
+            fixture.trust(if client_foreign { "root" } else { "foreign" }),
+        )
+        .await;
+        if client_foreign {
+            assert!(matches!(c, Err(PairingError::Handshake)));
+        } else {
+            assert!(matches!(s, Err(PairingError::Handshake)));
+        }
+        assert!(c.is_err() && s.is_err());
+    }
+
+    let (a, b) = duplex(8192);
+    let (_, mut server) = fixture.approvals([4; 32]);
+    let server_epoch = AtomicU64::new(7);
+    let mut anonymous =
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(fixture.trust("root"))
+            .with_no_client_auth();
+    anonymous.alpn_protocols = vec![b"diskforge-sync-pair/1".to_vec()];
+    let connector = TlsConnector::from(Arc::new(anonymous));
+    let (_, s) = tokio::join!(
+        connector.connect(server_name(), a),
+        pair_as_server(
+            b,
+            &mut server,
+            &server_epoch,
+            fixture.trust("root"),
+            vec![fixture.certificate("server")],
+            fixture.key("server"),
+        ),
+    );
+    assert!(matches!(s, Err(PairingError::Handshake)));
+}
+
+#[tokio::test]
+async fn sync_pair_actual_tls_refuses_mismatched_binding_and_rechecks_epoch() {
+    let fixture = Fixture::new();
+    let mut client = approved([5; 32], fixture.pin("client"), fixture.pin("server"));
+    let mut server = approved([6; 32], fixture.pin("server"), fixture.pin("client"));
+    let (c, s) = attempt(
+        &fixture,
+        &mut client,
+        &mut server,
+        fixture.trust("root"),
+        fixture.trust("root"),
+    )
+    .await;
+    assert!(matches!(s, Err(PairingError::Binding)));
+    assert!(c.is_err());
+
+    let (a, b) = duplex(8192);
+    let (mut client, mut server) = fixture.approvals([7; 32]);
+    let client_epoch = AtomicU64::new(7);
+    let server_epoch = AtomicU64::new(7);
+    let client_attempt = pair_as_client(
+        a,
+        &mut client,
+        &client_epoch,
+        fixture.trust("root"),
+        vec![fixture.certificate("client")],
+        fixture.key("client"),
+        server_name(),
+    );
+    tokio::pin!(client_attempt);
+    // Poll until the client has entered the actual handshake and is
+    // awaiting the as-yet-unpolled server. Then revoke via the epoch.
+    poll_fn(|cx| match client_attempt.as_mut().poll(cx) {
+        Poll::Pending => Poll::Ready(()),
+        Poll::Ready(_) => panic!("handshake unexpectedly finished without peer"),
+    })
+    .await;
+    client_epoch.store(8, Ordering::Release);
+    let (c, s) = tokio::join!(
+        client_attempt,
+        pair_as_server(
+            b,
+            &mut server,
+            &server_epoch,
+            fixture.trust("root"),
+            vec![fixture.certificate("server")],
+            fixture.key("server"),
+        ),
+    );
+    assert!(matches!(c, Err(PairingError::StaleRevision)));
+    assert!(s.is_err());
+}
+
+#[tokio::test]
+async fn sync_pair_interrupted_attempt_consumes_approval() {
+    let fixture = Fixture::new();
+    let (a, _unpolled_peer) = duplex(8192);
+    let (mut client, _) = fixture.approvals([8; 32]);
+    let epoch = AtomicU64::new(7);
+    let attempt = pair_as_client(
+        a,
+        &mut client,
+        &epoch,
+        fixture.trust("root"),
+        vec![fixture.certificate("client")],
+        fixture.key("client"),
+        server_name(),
+    );
+    // Poll once, then deliberately drop the suspended handshake.
+    {
+        tokio::pin!(attempt);
+        poll_fn(|cx| match attempt.as_mut().poll(cx) {
+            Poll::Pending => Poll::Ready(()),
+            Poll::Ready(_) => panic!("handshake unexpectedly finished without peer"),
+        })
+        .await;
+    }
+    let (a, _) = duplex(8192);
+    let refused = pair_as_client(
+        a,
+        &mut client,
+        &epoch,
+        fixture.trust("root"),
+        vec![fixture.certificate("client")],
+        fixture.key("client"),
+        server_name(),
+    )
+    .await;
+    assert!(matches!(refused, Err(PairingError::UsedOrRevoked)));
+}
