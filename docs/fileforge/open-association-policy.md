@@ -35,3 +35,78 @@ Le contrat de racines #98 préparé réobserve les métadonnées no-follow et l'
 ### Revalidation sur chaîne préparatoire exacte #98/#99
 
 Le 24/12/2026, reprise cloud de #98 (f424cd0b5a395766dba501d3bb0d720cf375f66a), intégration UI #99 (33f3ff315a6243f7add1d20d36bc40382fd7c08a) et prévalidation pure : 25/25 tests du domaine réussis (21 auparavant +4 refus/candidat bloqué), formatage et build tous targets du crate réussis ; #99 a également obtenu 15/15 suites frontend et build vert. Garde statique IPC P07-041 passée. Le flag module OFF, capacités, commandes IPC et associations OS ne sont pas modifiés. Publication de branche préparatoire seule : pas de preuve native d'ouverture, pas de validation/clôture du ticket, pas de PR, aucune autorisation de mutation.
+
+
+## Recette native bornée du candidat TXT — 26/12/2026
+
+Le candidat de cette branche ajoute une preuve Windows **uniquement dans les
+tests unitaires** de `fileforge::edits::association_candidate`. Il ne change
+pas les commandes Tauri, le frontend, les permissions, le registre des
+associations, ni le modèle de décision bloqué. Aucun programme externe n'est
+lancé et aucun fichier utilisateur n'est lu par cette recette.
+
+- Catalogue correspondant exactement à une sélection native de fixture ;
+  référence observée et identité du fichier issues du catalogue, aucune
+  chaîne chemin transmise par un renderer. Refus des racines volume,
+  des références étrangères et des composants ambigus.
+- Ancêtres ouverts relativement et sans suivre les liens ; les handles
+  détenus limitent les écritures/suppressions concurrentes. Vérification du
+  volume NTFS et de la chaîne d'identités connue. Le fichier ordinaire,
+  single-link, est ouvert avec lecture seulement et partage lecture seulement ;
+  remplacement à taille égale ou identité indisponible = refus.
+- Contrôle avant lecture sur la politique stricte de nom TXT. Après un
+  **accord de fixture synthétique**, qui ne représente pas encore un dialogue
+  de produit, contenu borné à 256 Kio, UTF-8 strict ; contrôles/bidi et contenu
+  invalide rejetés (tabulation et séparateurs de lignes ordinaires permis).
+  Vérification de l'identité, de la taille et du marqueur de modification
+  du handle avant/après lecture. La fonction de test ne retourne ni contenu,
+  ni chemin, ni plan d'exécution.
+- Même les données conformes donnent seulement
+  `BlockedUntilNativeAssociationProof`. Annulation, fichier actif, format
+  inconnu, taille excessive, lien multiple, fichier remplacé et racine
+  étrangère doivent refuser. Le test positif tente un handle d'écriture
+  concurrent (sans écrire), puis exige que les octets source restent intacts.
+
+Exécution Windows à vérifier par la CI de cette branche, sans résultat local
+Windows revendiqué :
+
+```sh
+cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --lib p11_013_native_
+```
+
+Quatre tests ciblés non ignorés sont attendus. La recette ne simule ni
+l'exécution d'une application associée ni un vrai dialogue utilisateur.
+Les contrôles de contenu sont limités à des données synthétiques, pas un
+scanner ni une autorisation de lecture générale.
+
+### Décision d'architecture : lancement reste bloqué
+
+La documentation Microsoft de [AssocQueryStringW](https://learn.microsoft.com/en-us/windows/win32/api/shlwapi/nf-shlwapi-assocquerystringw)
+décrit une consultation de l'association dans le registre ; cette requête
+ne fige pas la résolution ultérieure et ne garantit ni que le code visé
+est fiable ni que l'association n'a pas changé entre contrôle et invocation.
+[ASSOCSTR](https://learn.microsoft.com/en-us/windows/win32/api/shlwapi/ne-shlwapi-assocstr)
+distingue notamment les exécutables, commandes, delegates et DDE ; toutes les
+associations n'ont pas un exécutable directement attribuable.
+
+[ShellExecuteExW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shellexecuteexw)
+peut déléguer à des extensions Shell COM. Le
+[contrat SHELLEXECUTEINFOW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-shellexecuteinfow)
+prévoit que le handle de processus peut manquer, notamment lors d'une
+activation DDE. Même en conservant les verrous sur le fichier d'origine
+jusqu'au retour de l'API, ces contrats n'établissent pas que le lecteur
+effectif a ouvert les octets sélectionnés, ni que sa consommation est terminée.
+Une copie temporaire privée, hachée et non remplaçable pourrait supprimer
+certaines courses sur le fichier mais ne rend pas un handler arbitraire sûr.
+Elle demanderait en outre consentement explicite (copie de contenu),
+isolation, durée de vie et nettoyage vérifiables.
+
+**Ne pas utiliser comme repli** un shell sur un chemin, une commande lue du
+registre, un URI, un lecteur arbitraire, ou un programme système choisi
+directement sans association vérifiée. Le choix de produit à valider est
+soit une association bornée à un lecteur de confiance avec preuve d'identité
+et de consommation (échec fermé si indisponible), soit une consultation
+interne de texte (fonction distincte, qui ne satisfait pas #100). Une preuve
+de source seule n'autorise pas le passage de cette porte ni la clôture du
+ticket. Aucun changement de registre, aucune exécution d'application,
+aucun accès aux PC réels ou réseau n'a été effectué par ce travail.
