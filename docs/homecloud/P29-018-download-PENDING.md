@@ -140,3 +140,33 @@ pas ce complément journalisé. L'hôte réellement autorisé, la preuve
 indépendante de révision générique, la recette Windows physique, la
 connexion privée et le lifecycle complet restent PENDING. Aucun IPC,
 activation, changement sur le PC ou autorisation de diffusion.
+
+## Candidat : preuve indépendante de la révision (transport loopback uniquement)
+
+Un appel authentifié distinct GET `/v1/files/{id}/proof` observe la
+métadonnée committed exacte (compte, fichier, nom sûr, révision, longueur,
+SHA-256 attendu) ; ne rend aucun contenu ni chemin, grant ou réservation.
+Le GET conditionnel `/v1/files/{id}/revision/{revision}` revalide le bearer,
+la révision et les métadonnées exactes, le blob et son intégrité avant
+émission. Une révision obsolète (même taille et même nom), étrangère,
+malformée ou révoquée est refusée. L'ancien GET autorisé reste uniquement
+compatible avec ses consommateurs localement existants, sans nouvelle
+autorité. Les deux routes candidates restent sous le même accès TLS
+loopback explicite, admission, délai et no-store ; pas de LAN ni public.
+
+Le client vérifie la première réponse séparément par rapport à la sélection
+courante (id, label, taille), émet ensuite uniquement la requête conditionnelle
+et exige que le hash recalculé et celui du payload concordent avec le SHA
+de cette observation distincte. Aucune retentative automatique en cas
+de divergence. Le reçu expose la preuve observée au futur hôte natif Rust,
+pas au renderer ; elle ne vaut ni permission locale ni signature indépendante
+d'un serveur compromis. Elle est indépendante du **payload**, pas du
+serveur authentifié. Cette tranche ne sélectionne aucun runtime, n'écrit
+aucun fichier utilisateur, ne branche aucun IPC.
+
+Le constructeur de journal app-owned de production reste absent : ouvrir
+SQLite par un chemin de fixture ne constitue pas une attestation VFS/handle
+pour une capacité native de production. Pas de levée de verrou ni de
+prétention de clôture #331 ; la recette cible et le branchement du futur
+hôte demeurent séparés. Les tests de ce candidat doivent être exécutés
+sur le commit candidat exact avant fusion.

@@ -70,7 +70,7 @@ gestion du restart après orphelin : pas exposés par ces routes.
 
 Versions directes non-yank épinglées à partir de l'index officiel crates.io :
 Axum 0.8.9, Tokio 1.55.0, Tokio-rustls 0.26.6, Rustls 0.23.49 (ring),
-rustls-pemfile 2.2.0, Hyper 1.13.1, Hyper-util 0.1.22, Serde 1.0.230,
+rustls-pki-types 1.16.0, Hyper 1.13.1, Hyper-util 0.1.22, Serde 1.0.230,
 Serde-json 1.0.157. Documentation officielle :
 https://docs.rs/axum/latest/axum/extract/struct.DefaultBodyLimit.html
 https://docs.rs/tokio-rustls/latest/tokio_rustls/server/struct.TlsAcceptor.html
@@ -104,3 +104,9 @@ ignored pour le runner direct mais exécuté par son test parent. Formatage
 et diff check réussis. CLI provision exige désormais UTF-8 valide 12–128
 octets (transport login JSON). Cette preuve est de loopback, pas de LAN
 ou d'installation Windows/VPN/Docker.
+
+## Maintenance du parseur PEM (RUSTSEC-2025-0134)
+
+Le wrapper non maintenu `rustls-pemfile` est remplacé par le parseur sous-jacent officiel `rustls-pki-types` déjà verrouillé en 1.16.0. L’adaptateur conserve les catégories reconnues précédentes dans leur ordre (y compris les catégories reconnues non autorisées pour certificats/clefs, qui sont donc refusées par les consommateurs), le traitement historique des étiquettes non exposées, et retourne les erreurs de parsing à la couche de décision statique. Aucun filtre de type susceptible de masquer une clef dans un paquet de CA, aucune dérogation TLS, ni changement de limites, de lecture privée, de règles de permission ou de transport. Les contrôles chaîne, clé unique, CA maximum 4, TLS 1.3 et localhost restent identiques. La recette synthétique couvre chaîne valide, type mélangé, clef dupliquée, malformation finale et nombre excessif. Elle ne valide pas LAN, distribution ou GO.
+
+**Protection complémentaire des DER temporaires :** les types de clef de rustls-pki-types 1.16.0 implémentent `Zeroize` mais pas `Drop` automatique. Chaque section décodée est désormais enveloppée immédiatement dans un propriétaire opaque `Zeroizing<Vec<u8>>`, sans duplication ni Debug. Les sections refusées et toute première clef abandonnée sur doublon, section mélangée ou malformation finale sont effacées à leur destruction. La clef acceptée est transférée à rustls seulement après validation complète de la sélection, par déplacement de la même allocation (test d'identité du pointeur sans lecture post-libération). L'effacement des buffers internes du parseur/tls et de la clef après transfert à rustls n'est pas attesté par cette protection. Les refus et règles de parsing restent ceux de la migration précédente.

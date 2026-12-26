@@ -45,7 +45,7 @@ et du lock exact. `cargo fetch --locked --manifest-path crates/diskforge-homeclo
 | tokio-rustls 0.26.6 | `MIT OR Apache-2.0` ([paquet exact](https://crates.io/crates/tokio-rustls/0.26.6)) |
 | ring 0.17.14 | `Apache-2.0 AND ISC` ([paquet exact](https://crates.io/crates/ring/0.17.14)) ; notices `LICENSE`, `LICENSE-BoringSSL`, `LICENSE-other-bits` à conserver selon leurs conditions |
 | rustls 0.23.49 | `Apache-2.0 OR ISC OR MIT` ([paquet exact](https://crates.io/crates/rustls/0.23.49)) |
-| rustls-pemfile 2.2.0 | `Apache-2.0 OR ISC OR MIT` ([paquet exact](https://crates.io/crates/rustls-pemfile/2.2.0)) |
+| rustls-pki-types 1.16.0 | `MIT OR Apache-2.0` ([paquet exact](https://crates.io/crates/rustls-pki-types/1.16.0)) |
 | hyper 1.13.1 | `MIT` ([paquet exact](https://crates.io/crates/hyper/1.13.1)) |
 | hyper-util 0.1.22 | `MIT` ([paquet exact](https://crates.io/crates/hyper-util/0.1.22)) |
 | serde 1.0.230 | `MIT OR Apache-2.0` ([paquet exact](https://crates.io/crates/serde/1.0.230)) |

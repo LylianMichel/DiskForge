@@ -3,24 +3,52 @@
 
 use diskforge_native::{transfer, FileFilters, NativeScanState};
 use std::{
-    fs,
-    path::PathBuf,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+const MAX_FIXTURE_ATTEMPTS: usize = 64;
+static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
+
+/// Allocate an exclusively owned directory. Even if parallel Windows tests
+/// read the same clock tick, their monotonically increasing sequence differs.
+/// A colliding candidate is never opened, inspected, reused or removed.
+fn allocate_fixture(parent: &Path, stamp: u128, counter: &AtomicU64) -> io::Result<PathBuf> {
+    for _ in 0..MAX_FIXTURE_ATTEMPTS {
+        let sequence = counter
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                value.checked_add(1)
+            })
+            .map_err(|_| io::Error::other("fixture sequence exhausted"))?;
+        let path = parent.join(format!(
+            "diskforge-p07-041-{}-{stamp}-{sequence}",
+            std::process::id()
+        ));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "fixture retry bound exhausted",
+    ))
+}
 
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "diskforge-p07-041-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        let fixture = Self(path.canonicalize().unwrap());
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        // Only a successful create_dir can yield a Fixture whose Drop cleans
+        // the synthetic tree. Existing candidates never become owned.
+        let fixture = Self(allocate_fixture(&parent, stamp, &NEXT_FIXTURE).unwrap());
         fs::create_dir(fixture.0.join("scan")).unwrap();
         fs::write(
             fixture.0.join("scan").join("secret-fixture.txt"),
@@ -34,6 +62,116 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn parallel_fixture_allocation_same_timestamp_preserves_preexisting_collision() {
+    use std::{collections::HashSet, sync::Barrier};
+    struct EmptyRoot(PathBuf);
+    impl Drop for EmptyRoot {
+        fn drop(&mut self) {
+            // Deliberately nonrecursive: on failure retain synthetic evidence.
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    let parent = std::env::temp_dir().canonicalize().unwrap();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let outer = EmptyRoot(allocate_fixture(&parent, stamp, &NEXT_FIXTURE).unwrap());
+
+    // Force exactly the same timestamp and upcoming sequence for all workers.
+    // The first generated name already exists, with a sentinel created only
+    // inside this exclusively owned outer fixture. No outside path is used.
+    const WORKERS: usize = 8;
+    const FIXED_STAMP: u128 = 42;
+    let counter = AtomicU64::new(0);
+    let collision = outer.0.join(format!(
+        "diskforge-p07-041-{}-{FIXED_STAMP}-0",
+        std::process::id()
+    ));
+    fs::create_dir(&collision).unwrap();
+    let sentinel = collision.join("sentinel.txt");
+    fs::write(&sentinel, b"synthetic collision must remain untouched").unwrap();
+    let barrier = Barrier::new(WORKERS);
+    let paths = std::thread::scope(|scope| {
+        let mut threads = Vec::new();
+        for _ in 0..WORKERS {
+            threads.push(scope.spawn(|| {
+                barrier.wait();
+                allocate_fixture(&outer.0, FIXED_STAMP, &counter).unwrap()
+            }));
+        }
+        threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(paths.iter().collect::<HashSet<_>>().len(), WORKERS);
+    assert!(!paths.contains(&collision));
+    assert_eq!(counter.load(Ordering::Relaxed), WORKERS as u64 + 1);
+    assert_eq!(
+        fs::read(&sentinel).unwrap(),
+        b"synthetic collision must remain untouched"
+    );
+    assert_eq!(fs::read_dir(&collision).unwrap().count(), 1);
+    for path in paths {
+        assert_eq!(path.parent(), Some(outer.0.as_path()));
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+        fs::remove_dir(path).unwrap(); // only our successfully created empty dirs
+    }
+    assert_eq!(
+        fs::read(&sentinel).unwrap(),
+        b"synthetic collision must remain untouched"
+    );
+
+    // Noncollision failures must not retry; exhaustion must not allocate.
+    let missing_parent = outer.0.join("missing-parent");
+    let other_counter = AtomicU64::new(0);
+    let error = allocate_fixture(&missing_parent, FIXED_STAMP, &other_counter).unwrap_err();
+    assert_ne!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(other_counter.load(Ordering::Relaxed), 1);
+    let exhausted = AtomicU64::new(u64::MAX);
+    assert!(allocate_fixture(&outer.0, FIXED_STAMP, &exhausted).is_err());
+    assert_eq!(exhausted.load(Ordering::Relaxed), u64::MAX);
+
+    // Force the entire collision retry budget using ONLY test-owned empty
+    // directories inside the same outer fixture; no next beyond the bound.
+    let bound_counter = AtomicU64::new(0);
+    let reserved_stamp = FIXED_STAMP + 1;
+    let reserved = (0..MAX_FIXTURE_ATTEMPTS)
+        .map(|sequence| {
+            outer.0.join(format!(
+                "diskforge-p07-041-{}-{reserved_stamp}-{sequence}",
+                std::process::id()
+            ))
+        })
+        .collect::<Vec<_>>();
+    for path in &reserved {
+        fs::create_dir(path).unwrap();
+    }
+    let error = allocate_fixture(&outer.0, reserved_stamp, &bound_counter).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(
+        bound_counter.load(Ordering::Relaxed),
+        MAX_FIXTURE_ATTEMPTS as u64
+    );
+    assert_eq!(
+        fs::read_dir(&outer.0).unwrap().count(),
+        MAX_FIXTURE_ATTEMPTS + 1
+    );
+    for path in reserved {
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+        fs::remove_dir(path).unwrap();
+    }
+
+    // Cleanup only this test-created collision sentinel and its own directory.
+    fs::remove_file(sentinel).unwrap();
+    fs::remove_dir(collision).unwrap();
+    assert_eq!(fs::read_dir(&outer.0).unwrap().count(), 0);
+    fs::remove_dir(&outer.0).unwrap();
+    println!("P07-041_PARALLEL_FIXTURE_COLLISION_REFUSED_PASS");
 }
 
 #[test]

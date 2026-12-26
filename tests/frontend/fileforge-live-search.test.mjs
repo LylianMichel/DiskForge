@@ -5,9 +5,20 @@ import { createServer } from "vite";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 
+// react-dom is imported before JSDOM creates a window, so its legacy input
+// event fallback may use attachEvent/detachEvent when an input gets focus.
+// Bridge those legacy registrations to the fixture DOM event API only.
+function installInputFocusShim(dom){
+  Object.defineProperties(dom.window.HTMLElement.prototype,{
+    attachEvent:{configurable:true,value(name,listener){this.addEventListener(name.slice(2),listener);}},
+    detachEvent:{configurable:true,value(name,listener){this.removeEventListener(name.slice(2),listener);}},
+  });
+}
+
 test("Recherche FileForge native : opt-in, même scan, exclusions révisent le scope et effacement",async()=>{
   const dom=new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>",{url:"http://localhost/#/explorateur"});
   for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"]) Object.defineProperty(globalThis,name,{value:dom.window[name], configurable:true});
+  installInputFocusShim(dom);
   globalThis.IS_REACT_ACT_ENVIRONMENT=true;
   const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
   let reactRoot, revision=1, excluded=false, enableCalls=0, queryCalls=[], jobIds=[], directoryCalls=0, cleared=0;
@@ -77,6 +88,7 @@ test("Recherche FileForge native : opt-in, même scan, exclusions révisent le s
 test("Recherche native : annulation exacte, réponse tardive ignorée et nouvelle recherche",async()=>{
   const dom=new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>",{url:"http://localhost"});
   for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"]) Object.defineProperty(globalThis,name,{value:dom.window[name], configurable:true});
+  installInputFocusShim(dom);
   globalThis.IS_REACT_ACT_ENVIRONMENT=true;
   const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
   let reactRoot, finishQuery, acknowledge, requests=[], cancelCalls=[];
@@ -108,6 +120,7 @@ test("Recherche native : annulation exacte, réponse tardive ignorée et nouvell
     assert.equal(requests[0][1],1);
     assert.ok(document.body.textContent.includes("récursives en cours"));
     assert.equal(button("Rechercher dans le scan").disabled,true);
+    button("Annuler la recherche").focus();
     await click("Annuler la recherche");
     assert.deepEqual(cancelCalls,[[scope,1]]);
     assert.equal(button("Annuler la recherche").disabled,true);
@@ -119,6 +132,7 @@ test("Recherche native : annulation exacte, réponse tardive ignorée et nouvell
     assert.equal(button("Rechercher dans le scan").disabled,true);
     await act(async()=>acknowledge());
     assert.ok(document.body.textContent.includes("Recherche annulée"));
+    assert.ok(document.activeElement===document.querySelector('input[name="term"]'),"cancel must leave keyboard focus inside the search");
     assert.equal(button("Rechercher dans le scan").disabled,false);
     await submit();
     assert.equal(requests[1][1],2);
@@ -146,5 +160,66 @@ test("Recherche native : annulation exacte, réponse tardive ignorée et nouvell
     await act(async()=>oldLate(response(99,"X:/fixture/stale-adapter.txt")));
     assert.ok(button("Activer la recherche FileForge"));
     assert.ok(!document.body.textContent.includes("stale-adapter.txt"));
+  }finally{if(reactRoot)await act(async()=>reactRoot.unmount());await server.close();dom.window.close();}
+});
+
+test("Recherche native : focus pagination, réponse vide ou erreur, et absence de reprise automatique",async()=>{
+  const dom=new JSDOM("<!doctype html><div id='root'></div>",{url:"http://localhost/"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])
+    Object.defineProperty(globalThis,name,{value:dom.window[name], configurable:true});
+  installInputFocusShim(dom);
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  let reactRoot,finishNext,requests=[],clearCalls=0;
+  const scope={root_id:"root-12",scan_id:7,revision:1};
+  const scan={scan_id:7,status:"completed",complete:true,cached:false};
+  const response=(page,total,files)=>({scope,page:{scan_id:7,total,page,page_size:100,files}});
+  const file=path=>({path,size:1,mtime:null});
+  const first=Array.from({length:100},(_,i)=>file("X:/fixture/"+i+".txt"));
+  const adapter={
+    async enable(){return scope;},
+    query(request,id){
+      requests.push([request,id]);
+      if(id===1)return Promise.resolve(response(0,101,first));
+      if(id===2)return new Promise(resolve=>{finishNext=resolve;});
+      if(id===3)return Promise.reject(Error("fixture scan obsolete"));
+      return Promise.resolve(response(0,0,[]));
+    },
+    cancel:async()=>{throw Error("Unexpected cancel");},
+    clear:async()=>{clearCalls++;}
+  };
+  const button=label=>[...document.querySelectorAll("button")].find(b=>b.textContent.includes(label));
+  const click=async label=>{const b=button(label);assert.ok(b,label);assert.equal(b.disabled,false);await act(async()=>b.click());};
+  const submit=async()=>await act(async()=>document.querySelector("form").dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
+  try{
+    const {NativeFileForgeSearch}=await server.ssrLoadModule("/src/stitch/NativeFileForgeSearch.tsx");
+    reactRoot=createRoot(document.getElementById("root"));
+    await act(async()=>reactRoot.render(React.createElement(NativeFileForgeSearch,{api:adapter,rootId:scope.root_id,report:scan})));
+    await click("Activer la recherche FileForge");await submit();
+    const term=document.querySelector('input[name="term"]'),sort=document.querySelector('select[name="sort"]');
+    assert.match(document.body.textContent,/101 fichier\(s\)/);
+    button("Résultats suivants").focus();
+    await click("Résultats suivants");
+    assert.ok(document.activeElement===term,"a pending page must not leave focus on a removed button");
+    assert.equal(document.querySelector("table"),null,"old result immediately hidden");
+    assert.equal(button("Rechercher dans le scan").disabled,true);
+    // User moves to a different form control while native query is pending.
+    sort.focus();
+    await act(async()=>finishNext(response(1,101,[file("X:/fixture/page2.txt")])));
+    assert.ok(document.activeElement===sort,"late result must not steal user focus");
+    assert.match(document.body.textContent,/page2\.txt/);
+    button("Résultats précédents").focus();
+    await click("Résultats précédents");
+    assert.ok(document.activeElement===term,"failed pagination retains focus in form");
+    assert.match(document.querySelector('[role="alert"]').textContent,/Recherche indisponible/);
+    assert.doesNotMatch(document.body.textContent,/page2\.txt/);
+    assert.equal(document.querySelector("table"),null);
+    assert.deepEqual(requests.map(([r,id])=>[r.page,id]),[[0,1],[1,2],[0,3]]);
+    await submit();
+    assert.match(document.body.textContent,/Aucun résultat sur cette page/);
+    assert.equal(document.querySelector('[role="alert"]'),null);
+    assert.equal(button("Résultats suivants").disabled,true);
+    assert.equal(requests.length,4);
+    assert.equal(clearCalls,0);
   }finally{if(reactRoot)await act(async()=>reactRoot.unmount());await server.close();dom.window.close();}
 });
