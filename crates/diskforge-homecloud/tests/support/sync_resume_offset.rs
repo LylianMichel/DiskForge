@@ -88,8 +88,7 @@ impl Checkpoint {
                 return Err(Failure::Binding);
             }
             let retained = &self.prefix[end..end_next];
-            if digest(retained) != block.digest_label
-                || retained != &observed_source[end..end_next]
+            if digest(retained) != block.digest_label || retained != &observed_source[end..end_next]
             {
                 return Err(Failure::BlockHash);
             }
@@ -150,7 +149,13 @@ async fn segment_receive<S: AsyncRead + AsyncWrite + Unpin>(
     read_fixed(&mut tls, &mut mac).await?;
     verify_tag(&key, b"sender", transcript, b"", &mac)?;
     let ready = tag(&key, b"ready-request", transcript, b"");
-    let decision = check_grant(policy, checkpoint.binding, checkpoint.scope, current_scope, ready)?;
+    let decision = check_grant(
+        policy,
+        checkpoint.binding,
+        checkpoint.scope,
+        current_scope,
+        ready,
+    )?;
     // Reconstruct bookkeeping from independently rehashed contiguous prefix
     // only after the current grant. The prior ledger gives no authority.
     for block in &plan.blocks[..start] {
@@ -177,7 +182,13 @@ async fn segment_receive<S: AsyncRead + AsyncWrite + Unpin>(
         let nonce: [u8; 32] = frame[16..].try_into().unwrap();
         verify_tag(&key, b"block-request", transcript, &frame[..16], &nonce)
             .map_err(|_| Failure::Replay)?;
-        let decision = check_grant(policy, checkpoint.binding, checkpoint.scope, current_scope, nonce)?;
+        let decision = check_grant(
+            policy,
+            checkpoint.binding,
+            checkpoint.scope,
+            current_scope,
+            nonce,
+        )?;
         write_fixed(&mut tls, &tag(&key, b"block-ack", transcript, &frame)).await?;
 
         audit.first_offset.get_or_insert(block.offset);
@@ -185,7 +196,10 @@ async fn segment_receive<S: AsyncRead + AsyncWrite + Unpin>(
         let mut remaining = block.size_bytes;
         while remaining != 0 {
             let bound = remaining.min(CHUNK as u64) as usize;
-            let count = tls.read(&mut buffer[..bound]).await.map_err(|_| Failure::Interrupted)?;
+            let count = tls
+                .read(&mut buffer[..bound])
+                .await
+                .map_err(|_| Failure::Interrupted)?;
             if count == 0 {
                 return Err(Failure::Truncated);
             }
@@ -217,7 +231,12 @@ async fn segment_receive<S: AsyncRead + AsyncWrite + Unpin>(
         whole.update(candidate.as_slice());
     }
     let mut extra = [0; 1];
-    if tls.read(&mut extra).await.map_err(|_| Failure::Interrupted)? != 0 {
+    if tls
+        .read(&mut extra)
+        .await
+        .map_err(|_| Failure::Interrupted)?
+        != 0
+    {
         return Err(Failure::Suffix);
     }
     if !ledger.complete()
@@ -298,9 +317,13 @@ async fn attempt(
     if !owner_confirmed {
         return Err(Failure::Grant(Refusal::OwnerConfirmationRequired));
     }
-    let (start, whole, ledger) = checkpoint.rehash(plan, source, observed_identity, current_scope)?;
+    let (start, whole, ledger) =
+        checkpoint.rehash(plan, source, observed_identity, current_scope)?;
     let session_nonce = fresh_pair_nonce().map_err(|_| Failure::Binding)?;
-    if session_nonce == checkpoint.nonce || session_nonce == checkpoint.binding.pairing_nonce || checkpoint.last_session == Some(session_nonce) {
+    if session_nonce == checkpoint.nonce
+        || session_nonce == checkpoint.binding.pairing_nonce
+        || checkpoint.last_session == Some(session_nonce)
+    {
         return Err(Failure::Binding);
     }
     checkpoint.last_session = Some(session_nonce);
@@ -320,14 +343,24 @@ async fn attempt(
     client.enable_early_data = false;
     client.resumption = rustls::client::Resumption::disabled();
     let verifier = WebPkiClientVerifier::builder_with_provider(
-        Arc::new(fixture.trust("root")), provider.clone()
-    ).build().map_err(|_| Failure::Tls)?;
-    let server_identity = if fault == SegmentFault::WrongPin { "server-alt" } else { "server" };
+        Arc::new(fixture.trust("root")),
+        provider.clone(),
+    )
+    .build()
+    .map_err(|_| Failure::Tls)?;
+    let server_identity = if fault == SegmentFault::WrongPin {
+        "server-alt"
+    } else {
+        "server"
+    };
     let mut server = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|_| Failure::Tls)?
         .with_client_cert_verifier(verifier)
-        .with_single_cert(vec![fixture.certificate(server_identity)], fixture.key(server_identity))
+        .with_single_cert(
+            vec![fixture.certificate(server_identity)],
+            fixture.key(server_identity),
+        )
         .map_err(|_| Failure::Tls)?;
     server.alpn_protocols = vec![RESUME_ALPN.to_vec()];
     server.max_early_data_size = 0;
@@ -338,13 +371,21 @@ async fn attempt(
             TlsConnector::from(Arc::new(client)).connect(server_name(), a),
             TlsAcceptor::from(Arc::new(server)).accept(b)
         )
-    }).await.map_err(|_| Failure::Tls)?;
+    })
+    .await
+    .map_err(|_| Failure::Tls)?;
     let client = client.map_err(|_| Failure::Tls)?;
     let server = server.map_err(|_| Failure::Tls)?;
     let cc = client.get_ref().1;
     let sc = server.get_ref().1;
-    let client_pin = cc.peer_certificates().and_then(|certs| certs.first()).map(leaf_fingerprint);
-    let server_pin = sc.peer_certificates().and_then(|certs| certs.first()).map(leaf_fingerprint);
+    let client_pin = cc
+        .peer_certificates()
+        .and_then(|certs| certs.first())
+        .map(leaf_fingerprint);
+    let server_pin = sc
+        .peer_certificates()
+        .and_then(|certs| certs.first())
+        .map(leaf_fingerprint);
     if client_pin != Some(checkpoint.binding.peer_pin)
         || server_pin != Some(checkpoint.binding.local_pin)
         || cc.protocol_version() != Some(ProtocolVersion::TLSv1_3)
@@ -354,20 +395,47 @@ async fn attempt(
     {
         return Err(Failure::Binding);
     }
-    let ckey = Zeroizing::new(cc.export_keying_material([0; 32], RESUME_EXPORTER, Some(&transcript))
-        .map_err(|_| Failure::Binding)?);
-    let skey = Zeroizing::new(sc.export_keying_material([0; 32], RESUME_EXPORTER, Some(&transcript))
-        .map_err(|_| Failure::Binding)?);
+    let ckey = Zeroizing::new(
+        cc.export_keying_material([0; 32], RESUME_EXPORTER, Some(&transcript))
+            .map_err(|_| Failure::Binding)?,
+    );
+    let skey = Zeroizing::new(
+        sc.export_keying_material([0; 32], RESUME_EXPORTER, Some(&transcript))
+            .map_err(|_| Failure::Binding)?,
+    );
     let (received, sent) = timeout(Duration::from_secs(8), async {
         tokio::join!(
-            segment_receive(client,hmac::Key::new(hmac::HMAC_SHA256, &ckey[..]),&transcript,
-                current_scope,policy,plan,checkpoint,start,whole,ledger,rx),
-            segment_send(server,hmac::Key::new(hmac::HMAC_SHA256, &skey[..]),&transcript,
-                plan,source,start,fault,tx)
+            segment_receive(
+                client,
+                hmac::Key::new(hmac::HMAC_SHA256, &ckey[..]),
+                &transcript,
+                current_scope,
+                policy,
+                plan,
+                checkpoint,
+                start,
+                whole,
+                ledger,
+                rx
+            ),
+            segment_send(
+                server,
+                hmac::Key::new(hmac::HMAC_SHA256, &skey[..]),
+                &transcript,
+                plan,
+                source,
+                start,
+                fault,
+                tx
+            )
         )
-    }).await.map_err(|_| Failure::Interrupted)?;
-    if matches!(received, Err(Failure::Interrupted)) && sent.is_ok()
-        && fault == SegmentFault::CutMidSecond && !checkpoint.prefix.is_empty()
+    })
+    .await
+    .map_err(|_| Failure::Interrupted)?;
+    if matches!(received, Err(Failure::Interrupted))
+        && sent.is_ok()
+        && fault == SegmentFault::CutMidSecond
+        && !checkpoint.prefix.is_empty()
     {
         checkpoint.status = Status::Interrupted;
         return Err(Failure::Interrupted);
@@ -400,22 +468,45 @@ async fn interrupted_scenario_with_ttl(ttl: Duration) -> Scenario {
     let pair_nonce = fresh_pair_nonce().unwrap();
     let (binding, receipt, _) = grant_receipts(&fixture, pair_nonce, "server").await;
     let scope = scope();
-    let owner = OwnerApproval::from_owner_confirmation(binding, scope, EPOCH, scope.maximum,
-        ttl, true).unwrap();
+    let owner =
+        OwnerApproval::from_owner_confirmation(binding, scope, EPOCH, scope.maximum, ttl, true)
+            .unwrap();
     let mut policy = GrantPolicy::new(EPOCH).unwrap();
     policy.register(receipt, owner, scope).unwrap();
     let mut checkpoint = Checkpoint::new(binding, scope, &plan);
     let mut rx = SegmentAudit::default();
     let mut tx = SegmentAudit::default();
-    assert_eq!(attempt(&fixture,&plan,&source,IDENTITY,scope,true,&mut checkpoint,&mut policy,
-        SegmentFault::CutMidSecond,&mut rx,&mut tx).await, Err(Failure::Interrupted));
+    assert_eq!(
+        attempt(
+            &fixture,
+            &plan,
+            &source,
+            IDENTITY,
+            scope,
+            true,
+            &mut checkpoint,
+            &mut policy,
+            SegmentFault::CutMidSecond,
+            &mut rx,
+            &mut tx
+        )
+        .await,
+        Err(Failure::Interrupted)
+    );
     assert_eq!(checkpoint.status, Status::Interrupted);
     assert_eq!(checkpoint.prefix.len(), WIRE_BLOCK);
     assert_eq!(checkpoint.prefix.as_slice(), &source[..WIRE_BLOCK]);
     assert_eq!(tx.sent, WIRE_BLOCK as u64 + 17);
     assert_eq!(rx.received, tx.sent);
     assert_eq!(rx.first_offset, Some(0));
-    Scenario {fixture,source,plan,checkpoint,policy,old_challenge:tx.sender_challenge.unwrap()}
+    Scenario {
+        fixture,
+        source,
+        plan,
+        checkpoint,
+        policy,
+        old_challenge: tx.sender_challenge.unwrap(),
+    }
 }
 
 #[tokio::test]
@@ -423,8 +514,21 @@ async fn p14_024_actual_mtls_verified_offset_continuation() {
     let mut s = interrupted_scenario().await;
     let mut rx = SegmentAudit::default();
     let mut tx = SegmentAudit::default();
-    attempt(&s.fixture,&s.plan,&s.source,IDENTITY,scope(),true,&mut s.checkpoint,&mut s.policy,
-        SegmentFault::None,&mut rx,&mut tx).await.unwrap();
+    attempt(
+        &s.fixture,
+        &s.plan,
+        &s.source,
+        IDENTITY,
+        scope(),
+        true,
+        &mut s.checkpoint,
+        &mut s.policy,
+        SegmentFault::None,
+        &mut rx,
+        &mut tx,
+    )
+    .await
+    .unwrap();
     assert_eq!(s.checkpoint.status, Status::Complete);
     assert_eq!(s.checkpoint.prefix.as_slice(), s.source.as_slice());
     assert_eq!(rx.first_offset, Some(WIRE_BLOCK as u64));
@@ -435,8 +539,23 @@ async fn p14_024_actual_mtls_verified_offset_continuation() {
     // Completed checkpoint cannot authorize another segment.
     let mut rx = SegmentAudit::default();
     let mut tx = SegmentAudit::default();
-    assert_eq!(attempt(&s.fixture,&s.plan,&s.source,IDENTITY,scope(),true,&mut s.checkpoint,&mut s.policy,
-        SegmentFault::None,&mut rx,&mut tx).await, Err(Failure::Binding));
+    assert_eq!(
+        attempt(
+            &s.fixture,
+            &s.plan,
+            &s.source,
+            IDENTITY,
+            scope(),
+            true,
+            &mut s.checkpoint,
+            &mut s.policy,
+            SegmentFault::None,
+            &mut rx,
+            &mut tx
+        )
+        .await,
+        Err(Failure::Binding)
+    );
     assert_eq!(rx.received, 0);
     assert_eq!(tx.sent, 0);
 }
@@ -450,25 +569,76 @@ async fn p14_024_verified_offset_resume_refuses_changed_state_and_revocation() {
         let mut owner = true;
         let mut fault = SegmentFault::None;
         let expected = match case {
-            0 => { s.checkpoint.prefix[0] ^= 1; Failure::BlockHash }
-            1 => { s.plan.quota = s.plan.total - 1; Failure::Plan(BlockError::Quota) }
-            2 => { identity.version += 1; Failure::Binding }
-            3 => { observed_scope.directory_generation += 1; Failure::Binding }
-            4 => { owner = false; Failure::Grant(Refusal::OwnerConfirmationRequired) }
-            5 => { s.policy.revoke(s.checkpoint.binding.pairing_nonce).unwrap(); Failure::Grant(Refusal::RevokedOrUnknown) }
-            6 => { s.policy.advance_epoch(EPOCH + 1).unwrap(); Failure::Grant(Refusal::StaleEpoch) }
-            7 => { fault = SegmentFault::WrongPin; Failure::Binding }
-            8 => { fault = SegmentFault::ReplayChallenge(s.old_challenge); Failure::Binding }
-            9 => { s.source[0] ^= 1; Failure::Binding }
-            10 => { s.plan.quota += 1; Failure::Binding }
-            11 => { s.checkpoint.prefix.pop(); Failure::Binding }
+            0 => {
+                s.checkpoint.prefix[0] ^= 1;
+                Failure::BlockHash
+            }
+            1 => {
+                s.plan.quota = s.plan.total - 1;
+                Failure::Plan(BlockError::Quota)
+            }
+            2 => {
+                identity.version += 1;
+                Failure::Binding
+            }
+            3 => {
+                observed_scope.directory_generation += 1;
+                Failure::Binding
+            }
+            4 => {
+                owner = false;
+                Failure::Grant(Refusal::OwnerConfirmationRequired)
+            }
+            5 => {
+                s.policy.revoke(s.checkpoint.binding.pairing_nonce).unwrap();
+                Failure::Grant(Refusal::RevokedOrUnknown)
+            }
+            6 => {
+                s.policy.advance_epoch(EPOCH + 1).unwrap();
+                Failure::Grant(Refusal::StaleEpoch)
+            }
+            7 => {
+                fault = SegmentFault::WrongPin;
+                Failure::Binding
+            }
+            8 => {
+                fault = SegmentFault::ReplayChallenge(s.old_challenge);
+                Failure::Binding
+            }
+            9 => {
+                s.source[0] ^= 1;
+                Failure::Binding
+            }
+            10 => {
+                s.plan.quota += 1;
+                Failure::Binding
+            }
+            11 => {
+                s.checkpoint.prefix.pop();
+                Failure::Binding
+            }
             _ => unreachable!(),
         };
         let prefix_before = s.checkpoint.prefix.len();
         let mut rx = SegmentAudit::default();
         let mut tx = SegmentAudit::default();
-        assert_eq!(attempt(&s.fixture,&s.plan,&s.source,identity,observed_scope,owner,
-            &mut s.checkpoint,&mut s.policy,fault,&mut rx,&mut tx).await, Err(expected));
+        assert_eq!(
+            attempt(
+                &s.fixture,
+                &s.plan,
+                &s.source,
+                identity,
+                observed_scope,
+                owner,
+                &mut s.checkpoint,
+                &mut s.policy,
+                fault,
+                &mut rx,
+                &mut tx
+            )
+            .await,
+            Err(expected)
+        );
         assert_eq!(s.checkpoint.status, Status::Sealed);
         assert_eq!(rx.received, 0);
         assert_eq!(tx.sent, 0);
@@ -477,8 +647,23 @@ async fn p14_024_verified_offset_resume_refuses_changed_state_and_revocation() {
     let mut s = interrupted_scenario().await;
     let mut rx = SegmentAudit::default();
     let mut tx = SegmentAudit::default();
-    assert_eq!(attempt(&s.fixture,&s.plan,&s.source,IDENTITY,scope(),true,&mut s.checkpoint,
-        &mut s.policy,SegmentFault::Corrupt,&mut rx,&mut tx).await, Err(Failure::BlockHash));
+    assert_eq!(
+        attempt(
+            &s.fixture,
+            &s.plan,
+            &s.source,
+            IDENTITY,
+            scope(),
+            true,
+            &mut s.checkpoint,
+            &mut s.policy,
+            SegmentFault::Corrupt,
+            &mut rx,
+            &mut tx
+        )
+        .await,
+        Err(Failure::BlockHash)
+    );
     assert_eq!(s.checkpoint.status, Status::Sealed);
     assert_eq!(s.checkpoint.prefix.len(), WIRE_BLOCK);
     assert_eq!(rx.first_offset, Some(WIRE_BLOCK as u64));
@@ -491,9 +676,23 @@ async fn p14_024_verified_offset_resume_expired_grant_reads_nothing() {
     tokio::time::sleep(ttl).await;
     let mut rx = SegmentAudit::default();
     let mut tx = SegmentAudit::default();
-    assert_eq!(attempt(&s.fixture,&s.plan,&s.source,IDENTITY,scope(),true,&mut s.checkpoint,
-        &mut s.policy,SegmentFault::None,&mut rx,&mut tx).await,
-        Err(Failure::Grant(Refusal::Expired)));
+    assert_eq!(
+        attempt(
+            &s.fixture,
+            &s.plan,
+            &s.source,
+            IDENTITY,
+            scope(),
+            true,
+            &mut s.checkpoint,
+            &mut s.policy,
+            SegmentFault::None,
+            &mut rx,
+            &mut tx
+        )
+        .await,
+        Err(Failure::Grant(Refusal::Expired))
+    );
     assert_eq!(s.checkpoint.status, Status::Sealed);
     assert_eq!(rx.received, 0);
     assert_eq!(tx.sent, 0);
