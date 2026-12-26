@@ -367,3 +367,73 @@ fn p14_023_verified_input_cancel_and_late_collision_never_overwrite() {
     assert!(rows[0].error.is_some());
     assert!(rows[0].partial_name.is_some());
 }
+
+#[test]
+fn p14_024_fresh_verified_retry_preserves_old_partial_and_source() {
+    let mut original = vec![b'a'; FIXTURE_MAX_BLOCK_BYTES as usize];
+    original.extend_from_slice(b"fresh retry tail");
+    let source = source_fixture(&original);
+    let observed = source.dir().read(SOURCE).unwrap();
+    let expected = Expected::from_source(&observed);
+
+    let abandoned = Fixture::new();
+    let abandoned_journal = Fixture::new();
+    let abandoned_path = abandoned_journal.0.join("homecloud-restore-journal.sqlite3");
+    let journal = journal::RemoteRestoreJournal::fixture_create_new(&abandoned_path).unwrap();
+    let cancel = CancellationToken::default();
+    let checked = expected
+        .verify(&original, OWNER_ELIGIBLE, true, &cancel)
+        .unwrap();
+    let dir = abandoned.dir();
+    assert!(matches!(
+        publish(checked, &abandoned, &journal, &cancel, || {
+            if dir
+                .symlink_metadata(PART_NAME)
+                .is_ok_and(|meta| meta.len() >= BLOCK_BYTES as u64)
+            {
+                cancel.cancel();
+            }
+            true
+        }),
+        Err(RestoreFailure::OutcomeUnconfirmed)
+    ));
+    let old_partial = dir.read(PART_NAME).unwrap();
+    assert!(!old_partial.is_empty() && old_partial.len() < original.len());
+    assert_eq!(old_partial, original[..old_partial.len()]);
+    assert!(dir.symlink_metadata(OUTPUT).is_err());
+    drop(journal);
+
+    // Independent owner confirmation and fresh fixture plan. No reuse of,
+    // cleanup of, or authorization from the abandoned partial.
+    let retry = Fixture::new();
+    let retry_journal = Fixture::new();
+    assert_empty(&retry);
+    assert_empty(&retry_journal);
+    let cancel = CancellationToken::default();
+    let retry_bytes = source.dir().read(SOURCE).unwrap();
+    let checked = expected
+        .verify(&retry_bytes, OWNER_ELIGIBLE, true, &cancel)
+        .unwrap();
+    let retry_path = retry_journal.0.join("homecloud-restore-journal.sqlite3");
+    let journal = journal::RemoteRestoreJournal::fixture_create_new(&retry_path).unwrap();
+    let receipt = publish(checked, &retry, &journal, &cancel, || true).unwrap();
+    assert_eq!(receipt.size_bytes, original.len() as u64);
+    let published = retry.dir().read(OUTPUT).unwrap();
+    assert_eq!(published, original);
+    assert_eq!(digest(&published), expected.whole);
+    assert!(retry.dir().symlink_metadata(PART_NAME).is_err());
+    assert_eq!(dir.read(PART_NAME).unwrap(), old_partial);
+    assert!(dir.symlink_metadata(OUTPUT).is_err());
+    assert_source(&source, &original);
+    drop(journal);
+
+    let old_rows = journal::RemoteRestoreJournal::fixture_read_rows(&abandoned_path).unwrap();
+    let new_rows = journal::RemoteRestoreJournal::fixture_read_rows(&retry_path).unwrap();
+    assert_eq!(old_rows.len(), 1);
+    assert_ne!(old_rows[0].status, "published");
+    assert!(old_rows[0].partial_name.is_some());
+    assert_eq!(new_rows.len(), 1);
+    assert_eq!(new_rows[0].status, "published");
+    assert_eq!(new_rows[0].copied_bytes, original.len() as u64);
+    assert!(new_rows[0].partial_name.is_none());
+}

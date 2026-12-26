@@ -79,6 +79,7 @@ enum Fault {
     WrongFinal,
     Replay,
     Interrupted,
+    InterruptedAfterVerifiedBlock,
     Cancel,
 }
 
@@ -450,7 +451,9 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
             tls.shutdown().await.map_err(|_| Failure::Interrupted)?;
             return Ok(());
         }
-        if fault == Fault::Interrupted {
+        if fault == Fault::Interrupted
+            || (fault == Fault::InterruptedAfterVerifiedBlock && block.offset != 0)
+        {
             // Drop this synthetic TLS duplex without close_notify.
             return Ok(());
         }
@@ -711,4 +714,51 @@ async fn p14_022_actual_mtls_refuses_quota_scope_replay_digest_and_interruption(
             assert_eq!(audit.accepted_bytes, 0);
         }
     }
+}
+
+#[tokio::test]
+async fn p14_024_actual_mtls_fresh_retry_after_first_verified_block() {
+    let fixture = Fixture::new();
+    let mut source = vec![b'a'; FIXTURE_MAX_BLOCK_BYTES as usize];
+    source.extend_from_slice(b"fresh retry tail");
+    let plan = Plan::from_source(
+        &source,
+        FIXTURE_MAX_BLOCK_BYTES as usize,
+        source.len() as u64,
+    );
+
+    let mut denied = Audit::default();
+    assert!(matches!(
+        run(&fixture, &plan, &source, Fault::NoOwner, &mut denied).await,
+        Err(Failure::Grant(Refusal::RevokedOrUnknown))
+    ));
+    assert_eq!(denied.payload_reads, 0);
+    assert_eq!(denied.accepted_bytes, 0);
+
+    let mut interrupted = Audit::default();
+    assert!(matches!(
+        run(
+            &fixture,
+            &plan,
+            &source,
+            Fault::InterruptedAfterVerifiedBlock,
+            &mut interrupted,
+        )
+        .await,
+        Err(Failure::Interrupted)
+    ));
+    assert_eq!(interrupted.accepted_bytes, FIXTURE_MAX_BLOCK_BYTES);
+    assert!(interrupted.payload_reads > 0);
+
+    // Independent pairing receipt, approval, exporter nonce and ledger.
+    // Retry from byte zero, not persisted continuation or offset resume.
+    let mut retry = Audit::default();
+    let proof = run(&fixture, &plan, &source, Fault::None, &mut retry)
+        .await
+        .unwrap();
+    // run validates each block and the independent final SHA-256,
+    // with an exact EOF and successful sender before returning proof.
+    assert_eq!(proof.bytes, source.len() as u64);
+    assert_eq!(retry.accepted_bytes, source.len() as u64);
+    assert!(retry.payload_reads >= 2);
 }
