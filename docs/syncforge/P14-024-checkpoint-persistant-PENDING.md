@@ -78,3 +78,45 @@ retry, ni test LAN réel ou garantie d'absence de race interprocessus.
 #162 reste **NO-GO** ; validation cible DEV, protocole de reprise réel
 et #163 (frontière native d'autorité) restent distincts. Pas de clôture,
 tag ou annonce de version.
+
+## Complément : fin brutale du processus avant et après le reçu
+
+La recette distincte utilise trois enfants réels du binaire de tests,
+sur des dossiers temporaires privés avec les octets artificiels connus.
+Le parent attend un marqueur contenant le PID de son enfant et le point
+exact atteint (délai borné), puis termine **uniquement ce processus via
+son handle** sans sortie gracieuse. Aucun failpoint de production, accès
+à la machine de l'utilisateur, ou interruption du système.
+
+* **Avant le commit SQLite :** l'enfant écrit un bloc fictif complet et
+  synchronise réellement le partiel. Il réutilise `observe()` et la requête
+  SQL CAS du checkpoint dans une transaction de fixture volontairement
+  non commitée. `cache_flush()` force les pages modifiées vers le VFS,
+  puis l'enfant reste vivant jusqu'à sa terminaison. Le parent distingue
+  les octets de DB sur disque modifiés et le journal rollback non vide
+  avant de rouvrir SQLite. Le reçu précédent doit être retrouvé intact ;
+  ses octets en trop et une génération inventée sont refusés. Une
+  nouvelle relecture historique explicite (pas une nouvelle autorisation)
+  ne peut avancer que sur le plan indépendant et le reçu exact ; le
+  changement d'epoch et le rejeu sont refusés.
+* **Après commit :** la vraie méthode privée `checkpoint()` réussit et
+  l'enfant est terminé sans fermer proprement sa connexion. La nouvelle
+  génération doit subsister, l'ancienne et un pin modifié sont refusés.
+  La consommation du reçu est unique et terminale.
+* **Après fsync de contenu corrompu :** aucun reçu nouveau n'est écrit ;
+  l'ancien reçu et l'avance historique sont tous deux refusés, et le
+  partiel incorrect est conservé sans troncature ni publication.
+
+Le premier cas exerce les primitives réelles SQLite et la logique
+d'observation de #583, mais ne prétend pas injecter le crash au milieu de
+la méthode de production. Il faut constater les trois résultats sur le
+CI du SHA exact. Ils ne simulent ni une coupure d'alimentation ni un
+stockage physique défectueux. Une restauration cohérente de **toute** la
+DB et du partiel à un instant antérieur par le même utilisateur reste
+indiscernable du véritable état antérieur si le seul compteur vient de
+la DB : un ancrage monotone indépendant et protégé côté propriétaire,
+ou une autorité distante authentifiée connaissant la génération minimale,
+reste indispensable. Un hash de la DB conservé à côté de la DB ne serait
+pas cet ancrage. Aucun état de preuve ne devient un droit de reprendre ;
+la reprise réelle avec consentement/autorité fraîche et la cible DEV
+restent NO-GO.
