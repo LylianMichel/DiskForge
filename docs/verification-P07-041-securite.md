@@ -291,3 +291,67 @@ environnements prééquipés ; le jeton du runner ARM64 était admin.
 Ils ne valident pas Windows vierge, un compte standard, le redémarrage
 système ou une restauration utilisateur réelle. Aucun tag ni release
 n'en découle. #42 reste ouvert.
+
+## Recette et audit élargis — 26/12/2026, 10 h 35 CET
+
+Référence `66381084aa35bef851c34aa1a91a9f91447baa85` (fusion #557).
+Les sept lockfiles sont inchangés par rapport aux SHA-256 du tableau
+ci-dessus (7/7). Les résultats ci-dessous complètent, mais ne remplacent
+pas, les recettes antérieures et les conditions de décision stable.
+
+- **Export et restauration Windows x64 réels.** Le candidat portable
+  `1dd0aab231878ace79c0b2ea8022d2c238cab6cc` de la PR #556 a copié
+  une source synthétique de 33 octets vers un dossier de test vide.
+  Le rapport JSON (149 octets) a été relu indépendamment : champs
+  `schema,id,operation,total_bytes,copied_bytes,status,updated_at_unix,restore_candidate` ;
+  aucun chemin, nom de fichier ou hash de la fixture. La restauration
+  explicite à partir de la copie a créé un troisième fichier dans un
+  autre dossier de test vide ; les trois fichiers font 33 octets et
+  leurs SHA-256 concordent. Aucune donnée personnelle, aucun écrasement,
+  aucune suppression ou accès réseau. Preuve complémentaire :
+  [commentaire #41](https://github.com/LylianMichel/DiskForge/issues/41#issuecomment-8089372849).
+  Elle ne démontre ni déplacement littéral (#39), ni restauration après
+  coupure électrique, ni confidentialité exhaustive de tous les exports.
+- **Historique Git public.** Clone miroir des références annoncées :
+  671 références (332 branches, 339 références de PR), 918 commits,
+  744 chemins historiques distincts, 1793 blobs uniques (1777 texte,
+  16 binaires), 20 804 306 octets traités, aucun blob au-dessus de la
+  limite. Heuristiques sur les octets de chaque blob (marqueurs PEM,
+  formats de jetons usuels, URL avec identifiants, affectations de
+  credentials, JWT), et noms de fichiers sensibles. Deux candidats
+  inspectés : un littéral négatif dans un test de rejet de clé PEM,
+  une valeur de fixture PostgreSQL locale documentée. Aucun secret
+  réel confirmé dans le périmètre, aucun nom sensible détecté.
+  Les 918 messages de commit ont également été examinés ; aucun
+  candidat. Ne pas déduire une absence de secrets hors signatures,
+  références supprimées/non annoncées, historique privé, contenu encodé,
+  métadonnées complexes ou archives non décompressées. Aucune
+  réécriture d'historique.
+- **Archives de candidat** du [run 51923433105](https://github.com/LylianMichel/DiskForge/actions/runs/51923433105)
+  : quatre ZIP (portable ARM64 17903165911, portable x64 17902888375,
+  NSIS ARM64 17902883114, NSIS x64 17902538489). Pour chacun :
+  SHA-256 de l'archive concordant avec le digest GitHub, CRC vérifié,
+  trois entrées attendues (`build-info.json`, EXE et `SHA256SUMS.txt`),
+  hash de l'EXE concordant, vérification de l'en-tête PE (portables
+  AA64/8664, wrappers NSIS 014c). Heuristiques de secrets sur les
+  entrées brutes et chaînes UTF-16LE : aucun candidat observé.
+  Le payload compressé des wrappers NSIS n'a pas été décompressé
+  indépendamment ; ni tous les anciens artifacts ni une installation
+  vierge ne sont couverts.
+- **Index de crates.io.** 469 couples version/checksum distincts
+  issus des six lockfiles, 434 noms de paquets ; requêtes vers
+  l'index officiel pour comparer le checksum et le marqueur yanked.
+  Le contrôle partiel a démarré mais a été interrompu par une
+  restriction réseau ; le checkpoint final n'est pas disponible
+  et la couverture exacte n'a pas pu être confirmée. Ne pas déduire
+  zéro paquet yanked ou une intégrité complète du registre. Cette
+  limitation s'ajoute à la distinction entre RustSec et l'état
+  actuel de l'index. Le réaudit RustSec/npm antérieur reste valide
+  pour les lockfiles et les bases explicitement cités.
+
+**État : #41 reste ouvert.** Contrôle complet de l'index indisponible,
+recette compte standard Windows propre non effectuée, disque plein
+injecté et interruption de processus non assimilés à du matériel.
+Aucun GO de release stable, aucune modification de droits ni
+installation sur les PC. Les limites de la section 6 demeurent
+explicites.
