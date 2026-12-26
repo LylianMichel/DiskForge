@@ -28,7 +28,7 @@ use windows_sys::{
     },
 };
 
-fn file_id(handle: HANDLE) -> io::Result<(u32, u64)> {
+pub(super) fn file_id(handle: HANDLE) -> io::Result<(u32, u64)> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: valid borrowed file/directory handle; writable fixed-size structure.
     if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
