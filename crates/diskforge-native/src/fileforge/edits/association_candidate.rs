@@ -135,7 +135,9 @@ fn proof(
     reference: &EntryRef,
     fixture_confirmation: impl FnOnce() -> bool,
 ) -> Result<OpenPreflight, Refusal> {
-    catalog.checked_ref(reference).map_err(|_| "foreign reference")?;
+    catalog
+        .checked_ref(reference)
+        .map_err(|_| "foreign reference")?;
     let data = catalog.data.lock().map_err(|_| "catalog unavailable")?;
     let item = data
         .entries
