@@ -314,6 +314,61 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Tests natifs échoués' }
       # Opt-in only for the same-repository diagnostic branch. All other
       # suites retain their usual ignored fixture; no production activation.
+      # Opt-in only: repeat the unchanged selected-folder fixture on the
+      # integrated core. No runtime, no system settings, no personal data.
+      - name: 'DFU-011 - frontiere catalogue NTFS et references perimees (fixture dediee)'
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/DFU-011-root-binding-fixture' && github.base_ref == 'dev' }}
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/diskforge-native/target
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'Fixture uniquement runner Windows heberge' }
+          # Compile/list before making a dedicated process temp; give only the
+          # actual test executable the dedicated empty directory.
+          $build = cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --test dfu_006_path_boundary_fixture --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { throw 'Compilation de la fixture echouee' }
+          $artifacts = @($build | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -ceq 'compiler-artifact' -and $_.target.name -ceq 'dfu_006_path_boundary_fixture' -and $_.executable })
+          if ($artifacts.Count -ne 1) { throw 'Executable de fixture non unique' }
+          $exe = [IO.Path]::GetFullPath($artifacts[0].executable)
+          $target = [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR).TrimEnd('\') + '\'
+          if (-not $exe.StartsWith($target,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetExtension($exe) -ine '.exe' -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Executable hors cible de compilation' }
+          $listed = & $exe --list
+          if ($LASTEXITCODE -ne 0 -or -not ($listed -match '^selected_folder_reparse_and_stale_binding: test$')) { throw 'Test exact absent' }
+          $parent = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+          if ($parent.IndexOfAny([char[]]'[]*?') -ge 0) { throw 'RUNNER_TEMP ambigu' }
+          $parentItem = Get-Item -LiteralPath $parent -Force
+          $ancestor = $parentItem
+          while ($null -ne $ancestor) {
+            if (-not $ancestor.PSIsContainer -or ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Ancetre RUNNER_TEMP invalide' }
+            $ancestor = if ($null -ne $ancestor.Parent) { Get-Item -LiteralPath $ancestor.Parent.FullName -Force } else { $null }
+          }
+          $root = Join-Path $parent ('diskforge-boundary-' + [Guid]::NewGuid().ToString('N'))
+          if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($root)) -ine $parent -or (Test-Path -LiteralPath $root)) { throw 'Racine de fixture non neuve' }
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          $item = Get-Item -LiteralPath $root -Force
+          if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or @(Get-ChildItem -LiteralPath $root -Force).Count -ne 0) { throw 'Racine non vide ou reparse' }
+          $savedTmp = $env:TMP; $savedTemp = $env:TEMP; $savedFixture = $env:DISKFORGE_BOUNDARY_FIXTURE
+          try {
+            $env:TMP = $root; $env:TEMP = $root; $env:DISKFORGE_BOUNDARY_FIXTURE = $root
+            $output = @(& $exe selected_folder_reparse_and_stale_binding --ignored --exact --nocapture 2>&1 | ForEach-Object { $_.ToString() })
+            $exit = $LASTEXITCODE
+            $output | Write-Output
+            $proof = @('FIXTURE_BOUNDARY_LINK_AND_ESCAPE_PASS','FIXTURE_BOUNDARY_REPARSE_REPLACEMENT_PASS','FIXTURE_BOUNDARY_CHILD_MISSING_AND_REPLACED_PASS','FIXTURE_BOUNDARY_FRESH_ROOT_REJECTS_OLD_REFERENCE_PASS','FIXTURE_BOUNDARY_EMPTY_AFTER_TEST')
+            foreach ($marker in $proof) {
+              if (-not ($output -cmatch ([regex]::Escape($marker)))) { throw "Preuve absente : $marker" }
+            }
+            if (-not ($output -cmatch 'FIXTURE_BOUNDARY_ROOT_MISSING_AND_REPLACED_PASS|WINDOWS_ROOT_RENAME_BLOCKED_SHARE32')) { throw 'Preuve racine absente' }
+            if ($exit -ne 0 -or -not ($output -match '1 passed; 0 failed')) { throw 'Fixture en echec' }
+            # Revalidate and remove only an empty dedicated directory. No
+            # recursion. Failure leaves all fixture contents on ephemeral runner.
+            $item = Get-Item -LiteralPath $root -Force
+            if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or @(Get-ChildItem -LiteralPath $root -Force).Count -ne 0) { throw 'Refus nettoyage non vide/reparse' }
+            [IO.Directory]::Delete($root, $false)
+          } finally {
+            $env:TMP = $savedTmp; $env:TEMP = $savedTemp; $env:DISKFORGE_BOUNDARY_FIXTURE = $savedFixture
+          }
       - name: 'Diagnostic NTFS FileForge #108 (fixture synthétique dédiée)'
         if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/P11-020-move-sharing-diagnostic' }}
         timeout-minutes: 5
