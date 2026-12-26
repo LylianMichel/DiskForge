@@ -469,3 +469,6 @@ fn create_directory_relative(parent: &Dir, name: &str) -> io::Result<File> {
         std::fs::File::from_raw_handle(*handle)
     }))
 }
+
+#[cfg(test)]
+mod move_two_step;

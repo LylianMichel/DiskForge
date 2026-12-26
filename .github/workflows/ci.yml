@@ -301,6 +301,21 @@ jobs:
           $exit = $LASTEXITCODE
           $executed | Write-Output
           if ($exit -ne 0 -or -not ($executed -match '1 passed; 0 failed')) { throw 'Fixture de diagnostic NTFS non réussie' }
+      - name: 'Diagnostic #39 déplacement vérifié en deux étapes (fixture synthétique dédiée)'
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/p07-039-two-step-verified-move' && github.base_ref == 'dev' }}
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/diskforge-native/target
+        run: |
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Fixture uniquement runner Windows hébergé' }
+          $filter = 'fileforge::edits::move_two_step::ntfs_two_step'
+          $listed = cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --lib $filter -- --list
+          if ($LASTEXITCODE -ne 0 -or @($listed | Select-String 'ntfs_two_step.*: test').Count -ne 4) { throw 'Quatre scénarios NTFS requis' }
+          $executed = cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --lib $filter -- --ignored --nocapture
+          $exit = $LASTEXITCODE
+          $executed | Write-Output
+          if ($exit -ne 0 -or -not ($executed -match '4 passed; 0 failed')) { throw 'Validation #39 non réussie' }
       - name: Tester l'inventaire d'applications Windows ARM64 (fixture volatile dédiée)
         shell: pwsh
         env:
