@@ -43,3 +43,40 @@ récupération manuelle avec vérification d'intégrité) reste à planifier et
 autoriser avec le développeur; aucun test de saturation ici. Le raccordement
 des opérations, #81 et la validation développeur sont des prérequis distincts.
 Le ticket #83 reste ouvert.
+
+## Recette sur deux volumes virtuels NTFS réellement exécutée (26 décembre 2026)
+
+Le scénario précédent injectait `StorageFull` ; il reste utile pour les
+frontières déterministes. Depuis, la recette indépendante dédiée au
+runner GitHub-hosted Windows ARM64 a reproduit la véritable erreur
+Win32 112 sur deux images VHD dynamiques neuves de 128 et 256 Mio,
+sans remplir le volume hôte (plafond backing 512 Mio, marge hôte 2 Gio
+minimum, écritures et durée bornées). Autorisation explicite du développeur
+pour ce périmètre cloud isolé le 26 décembre.
+
+Preuve source : commit `e837dc9a095c7721446d6f195ee269255b88c560`,
+[run 51946162637](https://github.com/LylianMichel/DiskForge/actions/runs/51946162637),
+job 160607516737, SUCCESS. Les sorties attestent :
+
+- `VHD83_TWO_DISTINCT_ATTESTED_NTFS_IMAGES_128_256_MIB`
+- `VHD83_REAL_ENGINE_WIN32_112` et `VHD83_REAL_JOURNAL_WIN32_112`
+- `VHD83_REAL_FULL_PREFLIGHT_REFUSED` (deux cas)
+- `VHD83_NEW_CONSENT_AFTER_FULL_NATIVE_COPY_SHA_COLLISION_REFUSED`
+- `VHD83_NATIVE_PAUSE_RESUME_CANCEL_NEW_CONFIRMED_PLAN`
+- `VHD83_REAL_NATIVE_RENAME_CHILD_KILL_UNCERTAIN_RECOVERY`
+- test `vhd83_capacity_and_crash` : 1/1 réussi
+- `VHD83_ATTESTED_IMAGES_DETACHED_AND_REMOVED_INVENTORY_UNCHANGED`
+
+L'origine et les témoins synthétiques sont préservés, la nouvelle copie
+est vérifiée après un nouveau plan et la journalisation historique reste
+inchangée. Aucun écrasement, aucune reprise automatique, aucune mutation
+d'un disque physique ; seul le processus enfant dédié est terminé après
+rename natif et avant écriture terminale du journal. En cas d'identité
+incertaine, le script refuse toute initialisation/formatage/détachement
+non attesté. Aucun changement de permission, aucune activation de service,
+pas d'accès à un PC utilisateur. Il ne s'agit pas d'une coupure électrique
+matérielle, d'une qualification disque physique ou d'un test des futures
+opérations destructives. La recette est ignorée par défaut, le workflow
+est limité à la branche de test exacte et ne tourne pas sur dev/main.
+Les preuves de cette recette sur le SHA source ci-dessus et la CI
+d'intégration finale sont des observations distinctes.

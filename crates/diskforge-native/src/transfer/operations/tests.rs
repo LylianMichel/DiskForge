@@ -545,3 +545,6 @@ fn abrupt_child_termination_preserves_uncertain_journal_and_source() {
 }
 
 mod capacity_faults;
+
+#[cfg(windows)]
+mod vhd_cloud;
