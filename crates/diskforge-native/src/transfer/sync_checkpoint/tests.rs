@@ -8,6 +8,8 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+mod crash_fixture;
+
 const SOURCE: &str = "source.fixture";
 const DB: &str = "receipts.fixture.sqlite3";
 
@@ -499,6 +501,27 @@ fn receipt_reopens_in_a_distinct_process_and_persists_consumed_state() {
 #[test]
 #[ignore = "fixture child; launched by receipt_reopens_in_a_distinct_process_and_persists_consumed_state"]
 fn fixture_consume_child() {
+    let cwd = validated_child_fixture();
+    let data = bytes();
+    let root = root(&cwd);
+    let mut journal = Checkpoint::open(connect(&cwd, false), false).unwrap();
+    assert_eq!(
+        journal.consume_for_review(
+            &plan(&data),
+            &root,
+            &mut source(&root),
+            1,
+            &CancellationToken::default(),
+        ),
+        Ok(HistoricalPrefix {
+            offset: BLOCK,
+            digest: Sha256::digest(&data[..BLOCK_BYTES]).into(),
+        })
+    );
+    println!("df-checkpoint-child-consumed");
+}
+
+fn validated_child_fixture() -> PathBuf {
     let cwd = std::env::current_dir().unwrap();
     let temp = fs::canonicalize(std::env::temp_dir()).unwrap();
     assert_eq!(
@@ -530,20 +553,5 @@ fn fixture_consume_child() {
     let data = bytes();
     assert_eq!(fs::read(cwd.join(SOURCE)).unwrap(), data);
     assert_eq!(fs::read(cwd.join(PART_NAME)).unwrap(), data[..BLOCK_BYTES]);
-    let root = root(&cwd);
-    let mut journal = Checkpoint::open(connect(&cwd, false), false).unwrap();
-    assert_eq!(
-        journal.consume_for_review(
-            &plan(&data),
-            &root,
-            &mut source(&root),
-            1,
-            &CancellationToken::default(),
-        ),
-        Ok(HistoricalPrefix {
-            offset: BLOCK,
-            digest: Sha256::digest(&data[..BLOCK_BYTES]).into(),
-        })
-    );
-    println!("df-checkpoint-child-consumed");
+    cwd
 }
