@@ -195,11 +195,16 @@ fn leaf(root: &Path, name: &str, usage: &str, san: &str) {
     );
 }
 
-
 fn approved(nonce: [u8; 32], local: Fingerprint, peer: Fingerprint) -> PairingApproval {
     PairingApproval::from_confirmed_fingerprints(
-        nonce, local, peer, 7, Duration::from_secs(30), true
-    ).unwrap()
+        nonce,
+        local,
+        peer,
+        7,
+        Duration::from_secs(30),
+        true,
+    )
+    .unwrap()
 }
 
 fn directory_scope() -> DirectoryScope {
@@ -241,9 +246,16 @@ fn plan(data: &[u8], fault: Fault) -> ReceivePlan {
         Sha256::digest(data).into()
     };
     ReceivePlan::new(
-        [51; 32], 1, data.len(), MAX_BYTES, expected,
-        data.chunks(CHUNK).map(|b| Sha256::digest(b).into()).collect()
-    ).unwrap()
+        [51; 32],
+        1,
+        data.len(),
+        MAX_BYTES,
+        expected,
+        data.chunks(CHUNK)
+            .map(|b| Sha256::digest(b).into())
+            .collect(),
+    )
+    .unwrap()
 }
 
 async fn send<S: AsyncRead + AsyncWrite + Unpin>(
@@ -256,21 +268,37 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
     revision: &AtomicU64,
     fault: Fault,
 ) -> Result<(), ReceiveError> {
-    let PairedChannel { mut stream, receipt, receive_key } = channel;
+    let PairedChannel {
+        mut stream,
+        receipt,
+        receive_key,
+    } = channel;
     let context = context(&receipt, false, scope, &plan);
     let key = hmac::Key::new(hmac::HMAC_SHA256, &receive_key[..]);
     let mut tag_bytes = [0; 32];
     read_fixed(&mut stream, &mut tag_bytes).await?;
     tag_matches(&key, b"receiver", &context, 0, &tag_bytes)?;
     let wrong = hmac::Key::new(hmac::HMAC_SHA256, &[99; 32]);
-    let selected_key = if fault == Fault::WrongSession { &wrong } else { &key };
+    let selected_key = if fault == Fault::WrongSession {
+        &wrong
+    } else {
+        &key
+    };
     write_fixed(&mut stream, &tag(selected_key, b"sender", &context, 0)).await?;
     read_fixed(&mut stream, &mut tag_bytes).await?;
     tag_matches(&key, b"ready-ack", &context, 0, &tag_bytes)?;
     for (index, block) in data.chunks(CHUNK).enumerate() {
         let index = index as u64;
-        let requested_index = if fault == Fault::Replay && index == 1 { 0 } else { index };
-        write_fixed(&mut stream, &tag(&key, b"block-request", &context, requested_index)).await?;
+        let requested_index = if fault == Fault::Replay && index == 1 {
+            0
+        } else {
+            index
+        };
+        write_fixed(
+            &mut stream,
+            &tag(&key, b"block-request", &context, requested_index),
+        )
+        .await?;
         read_fixed(&mut stream, &mut tag_bytes).await?;
         tag_matches(&key, b"block-ack", &context, index, &tag_bytes)?;
         if fault == Fault::RevokeBeforeWrite {
@@ -286,8 +314,11 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
             revision.store(8, Ordering::Release);
         }
         if fault == Fault::Truncated {
-            write_fixed(&mut stream, &block[..block.len()-1]).await?;
-            return stream.shutdown().await.map_err(|_| ReceiveError::Interrupted);
+            write_fixed(&mut stream, &block[..block.len() - 1]).await?;
+            return stream
+                .shutdown()
+                .await
+                .map_err(|_| ReceiveError::Interrupted);
         }
         if fault == Fault::Corrupt {
             let mut corrupted = Zeroizing::new(block.to_vec());
@@ -307,7 +338,10 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
     if fault == Fault::Suffix {
         write_fixed(&mut stream, b"x").await?;
     }
-    stream.shutdown().await.map_err(|_| ReceiveError::Interrupted)
+    stream
+        .shutdown()
+        .await
+        .map_err(|_| ReceiveError::Interrupted)
 }
 
 async fn case(fixture: &Fixture, fault: Fault) -> Result<VerifiedReceive, ReceiveError> {
@@ -316,31 +350,74 @@ async fn case(fixture: &Fixture, fault: Fault) -> Result<VerifiedReceive, Receiv
     let rev = AtomicU64::new(7);
     let (a, b) = duplex(1024);
     let (client, server) = tokio::join!(
-        paired_client(a, &mut client_approval, &rev, fixture.trust("root"),
-            vec![fixture.certificate("client")], fixture.key("client"),
-            ServerName::try_from("server.fixture.invalid").unwrap()),
-        paired_server(b, &mut server_approval, &rev, fixture.trust("root"),
-            vec![fixture.certificate("server")], fixture.key("server")),
+        paired_client(
+            a,
+            &mut client_approval,
+            &rev,
+            fixture.trust("root"),
+            vec![fixture.certificate("client")],
+            fixture.key("client"),
+            ServerName::try_from("server.fixture.invalid").unwrap()
+        ),
+        paired_server(
+            b,
+            &mut server_approval,
+            &rev,
+            fixture.trust("root"),
+            vec![fixture.certificate("server")],
+            fixture.key("server")
+        ),
     );
     let client = client.unwrap();
     let server = server.unwrap();
     let scope = directory_scope();
     let owner = Mutex::new(OwnerState {
         scope,
-        quota: if fault == Fault::Quota { CHUNK } else { MAX_BYTES },
+        quota: if fault == Fault::Quota {
+            CHUNK
+        } else {
+            MAX_BYTES
+        },
         policy: GrantPolicy::new(7).unwrap(),
     });
     let approval = OwnerApproval::from_owner_confirmation(
-        DeviceBinding { pairing_nonce: nonce, local_pin: fixture.pin("server"), peer_pin: fixture.pin("client") },
-        scope, 7,
-        Rights { receive: fault != Fault::NoRight, ..scope.maximum },
-        Duration::from_secs(30), true,
-    ).unwrap();
+        DeviceBinding {
+            pairing_nonce: nonce,
+            local_pin: fixture.pin("server"),
+            peer_pin: fixture.pin("client"),
+        },
+        scope,
+        7,
+        Rights {
+            receive: fault != Fault::NoRight,
+            ..scope.maximum
+        },
+        Duration::from_secs(30),
+        true,
+    )
+    .unwrap();
     let cancel = AtomicBool::new(false);
     let data = Zeroizing::new(vec![25; CHUNK + 17]);
     let (result, sender) = tokio::join!(
-        receive(server, approval, &owner, scope, plan(&data, fault), &rev, &cancel),
-        send(client, scope, plan(&data, fault), &data, &owner, &cancel, &rev, fault),
+        receive(
+            server,
+            approval,
+            &owner,
+            scope,
+            plan(&data, fault),
+            &rev,
+            &cancel
+        ),
+        send(
+            client,
+            scope,
+            plan(&data, fault),
+            &data,
+            &owner,
+            &cancel,
+            &rev,
+            fault
+        ),
     );
     if fault == Fault::None {
         assert_eq!(sender, Ok(()));
@@ -354,7 +431,11 @@ async fn case(fixture: &Fixture, fault: Fault) -> Result<VerifiedReceive, Receiv
     }
     let observed = owner.lock().unwrap().policy.observe(
         Request {
-            binding: DeviceBinding { pairing_nonce: nonce, local_pin: fixture.pin("server"), peer_pin: fixture.pin("client") },
+            binding: DeviceBinding {
+                pairing_nonce: nonce,
+                local_pin: fixture.pin("server"),
+                peer_pin: fixture.pin("client"),
+            },
             scope,
             epoch: 7,
             request_nonce: [98; 32],
@@ -375,9 +456,18 @@ async fn dormant_coordinator_actual_tls_success_and_boundary_refusals() {
         (Fault::NoRight, ReceiveError::Grant(Refusal::Denied)),
         (Fault::Corrupt, ReceiveError::Integrity),
         (Fault::WrongFinal, ReceiveError::Integrity),
-        (Fault::RevokeBeforeWrite, ReceiveError::Grant(Refusal::RevokedOrUnknown)),
-        (Fault::RevokeBeforeSeal, ReceiveError::Grant(Refusal::RevokedOrUnknown)),
-        (Fault::ChangedScope, ReceiveError::Grant(Refusal::WrongDirectory)),
+        (
+            Fault::RevokeBeforeWrite,
+            ReceiveError::Grant(Refusal::RevokedOrUnknown),
+        ),
+        (
+            Fault::RevokeBeforeSeal,
+            ReceiveError::Grant(Refusal::RevokedOrUnknown),
+        ),
+        (
+            Fault::ChangedScope,
+            ReceiveError::Grant(Refusal::WrongDirectory),
+        ),
         (Fault::Cancel, ReceiveError::Cancelled),
         (Fault::Quota, ReceiveError::Plan),
         (Fault::Suffix, ReceiveError::Suffix),
@@ -391,10 +481,15 @@ async fn dormant_coordinator_actual_tls_success_and_boundary_refusals() {
 
 #[test]
 fn plan_geometry_and_quota_reject_before_channel() {
-    assert!(ReceivePlan::new([1; 32], 1, MAX_BYTES + 1, MAX_BYTES,
-        [2; 32], vec![[3; 32]; MAX_BLOCKS + 1]).is_err());
-    assert!(ReceivePlan::new([1; 32], 1, CHUNK + 1, CHUNK,
-        [2; 32], vec![[3; 32]; 2]).is_err());
-    assert!(ReceivePlan::new([1; 32], 1, CHUNK + 1, MAX_BYTES,
-        [2; 32], vec![[3; 32]; 1]).is_err());
+    assert!(ReceivePlan::new(
+        [1; 32],
+        1,
+        MAX_BYTES + 1,
+        MAX_BYTES,
+        [2; 32],
+        vec![[3; 32]; MAX_BLOCKS + 1]
+    )
+    .is_err());
+    assert!(ReceivePlan::new([1; 32], 1, CHUNK + 1, CHUNK, [2; 32], vec![[3; 32]; 2]).is_err());
+    assert!(ReceivePlan::new([1; 32], 1, CHUNK + 1, MAX_BYTES, [2; 32], vec![[3; 32]; 1]).is_err());
 }

@@ -3,7 +3,9 @@
 //! The owner scope/plan must be independently selected by a future host;
 //! no remote field becomes a native path or rights grant.
 use super::*;
-use crate::sync_device_grant::{DeviceBinding, DirectoryScope, GrantPolicy, Intent, OwnerApproval, Refusal, Request};
+use crate::sync_device_grant::{
+    DeviceBinding, DirectoryScope, GrantPolicy, Intent, OwnerApproval, Refusal, Request,
+};
 use std::sync::{atomic::AtomicBool, Mutex};
 
 // GrantPolicy ledger has 256 unique requests. Readiness + 2 checks per
@@ -198,16 +200,19 @@ fn observe(
         return Err(ReceiveError::Plan);
     }
     let scope = owner.scope;
-    owner.policy.observe(
-        Request {
-            binding,
-            scope: requested_scope,
-            epoch,
-            request_nonce,
-            intent: Intent::ReceiveIntoDirectory,
-        },
-        scope,
-    ).map_err(ReceiveError::Grant)?;
+    owner
+        .policy
+        .observe(
+            Request {
+                binding,
+                scope: requested_scope,
+                epoch,
+                request_nonce,
+                intent: Intent::ReceiveIntoDirectory,
+            },
+            scope,
+        )
+        .map_err(ReceiveError::Grant)?;
     Ok(())
 }
 
@@ -229,7 +234,10 @@ async fn write_fixed<S: AsyncWrite + Unpin>(
     stream: &mut S,
     bytes: &[u8],
 ) -> Result<(), ReceiveError> {
-    stream.write_all(bytes).await.map_err(|_| ReceiveError::Interrupted)?;
+    stream
+        .write_all(bytes)
+        .await
+        .map_err(|_| ReceiveError::Interrupted)?;
     stream.flush().await.map_err(|_| ReceiveError::Interrupted)
 }
 
@@ -263,7 +271,14 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
         // Recheck local epoch/cancellation inside the same lock as owner
         // changes. No await while the lock is held.
         live()?;
-        observe(&mut state, requested_scope, &plan, binding, epoch, tag(&key, role, &context, index))
+        observe(
+            &mut state,
+            requested_scope,
+            &plan,
+            binding,
+            epoch,
+            tag(&key, role, &context, index),
+        )
     };
     live()?;
     {
@@ -273,7 +288,10 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
             return Err(ReceiveError::Plan);
         }
         let current = state.scope;
-        state.policy.register(receipt, approval, current).map_err(ReceiveError::Grant)?;
+        state
+            .policy
+            .register(receipt, approval, current)
+            .map_err(ReceiveError::Grant)?;
     }
 
     let _grant = RegisteredGrant { owner, binding };
@@ -288,7 +306,9 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
         write_fixed(&mut stream, &tag(&key, b"ready-ack", &context, 0)).await?;
 
         let mut bytes = Zeroizing::new(Vec::new());
-        bytes.try_reserve_exact(plan.total).map_err(|_| ReceiveError::Plan)?;
+        bytes
+            .try_reserve_exact(plan.total)
+            .map_err(|_| ReceiveError::Plan)?;
         let mut chunk = Zeroizing::new(vec![0; CHUNK]);
         let mut whole = Sha256::new();
         for (index, expected) in plan.blocks.iter().enumerate() {
@@ -311,8 +331,14 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
                 live()?;
                 let mut state = owner.lock().map_err(|_| ReceiveError::Stale)?;
                 live()?;
-                observe(&mut state, requested_scope, &plan, binding, epoch,
-                    tag(&key, b"after-block", &context, index))?;
+                observe(
+                    &mut state,
+                    requested_scope,
+                    &plan,
+                    binding,
+                    epoch,
+                    tag(&key, b"after-block", &context, index),
+                )?;
                 whole.update(&chunk[..n]);
                 bytes.extend_from_slice(&chunk[..n]);
             }
@@ -320,7 +346,12 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
         }
         let mut extra = [0; 1];
         live()?;
-        if stream.read(&mut extra).await.map_err(|_| ReceiveError::Interrupted)? != 0 {
+        if stream
+            .read(&mut extra)
+            .await
+            .map_err(|_| ReceiveError::Interrupted)?
+            != 0
+        {
             return Err(ReceiveError::Suffix);
         }
         let digest: [u8; 32] = whole.finalize().into();

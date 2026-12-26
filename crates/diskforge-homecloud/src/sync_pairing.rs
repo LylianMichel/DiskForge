@@ -346,7 +346,11 @@ pub async fn pair_as_client<S: AsyncRead + AsyncWrite + Unpin>(
     key: PrivateKeyDer<'static>,
     server_name: ServerName<'static>,
 ) -> Result<PairingReceipt, PairingError> {
-    Ok(paired_client(io, approval, revision, trust, chain, key, server_name).await?.receipt)
+    Ok(
+        paired_client(io, approval, revision, trust, chain, key, server_name)
+            .await?
+            .receipt,
+    )
 }
 
 async fn paired_client<S: AsyncRead + AsyncWrite + Unpin>(
@@ -418,7 +422,9 @@ pub async fn pair_as_server<S: AsyncRead + AsyncWrite + Unpin>(
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
 ) -> Result<PairingReceipt, PairingError> {
-    Ok(paired_server(io, approval, revision, trust, chain, key).await?.receipt)
+    Ok(paired_server(io, approval, revision, trust, chain, key)
+        .await?
+        .receipt)
 }
 
 async fn paired_server<S: AsyncRead + AsyncWrite + Unpin>(
