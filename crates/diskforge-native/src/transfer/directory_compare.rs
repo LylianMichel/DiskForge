@@ -778,6 +778,100 @@ mod tests {
         );
     }
 
+    // The Windows watcher emits only dirty hints, not a path/event queue.
+    // Model complete notification loss on actual filesystem fixtures: the
+    // periodic reconciliation must discover both changes without any hint.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn dfu018_periodic_rescan_recovers_lost_notifications_on_real_files() {
+        use super::super::sync_versions::VersionSummary;
+        use super::super::sync_watch::{reconcile, WatchLimits, WatchStatus};
+        use std::{cell::Cell, time::Duration};
+
+        let src = Fixture::new();
+        let dst = Fixture::new();
+        let data = Fixture::new();
+        let db = data.0.join("sync-versions.sqlite3");
+        let from = src.0.join("rename-from.txt");
+        let renamed = src.0.join("rename-to.txt");
+        let modified = src.0.join("modify.txt");
+        fs::write(&from, b"rename-data").unwrap();
+        fs::write(&modified, b"before-value").unwrap();
+        fs::write(dst.0.join("unchanged.txt"), b"keep").unwrap();
+        let plan = prepare_local_sync_preview(src.0.clone(), dst.0.clone()).unwrap();
+        let cancel = CancellationToken::default();
+        let changed = Cell::new(false);
+        let observations = Cell::new(0);
+
+        let result = reconcile(
+            WatchLimits {
+                duration: Duration::from_secs(8),
+                periodic: Duration::from_millis(100),
+                debounce: Duration::from_millis(20),
+                max_observations: 3,
+            },
+            &cancel,
+            |timeout| {
+                if !changed.replace(true) {
+                    assert_eq!(observations.get(), 1);
+                    fs::write(&modified, b"latest-value").unwrap();
+                    fs::rename(&from, &renamed).unwrap();
+                }
+                std::thread::sleep(timeout);
+                // The input intentionally loses every notification. This is
+                // not a claim that an actual OS notification queue overflowed.
+                Ok(false)
+            },
+            || {
+                let report = plan
+                    .preview_sync(ManifestLimits::default(), &cancel, Some(&db))?
+                    .history
+                    .unwrap();
+                observations.set(observations.get() + 1);
+                match observations.get() {
+                    1 => assert_eq!(
+                        report,
+                        VersionSummary {
+                            revision: 1,
+                            new_versions: 3,
+                            unchanged: 0,
+                            absent: 0,
+                            history_count: 3
+                        }
+                    ),
+                    2 => {
+                        assert_eq!(
+                            report,
+                            VersionSummary {
+                                revision: 2,
+                                new_versions: 2,
+                                unchanged: 1,
+                                absent: 1,
+                                history_count: 5
+                            }
+                        );
+                        cancel.cancel();
+                    }
+                    _ => panic!("unexpected observation"),
+                }
+                Ok(report)
+            },
+        );
+
+        assert!(changed.get());
+        assert_eq!(result.status, WatchStatus::Cancelled);
+        assert_eq!(result.observations, 2);
+        assert_eq!(result.notifications, 0);
+        assert_eq!(result.last_version.unwrap().revision, 2);
+        assert_eq!(fs::read(&modified).unwrap(), b"latest-value");
+        assert_eq!(fs::read(&renamed).unwrap(), b"rename-data");
+        assert!(!from.exists());
+        assert_eq!(fs::read(dst.0.join("unchanged.txt")).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(&dst.0).unwrap().count(), 1);
+        drop(plan);
+        println!("DFU018_PERIODIC_LOST_HINT_RECONCILIATION_PASS");
+    }
+
     #[cfg(windows)]
     #[test]
     fn p14_014_windows_real_notifications_reconcile_same_size_modify_and_rename() {
