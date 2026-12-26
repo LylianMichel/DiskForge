@@ -12,6 +12,9 @@ pub mod remote_restore;
 pub mod reports;
 pub mod scheduled_backup;
 mod session;
+// Dormant historical checkpoint evidence; no transfer/runtime caller.
+#[allow(dead_code)]
+mod sync_checkpoint;
 pub mod sync_conflicts;
 pub mod sync_preview;
 pub mod sync_schedule;

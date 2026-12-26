@@ -340,6 +340,37 @@ fn file_identity(file: &File) -> io::Result<Identity> {
     }
 }
 
+// Handle-only observation for the dormant checkpoint. Creation time and
+// single-link identity are required; neither is a permission or proof of
+// authority after a reboot, and callers must still compare the content.
+pub(super) fn checkpoint_file_identity(file: &File) -> io::Result<[u8; 32]> {
+    let metadata = file.metadata()?;
+    ordinary(&metadata, false)?;
+    let identity = file_identity(file)?;
+    if identity.object == 0 || identity.links != 1 {
+        return Err(invalid("Identité du fichier incertaine"));
+    }
+    let created = metadata
+        .created()?
+        .into_std()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| invalid("Date de création incertaine"))?
+        .as_nanos()
+        .to_le_bytes();
+    Ok(super::sync_versions::fingerprint(&[
+        b"diskforge-checkpoint-file-v1",
+        &identity.volume.to_le_bytes(),
+        &identity.object.to_le_bytes(),
+        &created,
+    ]))
+}
+
+pub(super) fn checkpoint_unchanged(a: &Metadata, b: &Metadata) -> io::Result<()> {
+    ordinary(a, false)?;
+    ordinary(b, false)?;
+    unchanged(a, b)
+}
+
 fn unchanged(a: &Metadata, b: &Metadata) -> io::Result<()> {
     #[cfg(unix)]
     {
