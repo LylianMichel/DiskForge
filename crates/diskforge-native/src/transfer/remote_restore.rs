@@ -9,6 +9,9 @@ use diskforge_scanner::CancellationToken;
 use sha2::{Digest as _, Sha256};
 use std::io::{self, Seek, SeekFrom, Write};
 
+// Dormant local ownership candidate; not connected to the existing publisher.
+mod owner_confirmation;
+
 const MAX_REMOTE_BYTES: usize = 16 * 1024 * 1024;
 const PART_NAME: &str = ".diskforge-homecloud-restore.part";
 
@@ -647,7 +650,7 @@ mod tests {
     // Only the Linux fixture uses a no-replace hard link then removes its
     // own synthetic part. There is still no production Linux publisher.
     #[cfg(not(windows))]
-    fn fixture_publish(part: &mut PartialCopy, dir: &Dir, name: &str) -> io::Result<()> {
+    pub(super) fn fixture_publish(part: &mut PartialCopy, dir: &Dir, name: &str) -> io::Result<()> {
         only_part(dir)?;
         dir.hard_link(&part.name, dir, name)?;
         dir.remove_file(&part.name)
