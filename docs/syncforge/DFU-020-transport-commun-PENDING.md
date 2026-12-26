@@ -9,3 +9,30 @@ L’intégration est uniquement un test de projection avec les mêmes modules S1
 ### Rejeu préparatoire sur la chaîne exacte
 
 Runner test-only `syncforge_protocol_preparation` : 35/35 tests cumulés réussis, Linux x86_64 Cargo verrouillé/hors ligne. Contrats S15 exacts réutilisés ; aucun module runtime ajouté. Aucun test transport, socket/TLS, réseau, accès fichier utilisateur, synchronisation ou Windows/LAN. Gate PENDING ; pas de GO ni activation.
+
+### Candidat cloud de composition sur les mêmes octets (NO-GO)
+
+Les observations historiques ci-dessus précèdent #158 à #161. #157 est
+clôturé ; #162 reste ouvert. Ce candidat découple les deux crates et leurs
+lockfiles inchangés. Sur runner Linux hébergé uniquement, deux processus
+de test exacts communiquent via un pipe anonyme hérité et borné. Aucun
+service, réseau LAN, app IPC, données utilisateur, chemin distant, secret
+ou artefact de payload. L'émetteur test-only capture dans une mémoire
+zeroizing les **octets réels reçus** après mTLS, grant, SHA bloc/final et
+EOF. Le receveur natif indépendant revalide les octets contre un contenu
+fictif fixe calculé localement, un propriétaire fictif distinct, un dossier
+neuf et un signal du superviseur attestant la réussite du test producteur.
+Aucun jeton d'autorité produit ne transite. Les résultats sont vérifiés dans
+le CI exact, pas présumés ; cas succès, tronqué, aucun propriétaire, aucun
+producteur, signal de succès absent. Aucune publication en cas de refus ;
+aucune modification de la source fictive. Linux emploie la publication
+fixture hard-link exclusive du moteur, pas le runtime Windows NTFS.
+
+Ce test n'établit pas l'autorité native distribuée, une révocation vivante
+au commit, une reprise persistante/offset, une cible Windows réelle ni LAN.
+Il ne peut franchir #163. Pour le futur : hôte de confiance utilisant le
+graphe candidat existant (HomeCloud optionnel, OFF par défaut), buffer
+vérifié borné, sélection native et identité/droit du dossier indépendants,
+revérification par bloc et commit, refus de replay/epoch/pin, ordre de
+révocation explicite et journal durable. Aucune adaptation runtime/API
+n'est introduite ici. Pas de tag, activation ou clôture.
