@@ -1,0 +1,143 @@
+name: Recette portable DiskForge ab87b1e (candidat brut)
+
+# Build-only, on the one isolated branch. Never merge this orchestration.
+# No install, bundler, signature, release, private input, or application launch.
+on:
+  push:
+    branches: ['ci/package-p07-042-recette-ab87b1e']
+    paths:
+      - '.github/workflows/portable-recette-ab87b1e.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diskforge-portable-recette-ab87b1e
+  cancel-in-progress: true
+
+jobs:
+  portable:
+    name: Candidat brut Windows ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025-vs2026
+            target: x86_64-pc-windows-msvc
+            pe: '0x8664'
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            pe: '0xAA64'
+    env:
+      DISKFORGE_SOURCE: 'ab87b1e916443fd68f559a1c2f33780849c6d3be'
+      DISKFORGE_TARGET: ${{ matrix.target }}
+      DISKFORGE_PE: ${{ matrix.pe }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 'ab87b1e916443fd68f559a1c2f33780849c6d3be'
+          persist-credentials: false
+      - name: Vérifier le snapshot source exact
+        shell: pwsh
+        run: |
+          $commit = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $commit -cne $env:DISKFORGE_SOURCE) { throw 'Snapshot source différent' }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw 'Snapshot source modifié' }
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          architecture: ${{ matrix.arch }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Sélectionner la chaîne Rust native
+        shell: pwsh
+        run: |
+          rustup toolchain install "stable-$env:DISKFORGE_TARGET" --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Sélection Rust échouée' }
+          rustup default "stable-$env:DISKFORGE_TARGET"
+          if ($LASTEXITCODE -ne 0) { throw 'Sélection Rust échouée' }
+          rustc -Vv
+          cargo --version
+      - name: Installer les dépendances verrouillées
+        run: npm ci
+      - name: Tests natifs de la recette sur fixtures
+        shell: pwsh
+        run: |
+          cargo test --locked --manifest-path crates/diskforge-scanner/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Tests scanner échoués' }
+          cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Tests natifs échoués' }
+      - name: Compiler l'application brute (sans installateur)
+        shell: pwsh
+        run: |
+          cargo check --locked --manifest-path src-tauri/Cargo.toml --target $env:DISKFORGE_TARGET
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo check échoué' }
+          npm run tauri build -- --no-bundle --target $env:DISKFORGE_TARGET
+          if ($LASTEXITCODE -ne 0) { throw 'Compilation application brute échouée' }
+          git diff --exit-code -- package-lock.json src-tauri/Cargo.lock crates/diskforge-domain/Cargo.lock crates/diskforge-scanner/Cargo.lock crates/diskforge-native/Cargo.lock crates/diskforge-homecloud/Cargo.lock
+          if ($LASTEXITCODE -ne 0) { throw 'Lockfiles modifiés' }
+      - name: Vérifier PE, provenance, SHA-256 et préparer les trois fichiers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $commit = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $commit -cne $env:DISKFORGE_SOURCE) { throw 'Commit source inattendu' }
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $tree -notmatch '^[0-9a-f]{40}$') { throw 'Arbre source inconnu' }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw 'Snapshot source modifié' }
+          $release = Join-Path "src-tauri/target/$env:DISKFORGE_TARGET" 'release'
+          $app = (Resolve-Path -LiteralPath (Join-Path $release 'diskforge.exe')).Path
+          $expected = [Convert]::ToUInt16($env:DISKFORGE_PE.Substring(2), 16)
+          $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($app))
+          try {
+            if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'En-tête MZ absent' }
+            $reader.BaseStream.Position = 0x3c
+            $offset = $reader.ReadInt32()
+            if ($offset -lt 0 -or $offset -gt ($reader.BaseStream.Length - 6)) { throw 'En-tête PE invalide' }
+            $reader.BaseStream.Position = $offset
+            if ($reader.ReadUInt32() -ne 0x00004550) { throw 'Signature PE absente' }
+            if ($reader.ReadUInt16() -ne $expected) { throw 'Architecture du binaire incorrecte' }
+          } finally {
+            $reader.Dispose()
+          }
+          $signature = Get-AuthenticodeSignature -LiteralPath $app
+          if ($signature.Status -ne 'NotSigned') { throw 'Signature inattendue du candidat' }
+          $hash = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash
+          $size = (Get-Item -LiteralPath $app).Length
+          if ($size -le 0) { throw 'Binaire vide' }
+          $out = New-Item -ItemType Directory -Path 'portable-candidate' -ErrorAction Stop
+          Copy-Item -LiteralPath $app -Destination (Join-Path $out.FullName 'diskforge.exe')
+          if ((Get-FileHash -LiteralPath (Join-Path $out.FullName 'diskforge.exe') -Algorithm SHA256).Hash -cne $hash) { throw 'Copie artefact incohérente' }
+          "$hash  diskforge.exe" | Set-Content -LiteralPath (Join-Path $out.FullName 'SHA256SUMS.txt') -Encoding ascii
+          [ordered]@{
+            schema = 1
+            commit = $commit
+            tree = $tree
+            orchestration_commit = $env:GITHUB_SHA
+            target = $env:DISKFORGE_TARGET
+            architecture = '${{ matrix.arch }}'
+            pe_machine = $env:DISKFORGE_PE
+            profile = 'release'
+            app_sha256 = $hash
+            app_size = $size
+            status = 'candidate-unsigned'
+            run_id = $env:GITHUB_RUN_ID
+            run_attempt = $env:GITHUB_RUN_ATTEMPT
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out.FullName 'build-info.json') -Encoding utf8
+          Write-Host "Candidat brut $commit | $env:DISKFORGE_TARGET | $hash | $size octets"
+      - name: Déposer le candidat portable (sans installateur)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: diskforge-ab87b1e-windows-${{ matrix.arch }}-portable-candidate
+          path: |
+            portable-candidate/diskforge.exe
+            portable-candidate/SHA256SUMS.txt
+            portable-candidate/build-info.json
+          if-no-files-found: error
+          retention-days: 7
