@@ -112,16 +112,50 @@ def main():
     layout_ipc = {"fileforge_session::fileforge_layout_load", "fileforge_session::fileforge_layout_save", "fileforge_session::fileforge_layout_clear"}
     require({name for name in registered if name.startswith("fileforge_session::")} == layout_ipc,
             "session FileForge : les trois IPC de disposition restent seuls autorisés")
+    # Only the reviewed, dormant bridge can refer to the native resume owner.
+    # Preserve the three layout-only IPC and prohibit all other access.
+    resume_ipc = {
+        "fileforge_resume::fileforge_resume_save": "app:AppHandle,state:State<'_,NativeFileForgeState>,request:ResumeSaveRequest",
+        "fileforge_resume::fileforge_resume_choose": "app:AppHandle,state:State<'_,NativeFileForgeState>",
+    }
+    require({name for name in registered if name.startswith("fileforge_resume::")} == set(resume_ipc),
+            "session FileForge candidate : surface IPC exacte")
+    for name, expected in resume_ipc.items():
+        actual = re.sub(r"\s+", "", commands[name]).rstrip(",")
+        require(actual == expected, f"signature IPC reprise imprévue : {name}")
+    resume_path = command_root / "fileforge_resume.rs"
+    resume_bridge = resume_path.read_text(encoding="utf-8")
+    require("const RESUME_RUNTIME_ALLOWED: bool = false;" in resume_bridge,
+            "reprise candidate : activation interdite sans recette native")
+    require(re.search(r"fn require_runtime\(\).*?\{\s*if !RESUME_RUNTIME_ALLOWED\s*\{\s*return Err\(", resume_bridge, re.S),
+            "reprise candidate : refus explicite par défaut")
+    for command in ("fileforge_resume_save", "fileforge_resume_choose"):
+        require(re.search(r"pub async fn " + command + r"\(.*?\)\s*->.*?\{\s*require_runtime\(\)\?;", resume_bridge, re.S),
+                "reprise candidate : refus avant toute consultation, dialogue et écriture")
+    require(resume_bridge.count(".blocking_pick_folder()") == 1
+            and resume_bridge.count(".blocking_show()") == 2
+            and ".set_can_create_directories(false)" in resume_bridge,
+            "reprise candidate : dialogue de confirmation et choix natif dédiés")
+    require("resume_with_confirmation(" in resume_bridge and "state.save_workspace_session(" in resume_bridge,
+            "reprise candidate : seul propriétaire natif autorisé")
+    require(not re.search(r"\b(?:path|approved|confirmed|fingerprint|revision)\s*:", resume_bridge),
+            "reprise candidate : ni chemin, consentement, ni témoin libre dans IPC")
+    api = (ROOT / "src/stitch/fileForgeResumeApi.ts").read_text(encoding="utf-8")
+    native_api = (ROOT / "src/stitch/fileForgeNativeApi.ts").read_text(encoding="utf-8")
+    require("NATIVE_RESUME_CANDIDATE=false" in api
+            and "...(NATIVE_RESUME_CANDIDATE?{resume:fileForgeResumeApi}:{})" in native_api,
+            "reprise candidate : aucun adapter actif ni IPC spontané par défaut")
     resume_symbols = ("ResumeStore", "save_resume_session", "finish_resume", "restore_selected", "fileforge-session.sqlite3",
                       "NativeResumePreview", "NativeResumeSelectionPermit", "begin_resume_selection",
-                      "preview_workspace_session", "save_workspace_session", "clear_workspace_session")
-    # Native resume remains dormant until privacy/Windows/interaction review.
+                      "preview_workspace_session", "save_workspace_session", "clear_workspace_session",
+                      "resume_with_confirmation")
     for path in (ROOT / "src-tauri/src").rglob("*.rs"):
-        require(not any(symbol in path.read_text(encoding="utf-8") for symbol in resume_symbols),
-                f"session FileForge candidate : accès Tauri interdit ({path.relative_to(ROOT)})")
+        if path != resume_path:
+            require(not any(symbol in path.read_text(encoding="utf-8") for symbol in resume_symbols),
+                    f"session FileForge candidate : accès Tauri hors pont dédié ({path.relative_to(ROOT)})")
     for path in (ROOT / "src").rglob("*.ts*"):
         require(not any(symbol in path.read_text(encoding="utf-8") for symbol in resume_symbols),
-                f"session FileForge candidate : accès renderer interdit ({path.relative_to(ROOT)})")
+                f"session FileForge candidate : accès renderer à l’owner natif interdit ({path.relative_to(ROOT)})")
     scheduled = (command_root / "scheduled_backup.rs").read_text(encoding="utf-8")
     require("const SCHEDULED_BACKUP_RUNTIME_ALLOWED: bool = false;" in scheduled,
             "sauvegarde planifiée candidate : activation interdite sans revue")
