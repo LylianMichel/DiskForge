@@ -9,12 +9,14 @@ Arbre local parent de préparation #161, tree `caece3366185d57cf140f6c4493eea6ec
 
 ### Recette cloud complémentaire, candidat test-only
 
-Les observations historiques ci-dessus ne sont pas le dernier état. Sur dev
+Les observations historiques de la préparation initiale (avant les PR #560 à #575)
+ci-dessus ne sont pas le dernier état. Sur dev
 `b003133d406d0aa5405b16b5f7cf80046047fb4c`, #158, #159, #160 et #161 ont
 désormais des preuves distinctes : vraie mTLS en duplex et TCP loopback, reçu
 réel lié à une approbation propriétaire, blocs bornés et SHA indépendant,
 puis publication native d'un buffer synthétique vérifié (NTFS Windows et
-fixture Linux). #157 doit rester une porte explicite. Aucun de ces résultats
+fixture Linux). #157 est clôturé sur GitHub ; le protocole a franchi cette
+porte, distincte de la reprise native et de la cible DEV. Aucun de ces résultats
 n'établit un transfert produit mTLS → publication sur les mêmes octets.
 
 Deux nouvelles recettes bornées sont ajoutées sur cette branche :
@@ -36,6 +38,6 @@ automatique sur le même dossier. Les tests ne modifient aucune API ni
 fonctionnalité runtime, ne cherchent aucun PC ni service réseau. Les
 résultats doivent être lus dans le CI de la branche exacte, pas présumés.
 **NO-GO #162** : restent à démontrer la reprise réellement intégrée et
-persistante si requise, la cible DEV, la porte #157 et sa validation ;
+persistante si requise, la cible DEV et sa validation ;
 #163 (LAN/porte native) est distinct. Pas de tag, release, activation ou
 clôture sur ces seuls essais.
