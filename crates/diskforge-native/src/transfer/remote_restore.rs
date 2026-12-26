@@ -325,6 +325,8 @@ impl<'a> PreparedRemoteRestore<'a> {
 
 #[cfg(test)]
 mod tests {
+    mod sync_publication;
+
     use super::*;
     use cap_std::ambient_authority;
     use std::{
