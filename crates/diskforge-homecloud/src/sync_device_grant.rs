@@ -26,6 +26,8 @@ pub struct DirectoryScope {
     pub share_generation: u64,
     pub directory: Id,
     pub directory_generation: u64,
+    /// Ceiling independently derived from the current share policy/direction.
+    pub maximum: Rights,
 }
 
 impl DirectoryScope {
@@ -61,7 +63,7 @@ pub enum Intent {
     Delete,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub struct Rights {
     pub metadata: bool,
     pub send: bool,
@@ -69,6 +71,12 @@ pub struct Rights {
 }
 
 impl Rights {
+    fn within(self, maximum: Self) -> bool {
+        (!self.metadata || maximum.metadata)
+            && (!self.send || maximum.send)
+            && (!self.receive || maximum.receive)
+    }
+
     fn permits(self, intent: Intent) -> bool {
         match intent {
             Intent::Metadata => self.metadata,
@@ -126,6 +134,9 @@ impl OwnerApproval {
             || ttl > MAX_TTL
         {
             return Err(Refusal::InvalidScope);
+        }
+        if !rights.within(scope.maximum) {
+            return Err(Refusal::Denied);
         }
         let expires = Instant::now()
             .checked_add(ttl)
@@ -278,7 +289,9 @@ impl GrantPolicy {
         if request.intent == Intent::Delete {
             return Err(Refusal::DeleteDisabled);
         }
-        if !grant.approval.rights.permits(request.intent) {
+        if !grant.approval.rights.permits(request.intent)
+            || !current_scope.maximum.permits(request.intent)
+        {
             return Err(Refusal::Denied);
         }
         if grant.requests.contains(&request.request_nonce) {
@@ -314,6 +327,7 @@ mod tests {
             share_generation: 1,
             directory: [5; 32],
             directory_generation: 1,
+            maximum: rights(),
         }
     }
 
@@ -369,6 +383,20 @@ mod tests {
         assert!(matches!(
             OwnerApproval::from_owner_confirmation(binding(), scope(), 7, rights(), MAX_TTL, false,),
             Err(Refusal::OwnerConfirmationRequired)
+        ));
+        assert!(matches!(
+            OwnerApproval::from_owner_confirmation(
+                binding(),
+                scope(),
+                7,
+                Rights {
+                    receive: true,
+                    ..rights()
+                },
+                MAX_TTL,
+                true,
+            ),
+            Err(Refusal::Denied)
         ));
         let mut policy = GrantPolicy::new(7).unwrap();
         assert_eq!(
@@ -439,6 +467,13 @@ mod tests {
             },
             DirectoryScope {
                 share_generation: 2,
+                ..scope()
+            },
+            DirectoryScope {
+                maximum: Rights {
+                    send: false,
+                    ..rights()
+                },
                 ..scope()
             },
         ] {
