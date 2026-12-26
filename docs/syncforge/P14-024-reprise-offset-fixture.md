@@ -39,3 +39,55 @@ confirmations owner sont synthétiques, pas une preuve native. Les résultats
 doivent être lus dans le CI exact. #162 reste **NO-GO** : cible DEV et
 intégration de la reprise native persistante si requise restent à démontrer.
 Pas de tag, publication runtime ou clôture. #163 reste distinct.
+
+## Complément : nouvelle authentification et ancrage propriétaire vivant
+
+Cette nouvelle recette **test-only Linux** est distincte du maintien de
+l'ancien grant décrit ci-dessus. Une véritable session mTLS fictive
+est coupée pendant le troisième bloc après deux blocs complets vérifiés.
+Le sender vérifie le MAC de l'ACK du troisième bloc (émis par le
+récepteur uniquement après les deux blocs précédents vérifiés et
+enregistrés). Le propriétaire de fixture garde indépendamment cette
+observation, le digest du transcript authentifié, le plan/source, le
+scope, les pins et le nonce de transfert déjà convenu. Il dérive
+l'offset/génération et le SHA préfixe de **ses propres octets source**,
+pas d'un offset ni d'une empreinte affirmés par le candidat.
+
+Le préfixe et son nombre de blocs fictifs sont écrits et synchronisés dans
+un fichier privé de fixture à création exclusive. L'ancien tampon est
+abandonné puis le fichier borné est rouvert. Les autres métadonnées
+historiques restent des valeurs de recette, aucun bearer, grant,
+réponse d'appariement ou clé n'est restauré depuis un fichier. Ce n'est
+pas l'adaptateur natif SQLite de #583/#588 ni un redémarrage réel de
+l'ensemble des processus.
+
+La politique propriétaire **reste vivante** : elle révoque l'ancien
+appariement ; l'ancre indépendante est consommée une seule fois
+(y compris en cas de refus), puis un **nouvel** appariement mTLS et
+une confirmation propriétaire synthétique séparée créent un nouveau
+grant de fixture. Le nonce d'appariement doit changer, les pins et le
+plan historique rester identiques ; le nouveau transcript lie aussi
+le digest de l'ancienne observation et sa génération. La relecture
+des octets depuis zéro, l'observation du nouveau grant avant lecture,
+le nombre exact d'octets restants, les hashes et EOF doivent tous
+réussir. Le nouveau grant est révoqué à la fin, succès ou refus.
+
+Recettes négatives : restauration cohérente d'un préfixe non nul
+plus ancien qui passe la relecture locale mais est refusé par l'ancre
+encore vivante ; absence de confirmation indépendante ; ancien MAC
+rejoué sur nouvel exporter ; ancre révoquée ; epoch propriétaire
+avancé ; rejeu d'une ancre consommée. Aucun payload ne doit circuler
+sur ces tentatives refusées. Consulter le CI du SHA exact.
+
+Cette observation propriétaire indépendante n'est **ni persistante, ni
+protégée contre son propre rollback, ni un véritable propriétaire
+natif**. La fixture montre seulement un cas où une ancre indépendante
+encore disponible empêche une restauration de préfixe côté récepteur et
+où une nouvelle autorisation synthétique est requise. Elle ne démontre
+pas les protections nécessaires si le propriétaire redémarre, si les
+deux états sont restaurés, ou si le stockage local est remplacé.
+Aucun couplage aux handles natifs ou à la DB #583/#588, service, LAN,
+IPC, permission, dépendance ou publication d'octets utilisateur.
+#162 demeure **NO-GO** : ancre propriétaire indépendante protégée,
+confirmation native réelle, reprise réellement couplée au checkpoint
+persistant et recette cible DEV sont requises. Aucun tag ni clôture.
