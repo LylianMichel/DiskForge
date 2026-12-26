@@ -58,7 +58,10 @@ struct Profile {
 
 impl Profile {
     fn new(base: &Path, actual: &Path, identifier: &str) -> Result<Self, String> {
-        if identifier != QA_ID || !base.is_absolute() || actual.as_os_str() != base.join(QA_ID).as_os_str() {
+        if identifier != QA_ID
+            || !base.is_absolute()
+            || actual.as_os_str() != base.join(QA_ID).as_os_str()
+        {
             return Err(REFUSED.into());
         }
         let profile = Self {
@@ -86,7 +89,10 @@ impl Profile {
         if !app.config().app.windows.is_empty() || app.config().identifier != QA_ID {
             return Err(REFUSED.into());
         }
-        let base = app.path().local_data_dir().map_err(|_| REFUSED.to_owned())?;
+        let base = app
+            .path()
+            .local_data_dir()
+            .map_err(|_| REFUSED.to_owned())?;
         let actual = app
             .path()
             .app_local_data_dir()
@@ -189,14 +195,20 @@ impl Metrics {
     }
 
     fn publish(&self, root: &str) -> Result<(), String> {
-        let mut active = self.active_generation.lock().map_err(|_| REFUSED.to_owned())?;
+        let mut active = self
+            .active_generation
+            .lock()
+            .map_err(|_| REFUSED.to_owned())?;
         *active = Some(root.to_owned());
         count(&self.committed);
         Ok(())
     }
 
     fn closed(&self, root: &str) -> Result<(), String> {
-        let mut active = self.active_generation.lock().map_err(|_| REFUSED.to_owned())?;
+        let mut active = self
+            .active_generation
+            .lock()
+            .map_err(|_| REFUSED.to_owned())?;
         if active.as_deref() == Some(root) {
             *active = None;
         }
@@ -297,10 +309,7 @@ async fn qa_resume_choose(
 }
 
 #[tauri::command]
-async fn qa_list(
-    state: State<'_, QaState>,
-    request: PageRequest,
-) -> Result<CataloguePage, String> {
+async fn qa_list(state: State<'_, QaState>, request: PageRequest) -> Result<CataloguePage, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         count(&state.metrics.list);
@@ -459,10 +468,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let base = std::env::temp_dir().join(format!(
-            "df-fileforge-qa-{}-{nonce}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("df-fileforge-qa-{}-{nonce}", std::process::id()));
         fs::create_dir(&base).unwrap();
         struct Fixture(PathBuf);
         impl Drop for Fixture {
@@ -480,12 +487,26 @@ mod tests {
         }
         let profile = Profile::new(&base, &app, QA_ID).unwrap();
         assert_ne!(profile.database, profile.webview);
-        assert!(fs::read_dir(profile.database().unwrap()).unwrap().next().is_none());
-        assert!(profile.selection(profile.fixtures.join("selected")).is_err());
+        assert!(
+            fs::read_dir(profile.database().unwrap())
+                .unwrap()
+                .next()
+                .is_none()
+        );
+        assert!(
+            profile
+                .selection(profile.fixtures.join("selected"))
+                .is_err()
+        );
         let selected = profile.fixtures.join("selected");
         fs::create_dir(&selected).unwrap();
         assert_eq!(profile.selection(selected.clone()).unwrap(), selected);
-        assert!(fs::read_dir(profile.database().unwrap()).unwrap().next().is_none());
+        assert!(
+            fs::read_dir(profile.database().unwrap())
+                .unwrap()
+                .next()
+                .is_none()
+        );
     }
 
     #[test]
@@ -493,11 +514,20 @@ mod tests {
         let state = Metrics::default();
         let initial = state.snapshot().unwrap();
         assert_eq!(initial.committed, 0);
-        assert_eq!(initial.choose + initial.preview + initial.save + initial.list, 0);
-        assert_eq!(initial.summary + initial.picker + initial.inspect + initial.breadcrumb, 0);
+        assert_eq!(
+            initial.choose + initial.preview + initial.save + initial.list,
+            0
+        );
+        assert_eq!(
+            initial.summary + initial.picker + initial.inspect + initial.breadcrumb,
+            0
+        );
         assert!(initial.active_generation.is_none());
         state.publish("root-1").unwrap();
-        assert_eq!(state.snapshot().unwrap().active_generation.as_deref(), Some("root-1"));
+        assert_eq!(
+            state.snapshot().unwrap().active_generation.as_deref(),
+            Some("root-1")
+        );
         state.closed("root-1").unwrap();
         assert!(state.snapshot().unwrap().active_generation.is_none());
     }
