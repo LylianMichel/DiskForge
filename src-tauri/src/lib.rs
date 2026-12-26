@@ -113,6 +113,8 @@ pub fn run() {
             commands::fileforge::fileforge_inspect,
             commands::fileforge::fileforge_breadcrumb,
             commands::fileforge::fileforge_close,
+            commands::fileforge_resume::fileforge_resume_save,
+            commands::fileforge_resume::fileforge_resume_choose,
             commands::fileforge_session::fileforge_layout_load,
             commands::fileforge_session::fileforge_layout_save,
             commands::fileforge_session::fileforge_layout_clear,

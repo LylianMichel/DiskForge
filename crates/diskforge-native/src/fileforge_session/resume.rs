@@ -33,10 +33,11 @@ const MAX_DIGESTS: usize = 192;
 const RESUME_ERR: &str =
     "Session FileForge indisponible, modifiée ou hors de la racine fraîchement sélectionnée.";
 
-/// In-memory session only. A null history entry denotes the selected root;
+/// In-memory session or explicit candidate IPC only. A null history entry denotes the selected root;
 /// favorites always refer to an observed directory, never the root itself.
 /// No path, display metadata, file selection, filter, job or rights are stored.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PaneSession<T> {
     pub history: Vec<Option<T>>,
     pub cursor: usize,

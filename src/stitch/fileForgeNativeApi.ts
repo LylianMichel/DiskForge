@@ -1,4 +1,5 @@
 import { fileForgeLayoutApi, type FileForgeLayoutApi } from "./fileForgeSessionApi";
+import { fileForgeResumeApi,NATIVE_RESUME_CANDIDATE,type FileForgeResumeApi } from "./fileForgeResumeApi";
 import { invoke } from "@tauri-apps/api/core";
 import {
   isEntryRef, validateListRequest, validateMetadata, validateBreadcrumb,
@@ -15,6 +16,7 @@ export type AnalysisOrigin =
 export type LiveSelection = { root_id:string; initial_parent:EntryRef|null };
 export interface FileForgeNativeApi extends FileDetailsCatalog {
   layout?:FileForgeLayoutApi;
+  resume?:FileForgeResumeApi;
   choose(origin:AnalysisOrigin|null): Promise<LiveSelection|null>;
   close(rootId:string):Promise<void>;
 }
@@ -28,6 +30,7 @@ export function checkSelection(value:unknown):LiveSelection {
 }
 export const fileForgeNativeApi:FileForgeNativeApi={
   layout:fileForgeLayoutApi,
+  ...(NATIVE_RESUME_CANDIDATE?{resume:fileForgeResumeApi}:{}),
   async choose(origin){const response=await invoke<unknown>("choose_fileforge_root",{origin});return response===null?null:checkSelection(response);},
   async list(request){validateListRequest(request);return invoke<ListPage>("fileforge_list",{request});},
   async inspect(entry){return validateMetadata(await invoke<DisplayMetadata>("fileforge_inspect",{entry}),entry);},

@@ -1520,3 +1520,108 @@ fn actual_ancestor_list_permission_is_required_even_if_leaf_remains_readable() {
         assert_eq!(fs::read(app.join(RESUME_FILE)).unwrap(), bytes);
     }
 }
+
+#[test]
+fn actual_resume_confirmation_entrypoint_cancellation_and_fresh_root() {
+    let f = Fixture::new();
+    let root = root(&f);
+    let app = f.0.join("app");
+    let store = ResumeStore::default();
+    let owner = NativeFileForgeState::default();
+    assert!(owner
+        .resume_with_confirmation(
+            &store,
+            &app,
+            |_| panic!("no session: consent must not be requested"),
+            || panic!("no session: picker must not run"),
+        )
+        .unwrap()
+        .is_none());
+
+    let initial = owner
+        .begin_selection()
+        .unwrap()
+        .finish(&root, None, &NativeScanState::default())
+        .unwrap();
+    let a = owner
+        .list(PageRequest {
+            root_id: initial.root_id.clone(),
+            parent: None,
+            offset: 0,
+            limit: 64,
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| item.display_path.ends_with("album-privé"))
+        .unwrap()
+        .entry_ref;
+    let pane = PaneSession {
+        history: vec![None, Some(a.clone())],
+        cursor: 1,
+        favorites: vec![a.clone()],
+    };
+    owner
+        .save_workspace_session(
+            &store,
+            &app,
+            &initial.root_id,
+            layout(),
+            &[pane.clone(), pane.clone(), pane.clone()],
+            Some(pane),
+        )
+        .unwrap();
+    owner.close(initial.root_id.clone()).unwrap();
+    let before = fs::read(app.join(RESUME_FILE)).unwrap();
+    // A withdrawn consent never opens the chooser, grants a root, or writes.
+    assert!(owner
+        .resume_with_confirmation(
+            &store,
+            &app,
+            |summary| {
+                assert_eq!(summary.history_entries, vec![2; 4]);
+                assert_eq!(summary.favorite_entries, vec![1; 4]);
+                false
+            },
+            || panic!("declined consent: picker must not run"),
+        )
+        .unwrap()
+        .is_none());
+    assert!(owner
+        .resume_with_confirmation(&store, &app, |_| true, || Ok(None))
+        .unwrap()
+        .is_none());
+    let absent = f.0.join("absent");
+    assert!(owner
+        .resume_with_confirmation(&store, &app, |_| true, || Ok(Some(absent)))
+        .is_err());
+    assert!(owner
+        .list(PageRequest {
+            root_id: initial.root_id.clone(),
+            parent: None,
+            offset: 0,
+            limit: 1,
+        })
+        .is_err());
+    assert_eq!(fs::read(app.join(RESUME_FILE)).unwrap(), before);
+    let resumed = owner
+        .resume_with_confirmation(&store, &app, |_| true, || Ok(Some(root.clone())))
+        .unwrap()
+        .unwrap();
+    assert_ne!(resumed.root_id, initial.root_id);
+    assert_eq!(resumed.tab_sessions[0].cursor, 1);
+    assert_eq!(resumed.tab_sessions[0].favorites[0].root_id, resumed.root_id);
+    let wire = serde_json::to_string(&resumed).unwrap();
+    assert!(!wire.contains("album-privé"));
+    assert!(!wire.contains(&format!("\"{}\"", initial.root_id)));
+    assert_eq!(fs::read(app.join(RESUME_FILE)).unwrap(), before);
+    assert!(owner
+        .list(PageRequest {
+            root_id: resumed.root_id.clone(),
+            parent: Some(a),
+            offset: 0,
+            limit: 1,
+        })
+        .is_err());
+    owner.close(resumed.root_id).unwrap();
+}
