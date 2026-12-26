@@ -780,6 +780,99 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn p14_014_windows_real_notifications_reconcile_same_size_modify_and_rename() {
+        use super::super::sync_versions::VersionSummary;
+        use super::super::sync_watch::{reconcile, windows::PairSignals, WatchLimits, WatchStatus};
+        use std::{cell::Cell, time::Duration};
+
+        let src = Fixture::new();
+        let dst = Fixture::new();
+        let data = Fixture::new();
+        let db = data.0.join("sync-versions.sqlite3");
+        let from = src.0.join("rename-from.txt");
+        let renamed = src.0.join("rename-to.txt");
+        let modified = src.0.join("modify.txt");
+        fs::write(&from, b"rename-data").unwrap();
+        fs::write(&modified, b"before-value").unwrap();
+        fs::write(dst.0.join("unchanged.txt"), b"keep").unwrap();
+        let plan = prepare_local_sync_preview(src.0.clone(), dst.0.clone()).unwrap();
+        plan.check_pair().unwrap();
+        let mut signals = PairSignals::open(&src.0, &dst.0).unwrap();
+        plan.check_pair().unwrap();
+        let cancel = CancellationToken::default();
+        let mutated = Cell::new(false);
+        let observations = Cell::new(0);
+        let result = reconcile(
+            WatchLimits {
+                duration: Duration::from_secs(8),
+                // Periodic fallback cannot trigger during this recipe.
+                periodic: Duration::from_secs(30),
+                debounce: Duration::from_millis(20),
+                max_observations: 3,
+            },
+            &cancel,
+            |timeout| {
+                if !mutated.replace(true) {
+                    assert_eq!(observations.get(), 1);
+                    fs::write(&modified, b"latest-value").unwrap();
+                    fs::rename(&from, &renamed).unwrap();
+                }
+                // Only real Win32 notifications can mark this observation dirty.
+                signals.wait(timeout)
+            },
+            || {
+                let report = plan
+                    .preview_sync(ManifestLimits::default(), &cancel, Some(&db))?
+                    .history
+                    .unwrap();
+                observations.set(observations.get() + 1);
+                match observations.get() {
+                    1 => assert_eq!(
+                        report,
+                        VersionSummary {
+                            revision: 1,
+                            new_versions: 3,
+                            unchanged: 0,
+                            absent: 0,
+                            history_count: 3
+                        }
+                    ),
+                    2 => {
+                        assert_eq!(
+                            report,
+                            VersionSummary {
+                                revision: 2,
+                                new_versions: 2,
+                                unchanged: 1,
+                                absent: 1,
+                                history_count: 5
+                            }
+                        );
+                        cancel.cancel();
+                    }
+                    _ => panic!("unexpected observation"),
+                }
+                Ok(report)
+            },
+        );
+        assert!(mutated.get());
+        assert_eq!(result.status, WatchStatus::Cancelled);
+        assert_eq!(result.observations, 2);
+        assert!(result.notifications >= 1, "no actual Win32 notification");
+        assert_eq!(result.last_version.unwrap().revision, 2);
+        assert_eq!(fs::read(&modified).unwrap(), b"latest-value");
+        assert_eq!(fs::read(&renamed).unwrap(), b"rename-data");
+        assert!(!from.exists());
+        assert_eq!(fs::read(dst.0.join("unchanged.txt")).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(&dst.0).unwrap().count(), 1);
+        // Release native handles before fixture cleanup.
+        drop(signals);
+        drop(plan);
+        println!("P14_014_WINDOWS_REAL_WATCH_RECONCILIATION_PASS");
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn windows_directory_notification_signals_actual_selected_fixture() {
         use super::super::sync_watch::windows::PairSignals;
         use std::time::{Duration, Instant};

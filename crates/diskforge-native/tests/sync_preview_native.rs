@@ -219,6 +219,346 @@ fn version_history_uses_actual_manifests_persists_and_preserves_absence() {
     assert_eq!(last.revision, 6);
 }
 
+// The gate fixture never recursively cleans a tree that may still contain
+// a rejected link. Only the known regular files are removed, then the empty
+// root itself. A cleanup failure leaves an isolated fixture rather than
+// risking traversal of a substituted junction or symlink.
+#[cfg(any(windows, target_os = "linux"))]
+struct GateFixture {
+    root: PathBuf,
+    files: &'static [&'static str],
+}
+#[cfg(any(windows, target_os = "linux"))]
+fn ordinary_fixture_entry(metadata: &fs::Metadata, directory: bool) -> bool {
+    if metadata.file_type().is_symlink()
+        || if directory {
+            !metadata.is_dir()
+        } else {
+            !metadata.is_file()
+        }
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    true
+}
+#[cfg(any(windows, target_os = "linux"))]
+fn fixture_cleanup_refused() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "fixture cleanup refused unexpected type",
+    )
+}
+#[cfg(any(windows, target_os = "linux"))]
+impl GateFixture {
+    fn new(files: &'static [&'static str]) -> Self {
+        static ID: AtomicU64 = AtomicU64::new(0);
+        let id = ID.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("df-sync-gate150-{}-{id}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        Self { root, files }
+    }
+    fn clean(&self) -> std::io::Result<()> {
+        match fs::symlink_metadata(&self.root) {
+            Ok(meta) if ordinary_fixture_entry(&meta, true) => (),
+            Ok(_) => return Err(fixture_cleanup_refused()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        for name in self.files {
+            let path = self.root.join(name);
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if ordinary_fixture_entry(&meta, false) => fs::remove_file(path)?,
+                Ok(_) => return Err(fixture_cleanup_refused()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+            }
+        }
+        // Never recursive, not even if a link unexpectedly remains.
+        fs::remove_dir(&self.root)
+    }
+}
+#[cfg(any(windows, target_os = "linux"))]
+impl Drop for GateFixture {
+    fn drop(&mut self) {
+        let _ = self.clean();
+    }
+}
+
+// A link guard is declared after the fixtures; even on assertion failure it
+// removes only the expected link itself, never recursively removes its target.
+#[cfg(any(windows, target_os = "linux"))]
+struct FixtureLink {
+    path: PathBuf,
+    directory: bool,
+}
+#[cfg(any(windows, target_os = "linux"))]
+impl FixtureLink {
+    fn remove(&self) -> std::io::Result<()> {
+        let metadata = fs::symlink_metadata(&self.path)?;
+        #[cfg(windows)]
+        if self.directory {
+            use std::os::windows::fs::MetadataExt;
+            let attributes = metadata.file_attributes();
+            if attributes & 0x410 != 0x410 {
+                return Err(fixture_cleanup_refused());
+            }
+            return fs::remove_dir(&self.path);
+        }
+        #[cfg(target_os = "linux")]
+        if self.directory {
+            if !metadata.file_type().is_symlink() {
+                return Err(fixture_cleanup_refused());
+            }
+            return fs::remove_file(&self.path);
+        }
+        if !ordinary_fixture_entry(&metadata, false) {
+            return Err(fixture_cleanup_refused());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.nlink() < 2 {
+                return Err(fixture_cleanup_refused());
+            }
+        }
+        fs::remove_file(&self.path)
+    }
+}
+#[cfg(any(windows, target_os = "linux"))]
+impl Drop for FixtureLink {
+    fn drop(&mut self) {
+        if fs::symlink_metadata(&self.path).is_ok() {
+            let _ = self.remove();
+        }
+    }
+}
+
+#[test]
+#[cfg(any(windows, target_os = "linux"))]
+fn p14_014_real_index_rename_modify_and_forbidden_link_refusal() {
+    use diskforge_native::transfer::sync_versions::VersionSummary;
+    use rusqlite::{Connection, OpenFlags};
+    let src = GateFixture::new(&["rename-from.txt", "rename-to.txt", "modify.txt"]);
+    let dst = GateFixture::new(&["untouched.txt"]);
+    let data = GateFixture::new(&[
+        "sync-versions.sqlite3",
+        "sync-versions.sqlite3-journal",
+        "sync-versions.sqlite3-wal",
+        "sync-versions.sqlite3-shm",
+    ]);
+    let outside = GateFixture::new(&["outside-sentinel.txt"]); // not selected
+    let db = data.root.join("sync-versions.sqlite3");
+    let from = src.root.join("rename-from.txt");
+    let renamed = src.root.join("rename-to.txt");
+    let modified = src.root.join("modify.txt");
+    let untouched = dst.root.join("untouched.txt");
+    let sentinel = outside.root.join("outside-sentinel.txt");
+    const BEFORE: &[u8] = b"before-value";
+    const AFTER: &[u8] = b"latest-value";
+    assert_eq!(BEFORE.len(), AFTER.len());
+    fs::write(&from, b"rename-content").unwrap();
+    fs::write(&modified, BEFORE).unwrap();
+    fs::write(&untouched, b"destination-content").unwrap();
+    fs::write(&sentinel, b"out-of-scope-synthetic-sentinel").unwrap();
+
+    // Each observation uses a new owner and the actual native selection plan;
+    // no fabricated event, manifest, version, or transfer is involved.
+    let record = || {
+        NativeDirectoryComparisonState::default()
+            .begin()
+            .unwrap()
+            .record_sync(
+                prepare_local_sync_preview(src.root.clone(), dst.root.clone()).unwrap(),
+                &db,
+            )
+    };
+    let first = record().unwrap().history.unwrap();
+    assert_eq!(
+        first,
+        VersionSummary {
+            revision: 1,
+            new_versions: 3,
+            unchanged: 0,
+            absent: 0,
+            history_count: 3
+        }
+    );
+    fs::write(&modified, AFTER).unwrap();
+    fs::rename(&from, &renamed).unwrap();
+    let second = record().unwrap();
+    assert_eq!(
+        second.history,
+        Some(VersionSummary {
+            revision: 2,
+            new_versions: 2,
+            unchanged: 1,
+            absent: 1,
+            history_count: 5
+        })
+    );
+    assert_eq!(
+        (second.source_only, second.destination_only, second.equal),
+        (2, 1, 0)
+    );
+    assert!(second
+        .preview
+        .iter()
+        .any(|entry| entry.source.as_deref() == Some("rename-to.txt")));
+    assert!(!second
+        .preview
+        .iter()
+        .any(|entry| entry.source.as_deref() == Some("rename-from.txt")));
+
+    // Independently verify the persisted pseudonymized rows and intervals,
+    // without printing any salt, digest, path, or identifier.
+    let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let count = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(count("SELECT count(*) FROM scope WHERE revision=2"), 1);
+    assert_eq!(count("SELECT count(*) FROM version"), 5);
+    assert_eq!(count("SELECT count(*) FROM version WHERE last_seen=2"), 3);
+    assert_eq!(
+        count("SELECT count(*) FROM version WHERE side=0 AND last_seen=1"),
+        2
+    );
+    // Same exact path, same size, changed digest: two content versions.
+    assert_eq!(count("SELECT count(*) FROM (SELECT item FROM version WHERE side=0 GROUP BY item HAVING count(*)=2 AND count(DISTINCT size)=1 AND count(DISTINCT digest)=2)"), 1);
+    // Rename is a new path observation with the same digest, never inferred
+    // deletion or rewriting of the old history.
+    assert_eq!(count("SELECT count(*) FROM (SELECT digest FROM version WHERE side=0 GROUP BY digest HAVING count(DISTINCT item)=2)"), 1);
+    drop(conn);
+    let unchanged_db = fs::read(&db).unwrap();
+
+    let link = FixtureLink {
+        path: src.root.join("outside-link"),
+        directory: true,
+    };
+    #[cfg(target_os = "linux")]
+    {
+        std::os::unix::fs::symlink(&outside.root, &link.path).unwrap();
+        assert!(fs::symlink_metadata(&link.path)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+    #[cfg(windows)]
+    {
+        use std::{os::windows::fs::MetadataExt, process::Command};
+        // Same native junction fixture technique as the existing scanner QA;
+        // no administrator, developer mode, interpolation or external paths.
+        use std::path::Component;
+        for path in [&link.path, &outside.root] {
+            assert!(
+                path.components().all(|component| match component {
+                    Component::Normal(name) => name
+                        .to_str()
+                        .is_some_and(|name| !name.contains(['[', ']', '*', '?'])),
+                    _ => true,
+                }),
+                "wildcard-like fixture path refused before junction creation"
+            );
+        }
+        let name = link.path.to_str().unwrap();
+        let target = outside.root.to_str().unwrap();
+        let result = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:DF150_LINK -Target $env:DF150_TARGET | Out-Null"])
+            .env("DF150_LINK", name.strip_prefix(r"\\?\").unwrap_or(name))
+            .env("DF150_TARGET", target.strip_prefix(r"\\?\").unwrap_or(target))
+            .output().unwrap();
+        assert!(
+            result.status.success(),
+            "synthetic junction creation unavailable"
+        );
+        assert_ne!(
+            fs::symlink_metadata(&link.path).unwrap().file_attributes() & 0x400,
+            0
+        );
+    }
+    assert!(prepare_local_sync_preview(link.path.clone(), dst.root.clone()).is_err());
+    let refused = record().unwrap_err();
+    assert!(
+        refused.starts_with("Source refusée :")
+            && (refused.contains("Lien ou entrée non ordinaire")
+                || refused.contains("Attribut Windows non pris en charge")),
+        "expected explicit link/reparse refusal, not unrelated failure"
+    );
+    assert_eq!(fs::read(&db).unwrap(), unchanged_db);
+    assert_eq!(
+        fs::read(&sentinel).unwrap(),
+        b"out-of-scope-synthetic-sentinel"
+    );
+    link.remove().unwrap();
+    assert!(fs::symlink_metadata(&link.path).is_err());
+
+    // A real physical hard link is also refused, not treated as an ordinary
+    // file merely because its name is located under the selected folder.
+    let hard = FixtureLink {
+        path: src.root.join("outside-hard-link.txt"),
+        directory: false,
+    };
+    fs::hard_link(&sentinel, &hard.path).unwrap();
+    let refused = record().unwrap_err();
+    assert!(
+        refused.starts_with("Source refusée :")
+            && refused.contains("lien physique non pris en charge")
+    );
+    assert_eq!(fs::read(&db).unwrap(), unchanged_db);
+    hard.remove().unwrap();
+    assert!(fs::symlink_metadata(&hard.path).is_err());
+    assert_eq!(
+        fs::read(&sentinel).unwrap(),
+        b"out-of-scope-synthetic-sentinel"
+    );
+
+    let recovered = record().unwrap().history.unwrap();
+    assert_eq!(
+        recovered,
+        VersionSummary {
+            revision: 3,
+            new_versions: 0,
+            unchanged: 3,
+            absent: 0,
+            history_count: 5
+        }
+    );
+    assert!(!from.exists());
+    assert_eq!(fs::read(&renamed).unwrap(), b"rename-content");
+    assert_eq!(fs::read(&modified).unwrap(), AFTER);
+    assert_eq!(fs::read(&untouched).unwrap(), b"destination-content");
+    assert_eq!(fs::read_dir(&dst.root).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&src.root).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(&outside.root).unwrap().count(), 1);
+    let bytes = fs::read(&db).unwrap();
+    for cleartext in [
+        b"rename-from.txt".as_slice(),
+        b"rename-to.txt",
+        b"modify.txt",
+        b"outside-sentinel.txt",
+        BEFORE,
+        AFTER,
+        b"out-of-scope-synthetic-sentinel",
+    ] {
+        assert!(!bytes
+            .windows(cleartext.len())
+            .any(|window| window == cleartext));
+    }
+    // Successful validation includes explicit nonrecursive cleanup.
+    for fixture in [&src, &dst, &data, &outside] {
+        fixture.clean().unwrap();
+        assert!(fs::symlink_metadata(&fixture.root).is_err());
+    }
+    println!("P14_014_REAL_RENAME_MODIFICATION_LINKS_INDEX_ATOMIC_PASS");
+}
+
 #[test]
 #[cfg(any(windows, target_os = "linux"))]
 fn version_history_invalid_store_refused_and_explicit_purge_keeps_files() {
