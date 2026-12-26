@@ -814,4 +814,165 @@ mod tests {
         );
         assert_eq!(absent.clients[0].status, DiscoveryStatus::NotDetected);
     }
+
+    // Test only: use actual Win32 volume checks and P07 capability-root opener,
+    // with injected, synthetic hints. No registry or known-folder access.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires dedicated GitHub-hosted Windows fixture"]
+    fn hosted_ntfs_discovery_fixture() {
+        use std::{fs, path::PathBuf};
+        assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+        assert_eq!(std::env::var("RUNNER_OS").as_deref(), Ok("Windows"));
+        assert_eq!(
+            std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+            Ok("github-hosted")
+        );
+        assert_eq!(
+            std::env::var("DFU037_FIXTURE").as_deref(),
+            Ok("hosted-native-v1")
+        );
+        // Use the disposable checkout only, not TEMP (which may be in Users or
+        // have a DOS-short-name alias) and never an installed client folder.
+        let checkout = PathBuf::from(std::env::var_os("GITHUB_WORKSPACE").unwrap());
+        let canonical = fs::canonicalize(checkout).unwrap();
+        let path = canonical.to_str().unwrap();
+        let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+        assert!(candidate(GameClient::Steam, path, Origin::Registry).is_some());
+        let root = PathBuf::from(path).join(format!("dfu037-fixture-{}", std::process::id()));
+        fs::create_dir(&root).expect("fresh isolated fixture directory required");
+        let fixture = Fixture(root);
+        let primary = fixture.dir("primary");
+        let other = fixture.dir("secondary");
+        let epic = fixture.dir("epic-fixture");
+        let index = primary.join("steamapps/libraryfolders.vdf");
+        let steam = primary.join("steamapps");
+        let steam2 = other.join("steamapps");
+        let epic_manifests = epic.join("Epic/EpicGamesLauncher/Data/Manifests");
+        fs::create_dir_all(steam.join("common/FixtureOne")).unwrap();
+        fs::create_dir_all(&steam2).unwrap();
+        fs::create_dir_all(&epic_manifests).unwrap();
+        let first = r#""AppState" {"appid" "42" "name" "Steam fixture" "installdir" "FixtureOne" "SizeOnDisk" "6500" "LastOwner" "DO_NOT_RETURN_SYNTHETIC_OWNER"}"#;
+        let second =
+            r#""AppState" {"appid" "43" "name" "Secondary fixture" "installdir" "FixtureTwo"}"#;
+        let bad = r#""AppState" {"appid" "44" "name" "Hostile" "installdir" "../escape"}"#;
+        let index_content = format!(
+            r#""libraryfolders" {{"0" "{}" "1" "{}" "2" "C:\\Users\\Other\\Never"}}"#,
+            primary.to_str().unwrap().replace('\\', "\\\\"),
+            other.to_str().unwrap().replace('\\', "\\\\")
+        );
+        let epic_content = r#"{"AppName":"fixture","DisplayName":"Epic fixture","InstallLocation":"Z:\\Fake\\NeverOpened","InstallSize":12}"#;
+        let files = [
+            (steam.join("appmanifest_42.acf"), first),
+            (steam2.join("appmanifest_43.acf"), second),
+            (steam2.join("appmanifest_44.acf"), bad),
+            (
+                steam2.join("libraryfolders.vdf"),
+                r#""libraryfolders" {"0" "Z:\\Never"}"#,
+            ),
+            (index.clone(), index_content.as_str()),
+            (epic_manifests.join("fixture.item"), epic_content),
+            (
+                steam.join("common/FixtureOne/untouched.txt"),
+                "synthetic payload",
+            ),
+            (
+                fixture.0.join("external.item"),
+                r#"{"AppName":"private","DisplayName":"Never read","InstallLocation":"Z:\\Fake","InstallSize":99}"#,
+            ),
+        ];
+        for (file, content) in &files {
+            fs::write(file, content).unwrap();
+        }
+        fs::hard_link(&files[7].0, epic_manifests.join("linked.item")).unwrap();
+        let roots = VecDeque::from([
+            candidate(
+                GameClient::Steam,
+                primary.to_str().unwrap(),
+                Origin::Registry,
+            )
+            .unwrap(),
+            candidate(
+                GameClient::EpicGames,
+                epic.to_str().unwrap(),
+                Origin::KnownFolder,
+            )
+            .unwrap(),
+        ]);
+        let mut opened = Vec::new();
+        let mut real_open = |hint: &Candidate| {
+            opened.push(hint.folder.clone());
+            super::super::open_library_root_detailed(Path::new(&hint.folder), hint.client).map_err(
+                |error| match error {
+                    super::super::LibraryOpenError::Missing => CandidateOpenError::Missing,
+                    super::super::LibraryOpenError::Refused(_) => CandidateOpenError::Refused,
+                },
+            )
+        };
+        let report = discover_candidates(roots, vec![], &mut real_open);
+        assert_eq!(opened.len(), 3); // no traversal or second-order index
+        assert_eq!(report.reports.len(), 3);
+        assert_eq!(report.clients[0].status, DiscoveryStatus::Partial);
+        assert_eq!(report.clients[1].status, DiscoveryStatus::Partial);
+        assert!(report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "unsafe_location"));
+        let rows: Vec<_> = report.reports.iter().flat_map(|r| r.games.iter()).collect();
+        assert_eq!(rows.len(), 3);
+        let known = rows.iter().find(|r| r.id == "steam:42").unwrap();
+        assert_eq!(known.title, "Steam fixture");
+        assert_eq!(known.size_bytes, Some(6500));
+        assert!(known.installed);
+        assert_eq!(
+            known.installation_path.as_deref(),
+            Some(steam.join("common").join("FixtureOne").to_str().unwrap())
+        );
+        assert!(known.provenance.contains("Registre local Steam"));
+        let unknown = rows.iter().find(|r| r.id == "steam:43").unwrap();
+        assert_eq!(unknown.size_bytes, None);
+        assert!(!unknown.installed);
+        assert!(unknown.provenance.contains("Index local"));
+        let declared = rows.iter().find(|r| r.id == "epic:fixture").unwrap();
+        assert_eq!(declared.size_bytes, Some(12));
+        assert_eq!(
+            declared.installation_path.as_deref(),
+            Some(r"Z:\Fake\NeverOpened")
+        );
+        assert!(!declared.installed);
+        assert!(rows.iter().all(|r| r.migration_plan.steps.is_empty()));
+        let wire = serde_json::to_string(&report).unwrap();
+        assert!(!wire.contains("DO_NOT_RETURN_SYNTHETIC_OWNER"));
+        assert!(!wire.contains("Never read"));
+        assert!(!wire.contains("../escape"));
+        // Native no-client result: missing ordinary fixture directory only.
+        let absent = fixture.0.join("absent");
+        let absent = VecDeque::from([candidate(
+            GameClient::Steam,
+            absent.to_str().unwrap(),
+            Origin::KnownFolder,
+        )
+        .unwrap()]);
+        let missing = discover_candidates(absent, vec![], |hint| {
+            super::super::open_library_root_detailed(Path::new(&hint.folder), hint.client).map_err(
+                |error| match error {
+                    super::super::LibraryOpenError::Missing => CandidateOpenError::Missing,
+                    super::super::LibraryOpenError::Refused(_) => CandidateOpenError::Refused,
+                },
+            )
+        });
+        assert!(missing.reports.is_empty());
+        assert!(missing
+            .clients
+            .iter()
+            .all(|c| c.status == DiscoveryStatus::NotDetected));
+        for (file, content) in &files {
+            assert_eq!(fs::read_to_string(file).unwrap(), *content);
+        }
+        assert_eq!(
+            fs::read_to_string(epic_manifests.join("linked.item")).unwrap(),
+            files[7].1
+        );
+        println!("DFU037_NATIVE_NTFS_OK: three fixture rows, native opener, hostile manifest/link refusal, missing client and untouched content");
+    }
 }
