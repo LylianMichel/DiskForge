@@ -1096,7 +1096,7 @@ async fn actual_service_restart_refuses_unrevoked_bearers_over_tls() {
         .provision_account(
             &a,
             PASSWORD_A.as_bytes(),
-            &DisplayName::new("Restart A").unwrap(),
+            &DisplayName::new("RestartA").unwrap(),
             256,
         )
         .unwrap();
@@ -1104,7 +1104,7 @@ async fn actual_service_restart_refuses_unrevoked_bearers_over_tls() {
         .provision_account(
             &b,
             PASSWORD_B.as_bytes(),
-            &DisplayName::new("Restart B").unwrap(),
+            &DisplayName::new("RestartB").unwrap(),
             256,
         )
         .unwrap();
