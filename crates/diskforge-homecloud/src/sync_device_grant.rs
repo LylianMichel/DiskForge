@@ -200,7 +200,11 @@ impl GrantPolicy {
             return Err(Refusal::WrongDirectory);
         }
         let binding = approval.binding;
-        if !receipt.matches_binding(&binding.pairing_nonce, &binding.local_pin, &binding.peer_pin) {
+        if !receipt.matches_binding(
+            &binding.pairing_nonce,
+            &binding.local_pin,
+            &binding.peer_pin,
+        ) {
             return Err(Refusal::WrongBinding);
         }
         let expires = approval.expires.min(receipt.expires_at());
@@ -322,15 +326,8 @@ mod tests {
     }
 
     fn approval(binding: DeviceBinding, scope: DirectoryScope, epoch: u64) -> OwnerApproval {
-        OwnerApproval::from_owner_confirmation(
-            binding,
-            scope,
-            epoch,
-            rights(),
-            MAX_TTL,
-            true,
-        )
-        .unwrap()
+        OwnerApproval::from_owner_confirmation(binding, scope, epoch, rights(), MAX_TTL, true)
+            .unwrap()
     }
 
     // Test-only receipt fixture; real TLS pairing is tested separately in
@@ -358,7 +355,11 @@ mod tests {
     fn setup() -> GrantPolicy {
         let mut policy = GrantPolicy::new(7).unwrap();
         policy
-            .register(receipt(binding(), 7), approval(binding(), scope(), 7), scope())
+            .register(
+                receipt(binding(), 7),
+                approval(binding(), scope(), 7),
+                scope(),
+            )
             .unwrap();
         policy
     }
@@ -366,14 +367,7 @@ mod tests {
     #[test]
     fn p14_021_separate_confirmation_and_exact_receipt_binding() {
         assert!(matches!(
-            OwnerApproval::from_owner_confirmation(
-                binding(),
-                scope(),
-                7,
-                rights(),
-                MAX_TTL,
-                false,
-            ),
+            OwnerApproval::from_owner_confirmation(binding(), scope(), 7, rights(), MAX_TTL, false,),
             Err(Refusal::OwnerConfirmationRequired)
         ));
         let mut policy = GrantPolicy::new(7).unwrap();
@@ -401,7 +395,11 @@ mod tests {
             );
         }
         policy
-            .register(receipt(binding(), 7), approval(binding(), scope(), 7), scope())
+            .register(
+                receipt(binding(), 7),
+                approval(binding(), scope(), 7),
+                scope(),
+            )
             .unwrap();
         assert_eq!(
             policy.observe(request(), scope()),
@@ -445,7 +443,13 @@ mod tests {
             },
         ] {
             assert_eq!(
-                policy.observe(Request { scope: changed, ..r }, changed),
+                policy.observe(
+                    Request {
+                        scope: changed,
+                        ..r
+                    },
+                    changed
+                ),
                 Err(Refusal::WrongDirectory)
             );
             assert_eq!(policy.observe(r, changed), Err(Refusal::WrongDirectory));
@@ -486,14 +490,22 @@ mod tests {
             Err(Refusal::RevokedOrUnknown)
         );
         assert_eq!(
-            policy.register(receipt(binding(), 7), approval(binding(), scope(), 7), scope()),
+            policy.register(
+                receipt(binding(), 7),
+                approval(binding(), scope(), 7),
+                scope()
+            ),
             Err(Refusal::Replayed)
         );
         assert_eq!(policy.advance_epoch(7), Err(Refusal::StaleEpoch));
         policy.advance_epoch(8).unwrap();
         assert_eq!(policy.observe(request(), scope()), Err(Refusal::StaleEpoch));
         assert_eq!(
-            policy.register(receipt(binding(), 8), approval(binding(), scope(), 8), scope()),
+            policy.register(
+                receipt(binding(), 8),
+                approval(binding(), scope(), 8),
+                scope()
+            ),
             Err(Refusal::Replayed)
         );
 
