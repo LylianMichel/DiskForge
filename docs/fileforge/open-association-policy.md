@@ -110,3 +110,53 @@ interne de texte (fonction distincte, qui ne satisfait pas #100). Une preuve
 de source seule n'autorise pas le passage de cette porte ni la clôture du
 ticket. Aucun changement de registre, aucune exécution d'application,
 aucun accès aux PC réels ou réseau n'a été effectué par ce travail.
+
+
+### Observation de l'association native (test-only, 26/12/2026)
+
+La suite ajoute `association_candidate/handler_observation.rs`. Le seul appel
+réel est une interrogation bornée de l'association `.txt`, verbe `open`,
+via `AssocQueryStringW`, réservée au runner GitHub Windows hébergé de cette
+PR. Le test ne lit ni n'ouvre le fichier exécutable désigné, ne lance
+aucune application, ne modifie aucun registre et n'exporte aucun nom,
+commande, chemin ou identifiant d'application. Les chaînes de l'OS sont
+des observations non fiables tenues en mémoire, jamais une commande.
+
+- `ASSOCF_NOFIXUPS` évite les réparations d'association ; `NOTRUNCATE`
+  et plafond 4096 caractères UTF-16 ; `INIT_IGNOREUNKNOWN` et
+  `IGNOREBASECLASS` évitent le repli. Aucun `VERIFY`, remappage Rundll,
+  protocole ni wildcard.
+- Deux observations consécutives doivent être identiques. Les champs
+  COM/DDE/AppID indirects ne sont testés que par sondage de présence, sans
+  récupérer leur contenu. Un HRESULT générique n'est pas preuve d'absence.
+- Refus des chemins UNC/device/ADS, relatifs, alias, double extension,
+  interpréteurs évidents, ou verbe qui ne correspond pas exactement à
+  l'unique gabarit canonique (comparaison de chaîne, aucune interprétation).
+  La forme d'un chemin lecteur ne prouve ni volume local ni identité OS.
+- Même un gabarit canonique est **bloqué faute de pin indépendant du lecteur**.
+  Aucun pin n'est configuré. Le journal de CI ne rapporte qu'un statut
+  de refus et le nombre d'interrogations ; un handler introuvable ou une
+  indirection ne constitue pas une preuve positive de résolution.
+- Deux tests synthétiques de refus et un test natif d'observation ; si
+  hors runner GitHub de cette PR, le test natif indique explicitement
+  NOT_RUN et n'interroge rien.
+
+Sources officielles : [ASSOCF](https://learn.microsoft.com/en-us/windows/win32/shell/assocf_str),
+[AssocQueryStringW](https://learn.microsoft.com/en-us/windows/win32/api/shlwapi/nf-shlwapi-assocquerystringw)
+et [ASSOCSTR](https://learn.microsoft.com/en-us/windows/win32/api/shlwapi/ne-shlwapi-assocstr).
+
+L'approche possible reste un choix produit séparé : lecteur précisément
+approuvé, binaire signé et SHA indépendamment épinglés, vérification à
+partir d'un handle stable, contrôle des options de lancement réelles et
+confinement, snapshot privé explicitement consenti et non substituable,
+preuve de consommation et durée de vie/nettoyage. Un nom de programme
+ou une signature seule ne définit pas la confiance. Le
+[contrat WINTRUST_FILE_INFO](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/ns-wintrust-wintrust_file_info)
+offre une vérification d'objet fichier, et [WINTRUST_DATA](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/ns-wintrust-wintrust_data)
+une option cache-only sans récupération réseau ; elles ne sont pas
+invoquées pour un lecteur inconnu. Même
+[CreateProcessW](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw)
+avec un chemin d'application explicite ne prouve pas quel fichier est
+consommé par le lecteur. À défaut de choix et preuve, seule consultation
+interne TXT est une option séparée, sans satisfaire l'ouverture OS #100.
+Le gate reste OFF : aucun lancement ou changement d'association.

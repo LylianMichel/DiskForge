@@ -2,6 +2,8 @@
 //! This module is compiled only in native unit tests; no runtime/IPC caller,
 //! OS association, shell execution, content export or snapshot is introduced.
 //! The proof deliberately remains BlockedUntilNativeAssociationProof.
+mod handler_observation;
+
 use super::*;
 use diskforge_domain::fileforge::open_policy::{
     review_open_preflight, ObservedFormat, ObservedIdentity, OpenObservation, OpenPreflight,
