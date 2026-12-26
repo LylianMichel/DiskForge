@@ -16,7 +16,10 @@ ou clé n'est conservé. Son Debug ne montre que la révision.
 
 - Un reçu valide ne suffit pas. Une confirmation distincte du propriétaire
   doit choisir le pair exact, le partage, le dossier et leurs générations,
-  les droits explicites et le délai. La confirmation est un contrat
+  les droits explicites et le délai. Ces droits sont bornés par le plafond
+  direction/politique courante du partage, observé indépendamment ; un
+  dépassement est refusé et tout changement du plafond invalide la
+  corrélation. La confirmation est un contrat
   d'adaptateur candidat, **pas** un dialogue utilisateur ni une permission.
 - Consommation par valeur du reçu et de la confirmation, durée effective
   limitée à la plus courte expiration, refus d'un pair, partage, dossier
