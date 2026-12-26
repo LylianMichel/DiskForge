@@ -36,6 +36,10 @@ pub mod rate_limit;
 #[cfg(any(feature = "loopback-server", feature = "loopback-client"))]
 pub mod sync_pairing;
 
+// Dormant device/folder grant candidate; no transport or native file authority.
+#[cfg(any(feature = "loopback-server", feature = "loopback-client"))]
+pub mod sync_device_grant;
+
 // Local verification contract only; no downloader, updater or trust key.
 #[cfg(any(feature = "loopback-server", feature = "loopback-client"))]
 pub mod update_validation;
