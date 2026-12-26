@@ -13,6 +13,10 @@ mod scan_index;
 #[cfg(test)]
 mod storage_health_probe;
 pub mod transfer;
+// Exact protocol limits for the cross-stage native unit fixture only.
+#[cfg(test)]
+#[path = "../tests/support/syncforge_protocol/wire.rs"]
+mod syncforge_protocol;
 pub use duplicates::{DuplicatePage, DuplicatePaths, DuplicateSummary, GroupDecision};
 mod visualization;
 mod volume;

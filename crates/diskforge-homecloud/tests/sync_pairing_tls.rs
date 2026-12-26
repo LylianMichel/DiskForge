@@ -31,6 +31,11 @@ use tokio::{
 };
 use tokio_rustls::TlsConnector;
 
+#[path = "support/sync_payload_bridge.rs"]
+mod sync_payload_bridge;
+#[path = "../../diskforge-native/tests/support/syncforge_protocol/wire.rs"]
+mod syncforge_protocol;
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 struct Fixture(PathBuf);
