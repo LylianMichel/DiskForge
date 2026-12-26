@@ -143,8 +143,8 @@ pub(crate) struct BackupReport {
     pub published_objects: u64,
     pub destination_started: bool,
     pub error: Option<BackupError>,
-    /// Typed storage fault, if the existing staging operation reported one;
-    /// never an OS error string, path, ID or secret.
+    /// Typed storage fault if a real verification read or staging/publication
+    /// operation reported one. Never an OS error string, path, ID or secret.
     pub storage_error: Option<BlobError>,
 }
 
@@ -159,6 +159,13 @@ pub(crate) struct BackupMonitor {
 impl BackupMonitor {
     pub(crate) fn report(&self) -> BackupReport {
         self.report
+    }
+
+    /// Preserve the underlying bounded storage category without changing the
+    /// established business error or granting recovery/restore authority.
+    fn storage_failure(&mut self, error: BlobError, mapped: BackupError) -> BackupError {
+        self.report.storage_error = Some(error);
+        mapped
     }
 
     pub(crate) fn run<T>(
@@ -406,7 +413,7 @@ fn capture_kind(
     for row in &inventory {
         let bytes = source
             .read_verified(&row.id, row.size, &row.hash)
-            .map_err(|_| BackupError::Integrity)?;
+            .map_err(|error| monitor.storage_failure(error, BackupError::Integrity))?;
         push(&mut archive, row.id.as_str().as_bytes())?;
         push(&mut archive, &row.size.to_le_bytes())?;
         push(&mut archive, row.hash.as_str().as_bytes())?;
@@ -517,7 +524,7 @@ pub(crate) fn verify(
     receipt: &BackupReceipt,
     confirmed: bool,
 ) -> Result<VerifiedArchive, BackupError> {
-    verify_kind(source, receipt, confirmed, ArchiveKind::LegacyFixture)
+    verify_kind(source, receipt, confirmed, ArchiveKind::LegacyFixture, None)
 }
 
 pub(crate) fn verify_projection(
@@ -525,7 +532,13 @@ pub(crate) fn verify_projection(
     receipt: &BackupReceipt,
     confirmed: bool,
 ) -> Result<VerifiedArchive, BackupError> {
-    verify_kind(source, receipt, confirmed, ArchiveKind::CredentialFreeV5)
+    verify_kind(
+        source,
+        receipt,
+        confirmed,
+        ArchiveKind::CredentialFreeV5,
+        None,
+    )
 }
 
 fn verify_kind(
@@ -533,13 +546,17 @@ fn verify_kind(
     receipt: &BackupReceipt,
     confirmed: bool,
     kind: ArchiveKind,
+    monitor: Option<&mut BackupMonitor>,
 ) -> Result<VerifiedArchive, BackupError> {
     if !confirmed {
         return Err(BackupError::Refused);
     }
     let archive = source
         .read_verified(&receipt.id, receipt.size, &receipt.hash)
-        .map_err(|_| BackupError::Integrity)?;
+        .map_err(|error| match monitor {
+            Some(monitor) => monitor.storage_failure(error, BackupError::Integrity),
+            None => BackupError::Integrity,
+        })?;
     parse(&archive, kind)
 }
 
@@ -631,7 +648,7 @@ fn restore_kind(
     {
         return Err(BackupError::Refused);
     }
-    let verified = verify_kind(source, receipt, true, kind)?;
+    let verified = verify_kind(source, receipt, true, kind, Some(&mut *monitor))?;
     if verified
         .metadata
         .backup_accounts()
@@ -662,7 +679,7 @@ fn restore_kind(
         objects_left = objects_left.checked_sub(1).ok_or(BackupError::Integrity)?;
         if dest
             .read_verified(&record.id, record.size, &record.hash)
-            .map_err(|_| BackupError::Integrity)?
+            .map_err(|error| monitor.storage_failure(error, BackupError::Integrity))?
             != *bytes
         {
             return Err(BackupError::Integrity);

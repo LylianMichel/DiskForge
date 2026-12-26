@@ -166,10 +166,30 @@ fn live_pane(pane: &PaneSession<EntryRef>) -> PaneSession<EntryReference> {
         favorites: pane.favorites.iter().map(Into::into).collect(),
     }
 }
+/// Native-only preview handle for one owner generation. The private Arc
+/// identifies a single explicit preview, even when its persisted content is
+/// unchanged. It cannot be serialized or reconstructed by a renderer.
+#[derive(Clone, Debug)]
+pub struct NativeResumePreview {
+    preview: SessionPreview,
+    witness: Arc<()>,
+}
+impl NativeResumePreview {
+    pub fn summary(&self) -> &SessionPreview {
+        &self.preview
+    }
+}
+struct PendingResume {
+    witness: Arc<()>,
+    store: ResumeStore,
+    app_dir: PathBuf,
+    revision: SessionRevision,
+}
 #[derive(Default)]
 struct Session {
     selecting: bool,
     catalog: Option<NativeCatalog>,
+    pending_resume: Option<PendingResume>,
 }
 #[derive(Clone, Default)]
 pub struct NativeFileForgeState(Arc<Mutex<Session>>);
@@ -198,10 +218,38 @@ impl NativeFileForgeState {
         if session.selecting {
             return Err("Une sélection FileForge est déjà en cours.".into());
         }
+        // A normal chooser is not a continuation of a saved-session preview,
+        // even if it is cancelled or later selects the exact same root.
+        session.pending_resume = None;
         session.selecting = true;
         Ok(NativeSelectionPermit {
             state: self.clone(),
             committed: false,
+        })
+    }
+    /// One explicit resume action consumes the exact preview from this
+    /// owner, without accepting a store, app path, or document revision from
+    /// the caller. A stale/foreign preview cannot start a picker.
+    pub fn begin_resume_selection(
+        &self,
+        preview: &NativeResumePreview,
+    ) -> Result<NativeResumeSelectionPermit, String> {
+        let mut session = self.lock()?;
+        if session.selecting || session.catalog.is_some() {
+            return Err("Fermez la sélection FileForge avant la reprise.".into());
+        }
+        let pending = session
+            .pending_resume
+            .take()
+            .filter(|pending| Arc::ptr_eq(&pending.witness, &preview.witness))
+            .ok_or("Rechargez l’aperçu de la session FileForge.")?;
+        session.selecting = true;
+        Ok(NativeResumeSelectionPermit {
+            selection: NativeSelectionPermit {
+                state: self.clone(),
+                committed: false,
+            },
+            pending,
         })
     }
     fn with_catalog<T>(
@@ -318,22 +366,34 @@ impl NativeFileForgeState {
         &self,
         store: &ResumeStore,
         app_dir: &Path,
-    ) -> Result<Option<SessionPreview>, String> {
-        let session = self.lock()?;
+    ) -> Result<Option<NativeResumePreview>, String> {
+        let mut session = self.lock()?;
         if session.selecting || session.catalog.is_some() {
             return Err("Fermez la sélection FileForge avant la reprise.".into());
         }
-        store.preview_workspace(app_dir)
+        session.pending_resume = None;
+        let Some(preview) = store.preview_workspace(app_dir)? else {
+            return Ok(None);
+        };
+        let witness = Arc::new(());
+        session.pending_resume = Some(PendingResume {
+            witness: witness.clone(),
+            store: store.clone(),
+            app_dir: app_dir.to_path_buf(),
+            revision: preview.revision.clone(),
+        });
+        Ok(Some(NativeResumePreview { preview, witness }))
     }
     pub fn clear_workspace_session(
         &self,
         store: &ResumeStore,
         app_dir: &Path,
     ) -> Result<(), String> {
-        let session = self.lock()?;
+        let mut session = self.lock()?;
         if session.selecting || session.catalog.is_some() {
             return Err("Fermez la sélection FileForge avant d’effacer la session.".into());
         }
+        session.pending_resume = None;
         store.clear(app_dir)
     }
     /// Persist full pane snapshots from this exact selected root only. No path,
@@ -371,6 +431,7 @@ impl NativeFileForgeState {
             return Err("Sélection FileForge absente ou obsolète.".into());
         }
         session.catalog = None;
+        session.pending_resume = None;
         Ok(())
     }
 }
@@ -393,26 +454,29 @@ pub struct NativeSelectionPermit {
     state: NativeFileForgeState,
     committed: bool,
 }
-impl NativeSelectionPermit {
+/// Only the dedicated resume chooser can commit a persisted session. Dropping
+/// this permit (cancellation or refusal) releases the selection, but never
+/// re-arms a consumed preview or changes persisted state.
+pub struct NativeResumeSelectionPermit {
+    selection: NativeSelectionPermit,
+    pending: PendingResume,
+}
+impl NativeResumeSelectionPermit {
     /// This candidate is not registered as IPC. The caller must pass the
     /// independent native chooser result, never a persisted or renderer path.
     /// A closed root is mandatory; commit only after every location reconciles.
-    pub fn finish_resume(
-        mut self,
-        selected_root: &Path,
-        store: &crate::fileforge_session::resume::ResumeStore,
-        app_dir: &Path,
-        expected: &SessionRevision,
-    ) -> Result<LiveResumedSession, String> {
+    pub fn finish_resume(mut self, selected_root: &Path) -> Result<LiveResumedSession, String> {
         {
-            let session = self.state.lock()?;
+            let session = self.selection.state.lock()?;
             if !session.selecting || session.catalog.is_some() {
                 return Err("Fermez la sélection FileForge avant la reprise.".into());
             }
         }
         let catalog = NativeCatalog::from_selected_root(selected_root).map_err(message)?;
-        let resumed = store
-            .restore_workspace(app_dir, catalog, expected)?
+        let resumed = self
+            .pending
+            .store
+            .restore_workspace(&self.pending.app_dir, catalog, &self.pending.revision)?
             .ok_or("Aucune session FileForge enregistrée.")?;
         let output = LiveResumedSession {
             root_id: resumed.catalog.root_id().as_str().into(),
@@ -426,15 +490,17 @@ impl NativeSelectionPermit {
             tab_sessions: resumed.tab_sessions.iter().map(live_pane).collect(),
             right_session: resumed.right_session.as_ref().map(live_pane),
         };
-        let mut session = self.state.lock()?;
+        let mut session = self.selection.state.lock()?;
         if !session.selecting || session.catalog.is_some() {
             return Err("Sélection expirée ou déjà ouverte.".into());
         }
         session.catalog = Some(resumed.catalog);
         session.selecting = false;
-        self.committed = true;
+        self.selection.committed = true;
         Ok(output)
     }
+}
+impl NativeSelectionPermit {
     /// Pass only a path returned by the native chooser. An observed result is
     /// checked again *after* chooser returns; it cannot choose the root itself.
     pub fn finish(

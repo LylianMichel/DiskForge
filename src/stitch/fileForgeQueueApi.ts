@@ -28,6 +28,22 @@ export function decodeQueue(value:unknown):QueueView{
   });
   return {epoch:value.epoch,revision:value.revision,rows};
 }
+/** Optional native integration: absent/invalid adapters must not create
+ * a renderer queue scope or start observation. Read data descriptors only;
+ * capability getters and arbitrary callable fallback values are refused. */
+export function fileForgeQueueApiFor(adapter:unknown):FileForgeQueueApi|undefined {
+  try {
+    if(typeof adapter!=="object"||adapter===null)return undefined;
+    const slot=Object.getOwnPropertyDescriptor(adapter,"fileForgeQueueApi");
+    const candidate=slot&&"value" in slot?slot.value:undefined;
+    if(typeof candidate!=="object"||candidate===null||Array.isArray(candidate))return undefined;
+    for(const key of ["snapshot","pick","dispatch","cancel"]){
+      const method=Object.getOwnPropertyDescriptor(candidate,key);
+      if(!method||!("value" in method)||typeof method.value!=="function")return undefined;
+    }
+    return candidate as FileForgeQueueApi;
+  }catch{return undefined;}
+}
 export const fileForgeQueueApi:FileForgeQueueApi={
   snapshot:async()=>decodeQueue(await invoke("fileforge_queue_snapshot")),
   pick:async(epoch,revision)=>decodeQueue(await invoke("fileforge_queue_pick",{epoch,revision})),

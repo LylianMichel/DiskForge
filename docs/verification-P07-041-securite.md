@@ -67,3 +67,29 @@ cargo test --locked --manifest-path crates/diskforge-native/Cargo.toml --test p0
 Attendu : `1 passed; 0 failed`, marqueur `P07-041_LOCKED_SOURCE_REAL_WINDOWS_REFUSAL_VERIFIED`. Le test ouvre un fichier **fictif** read-only avec partage nul, constate la violation de partage 32 via un second handle, refuse la préparation native, relâche le permis de sélection et les handles, puis confirme que le même fichier peut être préparé sans publication et que le plan refuse l'ouverture d'un writer concurrent. Les identifiants volume/fichier et octets de la source doivent rester inchangés ; destination vide, journal absent, aucun transfert actif. Aucune opération de copie/déplacement réelle n'est démarrée.
 
 **État du nouveau test :** candidat non exécuté sur Windows par l'audit cloud. Ne pas le déclarer validé avant les logs CI exacts. La preuve reste une fixture de service, pas une recette WebView ou un contrôle de permissions sur les disques physiques du développeur. #41 reste ouvert tant que les autres cas et la décision DEV de sécurité ne sont pas validés. Les injections de quota/déconnexion ne prouvent pas à elles seules une coupure matérielle ou un arrêt brutal réel.
+
+## Correctif du harnais — isolation des fixtures parallèles
+
+La CI Windows ARM64 de la PR #549 (run 51875877154, job 160383577355,
+candidat f7bbc45e4b60253d9e79e2ac0d6b9332123e47d7) a signalé une
+collision de création de dossier de fixture (AlreadyExists, code 183)
+avant les assertions de la recette cache/entrées malformées. Le nom
+précédent reposait sur le PID et un timestamp ; deux tests parallèles
+peuvent obtenir le même tick de l'horloge Windows. Ce n'est pas une
+défaillance de validation des droits ou du moteur de transfert.
+
+Le harnais ajoute une séquence atomique monotone (exhaustion refusée),
+crée exclusivement le dossier et ne retente que AlreadyExists, au plus
+64 fois. Un dossier qui existe déjà n'est jamais réutilisé, examiné
+ou supprimé par l'allocateur. Seule une création réussie donne une
+fixture possédée par son test. Les recettes existantes ne sont ni
+sérialisées ni assouplies. Le test déterministe crée un candidat
+collision avec sentinelle synthétique, fixe le même timestamp pour
+huit threads, exige des noms distincts et des dossiers créés vides,
+confirme la sentinelle intacte et le refus immédiat des autres erreurs.
+Il ne nettoie que ses propres dossiers vides, sans récursion.
+
+Marqueur attendu : P07-041_PARALLEL_FIXTURE_COLLISION_REFUSED_PASS.
+La preuve Windows exige une nouvelle CI réelle au SHA corrigé, avec
+les assertions cache/entrée malformée et source verrouillée toujours
+exécutées. Aucun droit, code de production ou dépendance modifié.

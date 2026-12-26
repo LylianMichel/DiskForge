@@ -21,10 +21,10 @@ test("FileForge fixture pages, Unicode, empty and refused folder, stale adapter"
     await act(async()=>root.render(React.createElement(FileForgePaginationDemo)));
     assert.ok(document.body.textContent.includes("Données fictives"));
     assert.equal(rows().length,50);assert.equal(button("Précédent").disabled,true);
-    await click("Suivant");assert.ok(document.body.textContent.includes("51–100 / 252"));assert.equal(rows().length,50);
+    button("Suivant").focus();await click("Suivant");assert.equal(document.activeElement,document.querySelector('section[aria-label="FileForge navigation"] h2'));assert.ok(document.body.textContent.includes("51–100 / 252"));assert.equal(rows().length,50);
     for(let i=0;i<4;i++)await click("Suivant");
     assert.equal(rows().length,2);assert.equal(button("Suivant").disabled,true);
-    for(let i=0;i<5;i++)await click("Précédent");
+    for(let i=0;i<5;i++){button("Précédent").focus();await click("Précédent");assert.equal(document.activeElement,document.querySelector('section[aria-label="FileForge navigation"] h2'));}
     await click("Dossiers");assert.equal(rows().length,1);assert.ok(document.body.textContent.includes("épreuve.txt"));
     await click("Revenir à la racine");await click("Dossier vide");assert.equal(rows().length,0);assert.ok(document.body.textContent.includes("Aucune entrée"));
     await click("Revenir à la racine");await click("Accès simulé refusé");assert.ok(document.querySelector("[role=alert]"));
