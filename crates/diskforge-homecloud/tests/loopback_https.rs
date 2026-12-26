@@ -949,21 +949,103 @@ async fn actual_https_loopback_acl_upload_download_and_verified_certificate() {
     assert_eq!(bytes, data);
 }
 
+// Shared, bounded lifecycle for the real optional service binary in its
+// disposable fixture only. No command, address, PID or path from a renderer.
+struct FixtureServiceChild {
+    child: std::process::Child,
+    reader: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for FixtureServiceChild {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+impl FixtureServiceChild {
+    fn start(root: &Path, certificates: &Path) -> (Self, SocketAddr) {
+        use std::{io::BufRead, process::Stdio, sync::mpsc};
+        // Only the two sibling directories created by Fixture::dir.
+        assert!(root.is_absolute() && certificates.is_absolute());
+        assert_eq!(root.file_name().unwrap(), "store");
+        assert_eq!(certificates.file_name().unwrap(), "certs");
+        assert_eq!(root.parent(), certificates.parent());
+        assert!(root
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("df-hc-https-"));
+        for directory in [root, certificates] {
+            let meta = fs::symlink_metadata(directory).unwrap();
+            assert!(meta.is_dir() && !meta.file_type().is_symlink());
+            assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        }
+        let mut guard = Self {
+            child: Command::new(env!("CARGO_BIN_EXE_homecloud-service"))
+                .arg("serve")
+                .arg(root)
+                .arg(certificates.join("server.pem"))
+                .arg(certificates.join("server.key"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+            reader: None,
+        };
+        let stdout = guard.child.stdout.take().unwrap();
+        let (sender, receiver) = mpsc::channel();
+        guard.reader = Some(std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let _ = sender.send(line);
+            // Keep the child stdout pipe open until its graceful shutdown.
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        }));
+        let line = receiver
+            .recv_timeout(Duration::from_secs(8))
+            .expect("service must announce a loopback address");
+        let address = line
+            .trim()
+            .strip_prefix("HomeCloud HTTPS loopback: https://")
+            .unwrap()
+            .parse::<SocketAddr>()
+            .unwrap();
+        assert_eq!(address.ip(), std::net::Ipv4Addr::LOCALHOST);
+        assert_ne!(address.port(), 0);
+        (guard, address)
+    }
+
+    async fn stop(&mut self) {
+        assert!(self.child.try_wait().unwrap().is_none());
+        // Signal only the exact child spawned by this fixture.
+        let pid = rustix::process::Pid::from_raw(i32::try_from(self.child.id()).unwrap()).unwrap();
+        rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "service did not stop");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if let Some(reader) = self.reader.take() {
+            reader.join().unwrap();
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actual_service_binary_tls_and_explicit_private_key() {
     let _fixture_guard = PROCESS_FIXTURE.lock().await;
-    use std::{
-        io::BufRead,
-        process::{Child, Stdio},
-        sync::mpsc,
-    };
-    struct ChildGuard(Child);
-    impl Drop for ChildGuard {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
     let fixture = Fixture::new();
     let root = fixture.dir("store");
     let certificates = certs(&fixture);
@@ -988,38 +1070,7 @@ async fn actual_service_binary_tls_and_explicit_private_key() {
     );
     fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
 
-    let mut child = ChildGuard(
-        Command::new(env!("CARGO_BIN_EXE_homecloud-service"))
-            .arg("serve")
-            .arg(&root)
-            .arg(certificates.join("server.pem"))
-            .arg(&key)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let stdout = child.0.stdout.take().unwrap();
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        let _ = reader.read_line(&mut line);
-        let _ = sender.send(line);
-        // Keep the child stdout pipe open until its graceful shutdown message.
-        let _ = std::io::copy(&mut reader, &mut std::io::sink());
-    });
-    let line = receiver
-        .recv_timeout(Duration::from_secs(8))
-        .expect("service must announce a loopback address");
-    let address = line
-        .trim()
-        .strip_prefix("HomeCloud HTTPS loopback: https://")
-        .unwrap()
-        .parse::<SocketAddr>()
-        .unwrap();
-    assert_eq!(address.ip(), std::net::Ipv4Addr::LOCALHOST);
+    let (mut child, address) = FixtureServiceChild::start(&root, &certificates);
     let trusted = connector(Some(&certificates.join("ca.pem")));
     assert_eq!(
         request(&trusted, address, "GET", "/v1/health", &[], b"")
@@ -1028,19 +1079,206 @@ async fn actual_service_binary_tls_and_explicit_private_key() {
         200
     );
     assert!(DurableService::reopen(&root).is_err());
-    // Send SIGINT only to the uniquely spawned fixture binary.
-    let pid = rustix::process::Pid::from_raw(i32::try_from(child.0.id()).unwrap()).unwrap();
-    rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(8);
-    loop {
-        if let Some(status) = child.0.try_wait().unwrap() {
-            assert!(status.success());
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "service did not stop");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    child.stop().await;
     assert!(DurableService::reopen(&root).is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn actual_service_restart_refuses_unrevoked_bearers_over_tls() {
+    let _fixture_guard = PROCESS_FIXTURE.lock().await;
+    let fixture = Fixture::new();
+    let root = fixture.dir("store");
+    let certificates = certs(&fixture);
+    let a = AccountId::new("fixture-restart-a").unwrap();
+    let b = AccountId::new("fixture-restart-b").unwrap();
+    let mut store = DurableService::initialize(&root).unwrap();
+    let folder_a = store
+        .provision_account(
+            &a,
+            PASSWORD_A.as_bytes(),
+            &DisplayName::new("RestartA").unwrap(),
+            256,
+        )
+        .unwrap();
+    let folder_b = store
+        .provision_account(
+            &b,
+            PASSWORD_B.as_bytes(),
+            &DisplayName::new("RestartB").unwrap(),
+            256,
+        )
+        .unwrap();
+    assert_ne!(folder_a, folder_b);
+    drop(store);
+    let trusted = connector(Some(&certificates.join("ca.pem")));
+    let (mut first, first_addr) = FixtureServiceChild::start(&root, &certificates);
+    let first_pid = first.child.id();
+    let old_a = login(&trusted, first_addr, a.as_str(), PASSWORD_A).await;
+    let old_b = login(&trusted, first_addr, b.as_str(), PASSWORD_B).await;
+    assert!(old_a.as_str() != old_b.as_str());
+    let path_a = format!("/v1/folders/{}", folder_a.as_str());
+    let path_b = format!("/v1/folders/{}", folder_b.as_str());
+    for (token, path) in [(&old_a, &path_a), (&old_b, &path_b)] {
+        assert_eq!(
+            request(
+                &trusted,
+                first_addr,
+                "GET",
+                path,
+                &[("Authorization", token.as_str())],
+                b"",
+            )
+            .await
+            .status,
+            200
+        );
+    }
+
+    let data = b"fixture restart immutable";
+    let digest = hex(&Sha256::digest(data));
+    let posted = request(
+        &trusted,
+        first_addr,
+        "POST",
+        "/v1/upload",
+        &[
+            ("Authorization", old_a.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("X-HomeCloud-Folder", folder_a.as_str()),
+            ("X-HomeCloud-Label", "restart.txt"),
+            ("X-HomeCloud-SHA256", &digest),
+        ],
+        data,
+    )
+    .await;
+    assert_eq!(posted.status, 201);
+    let uploaded: serde_json::Value = serde_json::from_slice(&posted.body).unwrap();
+    let id = uploaded["id"].as_str().unwrap();
+    let file = format!("/v1/files/{id}");
+    let proof = format!("{file}/proof");
+    let observed = request(
+        &trusted,
+        first_addr,
+        "GET",
+        &proof,
+        &[("Authorization", old_a.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(observed.status, 200);
+    let observed: serde_json::Value = serde_json::from_slice(&observed.body).unwrap();
+    assert_eq!(observed["sha256"].as_str(), Some(digest.as_str()));
+    let checked = format!("{file}/revision/{}", observed["revision"].as_u64().unwrap());
+    let accepted = request(
+        &trusted,
+        first_addr,
+        "GET",
+        &checked,
+        &[("Authorization", old_a.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(accepted.status, 200);
+    assert_eq!(hex(&Sha256::digest(&accepted.body)), digest);
+    assert_eq!(accepted.body, data);
+    let denied = request(
+        &trusted,
+        first_addr,
+        "GET",
+        &file,
+        &[("Authorization", old_b.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(denied.status, 403);
+    assert!(denied.body.is_empty());
+
+    // Do not logout either bearer. Stop the actual first process and
+    // verify its one immutable blob before starting another process.
+    first.stop().await;
+    let check_blob = || {
+        let entries: Vec<_> = fs::read_dir(root.join("blobs"))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        let meta = fs::symlink_metadata(entry.path()).unwrap();
+        assert!(meta.is_file() && !meta.file_type().is_symlink());
+        assert_eq!(meta.len(), data.len() as u64);
+        let actual = fs::read(entry.path()).unwrap();
+        assert_eq!(hex(&Sha256::digest(&actual)), digest);
+        assert_eq!(actual, data);
+    };
+    check_blob();
+
+    let (mut second, second_addr) = FixtureServiceChild::start(&root, &certificates);
+    assert_ne!(second.child.id(), first_pid);
+    // Raw requests bypass typed-client cache/Offline checks. A stale
+    // token must fail even against its own previously authorized root.
+    for (token, own_path) in [(&old_a, &path_a), (&old_b, &path_b)] {
+        for path in ["/v1/roots", own_path, &proof, &file, &checked] {
+            let denied = request(
+                &trusted,
+                second_addr,
+                "GET",
+                path,
+                &[("Authorization", token.as_str())],
+                b"",
+            )
+            .await;
+            assert_eq!(denied.status, 403);
+            assert!(denied.body.is_empty());
+            assert!(!denied
+                .headers
+                .to_ascii_lowercase()
+                .contains("x-homecloud-sha256:"));
+        }
+    }
+
+    let fresh_a = login(&trusted, second_addr, a.as_str(), PASSWORD_A).await;
+    let fresh_b = login(&trusted, second_addr, b.as_str(), PASSWORD_B).await;
+    assert!(fresh_a.as_str() != old_a.as_str());
+    assert!(fresh_b.as_str() != old_b.as_str());
+    for (token, own_path) in [(&fresh_a, &path_a), (&fresh_b, &path_b)] {
+        let allowed = request(
+            &trusted,
+            second_addr,
+            "GET",
+            own_path,
+            &[("Authorization", token.as_str())],
+            b"",
+        )
+        .await;
+        assert_eq!(allowed.status, 200);
+    }
+    for path in [&path_a, &proof, &file, &checked] {
+        let denied = request(
+            &trusted,
+            second_addr,
+            "GET",
+            path,
+            &[("Authorization", fresh_b.as_str())],
+            b"",
+        )
+        .await;
+        assert_eq!(denied.status, 403);
+        assert!(denied.body.is_empty());
+    }
+    let accepted = request(
+        &trusted,
+        second_addr,
+        "GET",
+        &checked,
+        &[("Authorization", fresh_a.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(accepted.status, 200);
+    assert_eq!(hex(&Sha256::digest(&accepted.body)), digest);
+    assert_eq!(accepted.body, data);
+    second.stop().await;
+    check_blob();
 }
 
 #[cfg(feature = "loopback-client")]
