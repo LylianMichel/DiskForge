@@ -787,7 +787,10 @@ async fn sync_pair_process_tcp_tls13_success_refusal_expiry_and_interruption() {
         let port = receive.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
         let target = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port);
         let stream = timeout(Duration::from_secs(3), TcpStream::connect(target)).await.unwrap().unwrap();
-        assert_eq!(\n            stream.peer_addr().unwrap(),\n            std::net::SocketAddr::V4(target)\n        );
+        assert_eq!(
+            stream.peer_addr().unwrap(),
+            std::net::SocketAddr::V4(target)
+        );
         assert_eq!(stream.local_addr().unwrap().ip(), std::net::Ipv4Addr::LOCALHOST);
         let mut approval = approved(nonce, fixture.pin("client"), fixture.pin("server"));
         let epoch = AtomicU64::new(7);
