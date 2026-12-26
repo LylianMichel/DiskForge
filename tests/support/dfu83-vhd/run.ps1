@@ -119,9 +119,14 @@ try {
             $null = Attest $item
             Dismount-DiskImage -ImagePath $item.Path | Out-Null
         }
+    }
+    # Keep both backing files present until every attachment is gone, so
+    # capacity and file-ID attestation still covers the full fixture set.
+    foreach ($item in $owned) {
         $vhd = Get-VHD -Path $item.Path
         if ($vhd.Attached -or $vhd.DiskIdentifier -ne $item.Identifier -or (Image-FileId $item.Path) -ne $item.FileId) { throw 'VHD83_CLEANUP_REFUSED' }
         Remove-Item -LiteralPath $item.Path
+        if (Test-Path -LiteralPath $item.Path) { throw 'VHD83_CLEANUP_FILE_REMAINS' }
     }
     $after = @(Get-Disk | Sort-Object Number | ForEach-Object { "$($_.Number)|$($_.UniqueId)|$($_.Size)|$($_.IsSystem)|$($_.IsBoot)|$($_.PartitionStyle)" })
     if (Compare-Object $initial $after) { throw 'VHD83_PHYSICAL_INVENTORY_CHANGED' }
