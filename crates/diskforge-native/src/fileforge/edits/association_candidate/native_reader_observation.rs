@@ -180,8 +180,17 @@ impl LockedReader {
         }
         let parent_id = identity(parent).map_err(|_| "parent identity unavailable")?;
         let observed = info(&self.file).map_err(|_| "file identity unavailable")?;
-        let executable =
-            check_info(&observed, false).map_err(|_| "not a unique ordinary executable")?;
+        let executable = check_info(&observed, false).map_err(|_| {
+            if crate::path_policy::forbidden_content_attributes(observed.dwFileAttributes) {
+                "forbidden reader attributes"
+            } else if observed.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                "reader is directory"
+            } else if observed.nNumberOfLinks != 1 {
+                "reader link count is not exactly one"
+            } else {
+                "reader identity unavailable"
+            }
+        })?;
         if parent_id.0 != executable.0
             || opened_identity(parent, &self.leaf, false)
                 .map_err(|_| "file identity unavailable")?
@@ -537,7 +546,10 @@ mod tests {
         let mut locked = LockedReader::open(path).expect("candidate not uniquely observable");
         let observation = observe_reader(&mut locked).expect("candidate observation failed");
         assert_eq!(observation.fingerprint.machine, PeMachine::Arm64);
-        assert_eq!(observation.provider.close_status, 0, "WinTrust CLOSE failed");
+        assert_eq!(
+            observation.provider.close_status, 0,
+            "WinTrust CLOSE failed"
+        );
 
         // Get-FileHash before/after in the script is independent arithmetic,
         // not an independently trusted release manifest or signer pin.
@@ -565,5 +577,4 @@ mod tests {
         )
         .unwrap();
     }
-
 }
