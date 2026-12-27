@@ -172,6 +172,45 @@ def verify_tool_info(data):
           "reviewed 7-Zip version or NSIS support absent")
 
 
+def tool_info_diagnostic(data):
+    """Bounded, non-authoritative metadata; never changes the acceptance predicate."""
+    check(len(data) <= MAX_LIST, "diagnostic info exceeds bound")
+    summary = {
+        "info_sha256": hashlib.sha256(data).hexdigest().upper(),
+        "utf8": False,
+        "banner_count_col0": 0,
+        "banner_count_single_space": 0,
+        "reviewed_version_col0": False,
+        "reviewed_version_single_space": False,
+        "nsis_format_row_observed": False,
+    }
+    try:
+        lines = bytes(data).decode("utf-8", errors="strict").splitlines()
+    except UnicodeDecodeError:
+        return summary
+    summary["utf8"] = True
+    column_zero = [line for line in lines if line.startswith("7-Zip")]
+    one_space = [line[1:] for line in lines if line.startswith(" 7-Zip")]
+    summary["banner_count_col0"] = len(column_zero)
+    summary["banner_count_single_space"] = len(one_space)
+    summary["reviewed_version_col0"] = len(column_zero) == 1 and reviewed_banner(column_zero[0])
+    summary["reviewed_version_single_space"] = len(one_space) == 1 and reviewed_banner(one_space[0])
+    # Strict observation in exactly one advertised Formats table, not a free-text hit.
+    format_headers = [i for i, line in enumerate(lines) if line.strip() == "Formats:"]
+    other_headers = [i for i, line in enumerate(lines)
+                     if line.strip() in {"Codecs:", "Hashers:"}]
+    if len(format_headers) == 1:
+        start = format_headers[0]
+        ends = [i for i in other_headers if i > start]
+        if ends:
+            rows = [line for line in lines[start+1:min(ends)] if 0 < len(line) <= 1024]
+            summary["nsis_format_row_observed"] = sum(
+                re.fullmatch(r" *[0-9]{1,3} +[A-Za-z0-9.*-]{3,48} +Nsis +nsis(?: +[ -~]*)?", line)
+                is not None for line in rows
+            ) == 1
+    return summary
+
+
 def parse_listing(data, expected_archive, expected_size):
     """Only the tool-visible record view, not the underlying NSIS script."""
     text = bytes(data).decode("utf-8", errors="strict").replace("\r\n", "\n")
@@ -291,7 +330,13 @@ def verify():
           raw.stat().st_size == size, "candidate hash or size mismatch")
     try:
         info = bytes(bounded_command([str(tool), "i", "-sccUTF-8"], MAX_LIST, cwd=tool.parent))
-        verify_tool_info(info)
+        try:
+            verify_tool_info(info)
+        except (Refused, UnicodeDecodeError):
+            # Diagnostic metadata only. The original refusal is always re-raised.
+            print("P07_042_NSIS_TOOL_INFO_DIAGNOSTIC " +
+                  json.dumps(tool_info_diagnostic(info), sort_keys=True), file=sys.stderr)
+            raise
         listing = bounded_command(
             [str(tool), "l", "-tNSIS", "-slt", "-sccUTF-8", "-bd", "-r-", "--", str(setup)],
             MAX_LIST, cwd=tool.parent,
@@ -340,6 +385,35 @@ def self_test():
         rejects(lambda: verify_tool_info(f"7-Zip {wrong} (arm64)\nNsis\n".encode()))
     rejects(lambda: verify_tool_info(b"7-Zip 26.06\n7-Zip 26.06\nNsis\n"))
     rejects(lambda: verify_tool_info(b"7-Zip 26.06\nZip\n"))
+    leading = b"\n 7-Zip 26.06 (arm64)\n\nFormats:\n  0  ..... Nsis nsis\nCodecs:\n"
+    summary = tool_info_diagnostic(leading)
+    check(summary == {
+        "info_sha256": hashlib.sha256(leading).hexdigest().upper(), "utf8": True,
+        "banner_count_col0": 0, "banner_count_single_space": 1,
+        "reviewed_version_col0": False, "reviewed_version_single_space": True,
+        "nsis_format_row_observed": True,
+    }, "leading-space diagnostic")
+    rejects(lambda: verify_tool_info(leading))  # Existing refusal unchanged.
+    shifted = tool_info_diagnostic(leading.replace(b" 7-Zip", b"7-Zip"))
+    check(shifted["banner_count_col0"] == 1 and shifted["reviewed_version_col0"] and
+          shifted["banner_count_single_space"] == 0, "column-zero diagnostic")
+    for wrong in (b"26.06.1", b"26.06-beta"):
+        check(not tool_info_diagnostic(leading.replace(b"26.06", wrong))[
+            "reviewed_version_single_space"], "version suffix diagnostic")
+    check(not tool_info_diagnostic(leading.replace(b" Nsis nsis", b" Other nsis"))[
+        "nsis_format_row_observed"], "non-format NSIS diagnostic")
+    check(not tool_info_diagnostic(leading.replace(b"  0  ..... Nsis nsis", b"arbitrary Nsis nsis"))[
+        "nsis_format_row_observed"], "non-row NSIS diagnostic")
+    check(not tool_info_diagnostic(leading.replace(b"Codecs:", b"Formats:\nCodecs:"))[
+        "nsis_format_row_observed"], "ambiguous Formats diagnostic")
+    doubled = tool_info_diagnostic(leading + b"\n 7-Zip 26.06\n")
+    check(doubled["banner_count_single_space"] == 2 and
+          not doubled["reviewed_version_single_space"], "duplicate banner diagnostic")
+    check(not tool_info_diagnostic(b"\xff")["utf8"], "invalid UTF-8 diagnostic")
+    # Only numbers, booleans and hash may leave this diagnostic, never tool text.
+    secret = tool_info_diagnostic(leading + b"secret-path-marker\n")
+    check("secret-path-marker" not in json.dumps(secret), "diagnostic redaction")
+    rejects(lambda: tool_info_diagnostic(b"x" * (MAX_LIST + 1)))
     cases = [
         prefix.replace("26.06", "26.06.1")+body,
         prefix.replace("26.06", "26.06-beta")+body,
