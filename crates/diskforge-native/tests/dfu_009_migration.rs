@@ -506,3 +506,109 @@ fn dfu_011_q08_actual_rollback_journal_refuses_migration_and_preserves_pending_t
         }
     }
 }
+
+#[cfg(windows)]
+fn assert_dfu_011_no_sqlite_sidecars(f: &Fixture) {
+    for name in [SCAN, JOURNAL] {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            assert_eq!(
+                fs::symlink_metadata(f.0.join(format!("{name}{suffix}")))
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::NotFound
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn dfu_011_q08_windows_sharing_lock_without_sidecars_refuses_backup_and_staging() {
+    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+
+    // This is a true Windows OS sharing refusal on a test-owned regular
+    // file, not SQLite's byte-range locking or a proof of all concurrency.
+    for name in [SCAN, JOURNAL] {
+        for phase in [
+            MigrationPhase::InitialBackup,
+            MigrationPhase::StagedMigration,
+        ] {
+            let f = Fixture::new(true);
+            let original = raw_legacy_pair(&f);
+            let proof = match phase {
+                MigrationPhase::InitialBackup => None,
+                MigrationPhase::StagedMigration => Some(backup_fixture(&f.0).unwrap()),
+            };
+            let path = f.0.join(name);
+            assert_dfu_011_no_sqlite_sidecars(&f);
+            let lock = OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .unwrap();
+            let assert_sharing_violation = || {
+                assert_eq!(
+                    fs::File::open(&path).unwrap_err().raw_os_error(),
+                    Some(32),
+                    "independent open must report ERROR_SHARING_VIOLATION"
+                );
+            };
+            assert_sharing_violation();
+            assert!(file_hash(&path, 256 * 1024 * 1024).is_err());
+            refuse_migration_phase(&f, proof.as_ref());
+            assert_dfu_011_no_sqlite_sidecars(&f);
+            assert_sharing_violation();
+            drop(lock);
+
+            assert_eq!(raw_legacy_pair(&f), original);
+            assert_dfu_011_no_sqlite_sidecars(&f);
+            assert_no_staging(&f);
+            if proof.is_some() {
+                assert_backup_bytes(&f, &original);
+            } else {
+                // Initial backup may leave only already verified copies.
+                // No BackupProof was returned, so they cannot be accepted
+                // as a complete backup pair.
+                let backup = f.0.join("backup");
+                assert_eq!(
+                    fs::symlink_metadata(backup.join(JOURNAL))
+                        .unwrap_err()
+                        .kind(),
+                    ErrorKind::NotFound
+                );
+                if name == JOURNAL {
+                    assert_eq!(fs::read(backup.join(SCAN)).unwrap(), original.0);
+                    assert_eq!(fs::read_dir(&backup).unwrap().count(), 1);
+                } else {
+                    assert_eq!(fs::read_dir(&backup).unwrap().count(), 0);
+                }
+            }
+        }
+    }
+    println!("DFU011_Q08_WINDOWS_NO_SIDECAR_SHARING_REFUSAL_PASS");
+}
+
+#[cfg(windows)]
+#[test]
+fn dfu_011_q08_windows_fresh_unlocked_fixture_control_preserves_sources() {
+    let f = Fixture::new(true);
+    let original = raw_legacy_pair(&f);
+    assert_dfu_011_no_sqlite_sidecars(&f);
+    let proof = backup_fixture(&f.0).unwrap();
+    let migrated = migrate_fixture(&f.0, &proof, false).unwrap();
+    assert_eq!(
+        (
+            migrated.scan_rows,
+            migrated.entry_rows,
+            migrated.transfer_rows
+        ),
+        (1, 2, 2)
+    );
+    assert_eq!(migrated, restore_fixture(&f.0, &proof).unwrap());
+    assert_eq!(raw_legacy_pair(&f), original);
+    assert_backup_bytes(&f, &original);
+    assert_eq!(fs::read(f.0.join("restored").join(SCAN)).unwrap(), original.0);
+    assert_eq!(fs::read(f.0.join("restored").join(JOURNAL)).unwrap(), original.1);
+    assert_dfu_011_no_sqlite_sidecars(&f);
+    println!("DFU011_Q08_WINDOWS_FRESH_UNLOCKED_CONTROL_PASS");
+}
