@@ -103,7 +103,10 @@ fn fixture_directories_are_unique_and_existing_entries_are_preserved() {
             .collect::<Vec<_>>()
     });
     assert_eq!(
-        paths.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        paths
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
         paths.len()
     );
     assert_eq!(paths.len(), 16);
