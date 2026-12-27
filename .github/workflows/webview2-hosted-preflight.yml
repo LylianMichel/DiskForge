@@ -1,0 +1,51 @@
+name: WebView2 hosted preflight only (diagnostic draft)
+on:
+  pull_request:
+    branches: [dev]
+    types: [opened]
+    paths:
+      - '.github/workflows/webview2-hosted-preflight.yml'
+      - 'scripts/qa/webview2-hosted-preflight.ps1'
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.event.pull_request.draft == true && github.repository == 'LylianMichel/DiskForge' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/dfu-020-webview2-preflight-163' && github.base_ref == 'dev' && github.event.pull_request.base.sha == '5319f834e84bf55f1e1484209cdf8223e7daaa87'
+    runs-on: windows-11-vs2026-arm
+    timeout-minutes: 5
+    steps:
+      - name: Checkout reviewed diagnostic head (not merge ref)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact two-file direct child and script digest
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = '5319f834e84bf55f1e1484209cdf8223e7daaa87'
+          if ($env:EXPECTED_HEAD -notmatch '^[0-9a-f]{40}$') { throw 'HEAD format' }
+          $row = git rev-list --parents -n 1 HEAD
+          if ($LASTEXITCODE -ne 0 -or $row -cne "$($env:EXPECTED_HEAD) $base") { throw 'HEAD mismatch' }
+          $files = @(git diff --name-status $base HEAD)
+          if ($LASTEXITCODE -ne 0 -or $files.Count -ne 2) { throw 'Scope mismatch' }
+          $expected = @("A`t.github/workflows/webview2-hosted-preflight.yml","A`tscripts/qa/webview2-hosted-preflight.ps1")
+          if (@(Compare-Object -ReferenceObject $expected -DifferenceObject $files -CaseSensitive).Count -ne 0) { throw 'Scope mismatch' }
+          $script = 'scripts/qa/webview2-hosted-preflight.ps1'
+          $digest = (Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -cne '6aee0d0338ad44304c9cfa558fc2444dd3c02ad5e0b3cfa170f9c45d555ba866') { throw 'Script digest mismatch' }
+          Write-Output 'Exact preflight source and scope matched.'
+      - name: Read-only ARM64 machine snapshot (no WebView2 activation)
+        shell: pwsh
+        env:
+          DF_QA_PREFLIGHT: REVIEWED_PREFLIGHT_ONLY
+        run: |
+          & './scripts/qa/webview2-hosted-preflight.ps1'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
