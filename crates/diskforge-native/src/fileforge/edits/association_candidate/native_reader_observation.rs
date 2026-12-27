@@ -508,4 +508,62 @@ mod tests {
             }
         }
     }
+
+    // Explicit hosted QA observation; never a runtime reader grant.
+    #[test]
+    #[ignore = "explicit isolated hosted Windows fixture only"]
+    fn p11_013_reader_actual_built_candidate_observation() {
+        let is = |name, expected| env::var(name).ok().as_deref() == Some(expected);
+        assert!(is("GITHUB_ACTIONS", "true"));
+        assert!(is("RUNNER_ENVIRONMENT", "github-hosted"));
+        assert!(is("RUNNER_OS", "Windows"));
+        assert!(is("RUNNER_ARCH", "ARM64"));
+        assert!(is("GITHUB_REPOSITORY", "LylianMichel/DiskForge"));
+        assert!(is("GITHUB_EVENT_NAME", "pull_request"));
+        assert!(is(
+            "GITHUB_HEAD_REF",
+            "test/p11-013-reader-candidate-observation-100",
+        ));
+        assert!(is("GITHUB_BASE_REF", "dev"));
+
+        // The script creates this unique fixed directory from scratch.
+        // No path from registry, command line, renderer or environment.
+        let path = Path::new(
+            r"C:\df-reader-proof-9e2ce873\target\aarch64-pc-windows-msvc\release\examples\controlled_text_reader_candidate.exe",
+        );
+        let expected = env::var("DF_QA_EXPECTED_SHA256").expect("missing build fixture hash");
+        assert!(expected.len() == 64 && expected.as_bytes().iter().all(u8::is_ascii_hexdigit));
+
+        let mut locked = LockedReader::open(path).expect("candidate not uniquely observable");
+        let observation = observe_reader(&mut locked).expect("candidate observation failed");
+        assert_eq!(observation.fingerprint.machine, PeMachine::Arm64);
+        assert_eq!(observation.provider.close_status, 0, "WinTrust CLOSE failed");
+
+        // Get-FileHash before/after in the script is independent arithmetic,
+        // not an independently trusted release manifest or signer pin.
+        let mut digest = String::new();
+        for byte in observation.fingerprint.hash {
+            digest.push_str(&format!("{byte:02x}"));
+        }
+        assert!(digest.eq_ignore_ascii_case(&expected));
+        let status = observation.provider.verify_status;
+        let result = if status == 0 {
+            "provider_accepted_unpinned"
+        } else if signature_refusal(status) {
+            "provider_signature_rejected"
+        } else {
+            "provider_uncertain"
+        };
+        writeln!(
+            std::io::stderr().lock(),
+            "P11_013_ACTUAL_READER stable_pe=true architecture=ARM64 length={} fixture_sha256={} verify_status={:#010x} close_status={:#010x} result={} signer_pin=UNKNOWN blocked=true launched=false",
+            observation.fingerprint.metadata.length,
+            digest,
+            status as u32,
+            observation.provider.close_status as u32,
+            result
+        )
+        .unwrap();
+    }
+
 }
