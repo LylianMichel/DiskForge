@@ -164,11 +164,35 @@ def reviewed_banner(line):
     return re.fullmatch(r"7-Zip(?: \([A-Za-z0-9._ -]+\))? 26\.06(?=\s|$)(?: [\x20-\x7e]*)?", line) is not None
 
 
+def strict_nsis_format_row(lines):
+    """Observe exactly one numbered NSIS format record in the advertised table."""
+    format_headers = [i for i, line in enumerate(lines) if line.strip() == "Formats:"]
+    other_headers = [i for i, line in enumerate(lines)
+                     if line.strip() in {"Codecs:", "Hashers:"}]
+    if len(format_headers) != 1:
+        return False
+    start = format_headers[0]
+    ends = [i for i in other_headers if i > start]
+    if not ends:
+        return False
+    rows = [line for line in lines[start+1:min(ends)] if 0 < len(line) <= 1024]
+    return sum(
+        re.fullmatch(r" *[0-9]{1,3} +[A-Za-z0-9.*-]{3,48} +Nsis +nsis(?: +[ -~]*)?", line)
+        is not None for line in rows
+    ) == 1
+
+
 def verify_tool_info(data):
-    info_text = bytes(data).decode("utf-8", errors="strict")
-    banners = [line for line in info_text.splitlines() if line.startswith("7-Zip")]
+    check(len(data) <= MAX_LIST, "tool info exceeds bound")
+    info_text = bytes(data).decode("utf-8", errors="strict").replace("\r\n", "\n")
+    # Windows text-mode output may use CRLF. Only that sequence is normalized.
+    # No bare CR, control chars, Unicode separators or whitespace normalization.
+    check(all(ch == "\n" or 32 <= ord(ch) <= 126 for ch in info_text),
+          "unexpected tool info character or line ending")
+    lines = info_text.split("\n")
+    banners = [line for line in lines if line.lstrip(" ").startswith("7-Zip")]
     check(len(banners) == 1 and reviewed_banner(banners[0]) and
-          re.search(r"(?im)^[^\r\n]*\bNsis\b[^\r\n]*$", info_text),
+          strict_nsis_format_row(lines),
           "reviewed 7-Zip version or NSIS support absent")
 
 
@@ -195,19 +219,8 @@ def tool_info_diagnostic(data):
     summary["banner_count_single_space"] = len(one_space)
     summary["reviewed_version_col0"] = len(column_zero) == 1 and reviewed_banner(column_zero[0])
     summary["reviewed_version_single_space"] = len(one_space) == 1 and reviewed_banner(one_space[0])
-    # Strict observation in exactly one advertised Formats table, not a free-text hit.
-    format_headers = [i for i, line in enumerate(lines) if line.strip() == "Formats:"]
-    other_headers = [i for i, line in enumerate(lines)
-                     if line.strip() in {"Codecs:", "Hashers:"}]
-    if len(format_headers) == 1:
-        start = format_headers[0]
-        ends = [i for i in other_headers if i > start]
-        if ends:
-            rows = [line for line in lines[start+1:min(ends)] if 0 < len(line) <= 1024]
-            summary["nsis_format_row_observed"] = sum(
-                re.fullmatch(r" *[0-9]{1,3} +[A-Za-z0-9.*-]{3,48} +Nsis +nsis(?: +[ -~]*)?", line)
-                is not None for line in rows
-            ) == 1
+    # Same row schema as the gate, but this summary is diagnostic only.
+    summary["nsis_format_row_observed"] = strict_nsis_format_row(lines)
     return summary
 
 
@@ -380,7 +393,21 @@ def self_test():
             return
         raise AssertionError("negative case accepted")
 
-    verify_tool_info(b"7-Zip 26.06 (arm64)\n\nFormats:\n    Nsis nsis\n")
+    tool_info = b"7-Zip 26.06 (arm64)\n\nFormats:\n  0  ..... Nsis nsis\nCodecs:\n"
+    verify_tool_info(tool_info)
+    verify_tool_info(tool_info.replace(b"\n", b"\r\n"))
+    rejects(lambda: verify_tool_info(tool_info.replace(b"\n", b"\r")))
+    for separator in ("\u0085", "\u2028", "\u2029", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\0", "\t"):
+        rejects(lambda: verify_tool_info(tool_info.replace(b"\n", separator.encode("utf-8"), 1)))
+    rejects(lambda: verify_tool_info(tool_info.replace(b"  0  ..... Nsis nsis", b"Nsis")))
+    rejects(lambda: verify_tool_info(tool_info.replace(b"Codecs:", b"  0  ..... Nsis nsis\nCodecs:")))
+    rejects(lambda: verify_tool_info(tool_info.replace(b"Codecs:", b"Formats:\nCodecs:")))
+    rejects(lambda: verify_tool_info(tool_info.replace(b"Codecs:", b"Other:")))
+    rejects(lambda: verify_tool_info(tool_info.replace(b"Formats:", b"Not a table:")))
+    rejects(lambda: verify_tool_info(tool_info.replace(b"Codecs:", b" 7-Zip 26.06\nCodecs:")))
+    rejects(lambda: verify_tool_info(tool_info.replace(b"26.06", b"26.06.1")))
+    rejects(lambda: verify_tool_info(tool_info.replace(b"26.06", b"26.06-beta")))
+    rejects(lambda: verify_tool_info(tool_info+b"x" * MAX_LIST))
     for wrong in ("26.06.1", "26.06-beta", "26.07"):
         rejects(lambda: verify_tool_info(f"7-Zip {wrong} (arm64)\nNsis\n".encode()))
     rejects(lambda: verify_tool_info(b"7-Zip 26.06\n7-Zip 26.06\nNsis\n"))
