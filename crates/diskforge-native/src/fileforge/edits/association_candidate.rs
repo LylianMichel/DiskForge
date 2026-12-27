@@ -2,6 +2,7 @@
 //! This module is compiled only in native unit tests; no runtime/IPC caller,
 //! OS association, shell execution, content export or snapshot is introduced.
 //! The proof deliberately remains BlockedUntilNativeAssociationProof.
+mod embedded_signature_shape;
 mod handler_observation;
 mod native_reader_observation;
 mod signer_state_contract;
