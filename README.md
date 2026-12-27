@@ -6,12 +6,14 @@ Rust, Tauri 2, React/TypeScript et SQLite.
 
 > **Candidat de validation non publiable (version technique 0.1.0).**
 > Les travaux S5–S7 historiques sont intégrés (PR #212 puis #214 vers main).
-> Ce relevé porte sur `dev` `21c4afa6225130fa34b628a776efb0c41d436c51`
-> (25/12/2026). La CI [#529](https://github.com/LylianMichel/DiskForge/actions/runs/51844649720)
-> est verte sur l'arbre exact, Linux et Windows ARM64 ; elle ne constitue pas
-> une validation de release. #39, #41–44 restent ouverts au relevé, et
-> les modules Ultimate non validés restent désactivés. Aucun tag, aucun
-> installateur final attesté, distribution non autorisée.
+> Relevé du 27/12/2026 : `dev` `5319f834e84bf55f1e1484209cdf8223e7daaa87` ; sa
+> [CI 52179503921](https://github.com/LylianMichel/DiskForge/actions/runs/52179503921)
+> est en cours au relevé. La CI verte 2/2
+> [52169958809](https://github.com/LylianMichel/DiskForge/actions/runs/52169958809)
+> concerne l'arbre précédent `cf40fedc46f7c7c318a10fc1cb1ff11a9363f6d6`, sans installateur final attesté.
+> #39 et #41–44 restent ouverts ; #42 est un préalable de #43. Les preuves
+> antérieures et les fixtures natives ne constituent pas une validation
+> de release. Aucun tag, aucun choix de licence libre, aucune diffusion autorisée.
 
 ## Fonctionnalités et limites du socle vérifié
 
@@ -38,6 +40,23 @@ déplacé arbitrairement. Les fonctionnalités sont en validation : ne pas
 assimiler une maquette, un test avec IPC simulée ou un artefact CI à une
 preuve de parcours utilisateur réel.
 
+### DiskForge Ultimate — développement et preuves partielles
+
+FileForge, SyncForge et HomeCloud ont du code et des fixtures intégrés, mais
+ne sont pas des fonctionnalités validées pour une release. Les preuves de
+catalogue/navigation FileForge sont distinctes d'une recette complète de
+fenêtre, de disque absent et d'ouverture d'un lecteur fiable signé (#100,
+#106). Le transfert reste conservatoire ; copie vérifiée n'est pas déplacement
+réel (#39). Les preuves SyncForge de reprise et de publication (#162, #163)
+portent sur des fixtures synthétiques locales et n'établissent ni une
+autorité native en production ni un transfert entre appareils. HomeCloud
+reste limité aux préparations et aux fixtures loopback ; le LAN privé et
+l'accès distant ne sont pas activés (#351, #355). Aucun lecteur externe,
+migration de jeu ou accès à des données personnelles ne doit être déduit
+d'un résultat de CI.
+
+Détails des portes de validation : [état, version et checklist de publication](docs/versioning-release-v1.md).
+
 ## Installation utilisateur — candidat en préparation
 
 La cible initiale est Windows 11 ; les architectures prévues pour les packages
@@ -48,6 +67,24 @@ sur runners Windows éphémères prééquipés (jeton admin). Ce n'est pas une
 installation propre sur compte standard ni un test des packages du commit
 actuel. #42 reste distinct ; [PR #532](https://github.com/LylianMichel/DiskForge/pull/532)
 est intégrée dans dev après deux replays hébergés réussis ([51844881239](https://github.com/LylianMichel/DiskForge/actions/runs/51844881239) et [51852592651](https://github.com/LylianMichel/DiskForge/actions/runs/51852592651)) sur x64/ARM64, sans établir une installation propre ni une restauration réelle.
+
+Au relevé du 27/12, la [PR #599](https://github.com/LylianMichel/DiskForge/pull/599)
+intégrée est une preuve de packaging ARM64 hébergé uniquement : [job
+161225007582](https://github.com/LylianMichel/DiskForge/actions/runs/52139544444/job/161225007582),
+build NSIS réel, binaire PE et empreintes vérifiés, métadonnées seules
+déposées. Le runner avait un jeton administrateur ; smoke d'installation
+ignoré, aucun lancement ni désinstallation de ce candidat. L'empreinte
+attendue du payload est dérivée du binaire brut, pas extraite dans cette
+preuve. La [PR #603](https://github.com/LylianMichel/DiskForge/pull/603)
+d'extraction statique reste ouverte (résultat non acquis au relevé). Même
+un succès d'extraction ne remplacerait pas l'installation propre standard,
+la persistance/restauration ou la signature.
+
+Au contrôle suivant (27/12, 23 h 20 CET), la CI générale de la PR #603
+[52178192530](https://github.com/LylianMichel/DiskForge/actions/runs/52178192530)
+a réussi 2/2 ; le job de packaging [161349140833](https://github.com/LylianMichel/DiskForge/actions/runs/52178192545/job/161349140833)
+a construit NSIS ARM64 mais a refusé la sortie de 7-Zip pour caractère ou fin
+de ligne inattendu. Aucun payload extrait, aucun installateur lancé.
 
 - L'exécutable ARM64 de test de la CI V0.4 n'est **pas** un installateur final.
 - Les packages candidats ne sont pas attestés signés tant qu'aucune procédure
@@ -115,6 +152,18 @@ npm run tauri build -- --no-bundle
 
 Les commandes de build et vérification automatisée figurant dans la CI ont
 réussi sur Linux/Windows ARM64 au run #529. Node v22.24.0, Rust 1.101.0.
+La [CI du précédent arbre du 27/12](https://github.com/LylianMichel/DiskForge/actions/runs/52169958809)
+a réussi les étapes Linux frontend/domaine et Windows ARM64 de compilation,
+tests scanner/natifs, tests HomeCloud synthétiques et build Tauri sans bundle.
+Le workflow de cet arbre confirme notamment `npm ci`, `npm run build`,
+`npm run test:frontend --if-present` (Linux), `cargo test --locked
+--manifest-path crates/diskforge-native/Cargo.toml` (ARM64), `cargo check
+--locked --manifest-path src-tauri/Cargo.toml` et `npm run tauri build --
+--no-bundle` (ARM64). Les trois étapes NTFS dédiées opt-in ARM64 et
+l'installation Linux privée opt-in étaient ignorées ; il ne s'agit pas de
+tests de lancement, de LAN ou d'installation propre. Ne pas considérer une
+commande proposée ci-dessus comme rejouée localement.
+
 `npm run dev` et `npm run tauri dev` sont des commandes de lancement de
 l'environnement de développement, pas une preuve de smoke sur ce commit.
 Ne pas assimiler test ancien, maquette ou commande documentée à un nouveau test. Les
@@ -280,6 +329,6 @@ recensées puis vérifiées avant release.
 
 ## Module HomeCloud (préparation)
 
-[Objectif, environnement et périmètre](docs/homecloud/README.md). Aucun serveur public activé, aucun second desktop. Les modules FileForge,
-SyncForge et HomeCloud sont des candidats techniques désactivés, non inclus
-comme fonctionnalités validées de la release.
+[Objectif, environnement et périmètre](docs/homecloud/README.md). Les preuves HomeCloud concernent des fixtures locales/loopback ; aucun
+serveur desktop activé, aucun LAN ou accès distant validé. FileForge, SyncForge
+et HomeCloud demeurent hors périmètre validé d'une release finale.
