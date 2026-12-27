@@ -33,18 +33,15 @@ const LEAVES: &[&str] = &["exact", "other_ip", "numeric_dns"];
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!(
-                "df-hc-private-ip-duplex-{}-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "df-hc-private-ip-duplex-{}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
         Self(root)
     }
@@ -168,15 +165,7 @@ fn issue(dir: &Path, name: &str, san: &str, serial: &str) {
     ssl(
         dir,
         &[
-            "pkcs8",
-            "-topk8",
-            "-nocrypt",
-            "-in",
-            &key,
-            "-outform",
-            "DER",
-            "-out",
-            &der,
+            "pkcs8", "-topk8", "-nocrypt", "-in", &key, "-outform", "DER", "-out", &der,
         ],
     );
     private(&dir.join(&der));
