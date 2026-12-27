@@ -31,7 +31,7 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
       if(!alive.current)return;
       if(persist&&answer&&!answer.history)throw Error("Historique local non confirmé.");
       if(answer?.history){setReport(answer);if(cancelled)setMessage("L’observation était déjà enregistrée lors de la demande d’annulation.");}
-      else if(cancelled)setMessage("Demande d’annulation acceptée. Aucun aperçu confirmé.");
+      else if(cancelled)setMessage("Demande d’annulation acceptée, aucun aperçu confirmé.");
       else if(answer)setReport(answer);
       else setMessage("Sélection ou confirmation annulée.");
     }catch(e){if(alive.current)setError(errorText(e));}
