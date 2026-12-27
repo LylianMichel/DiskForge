@@ -65,9 +65,9 @@ export function NativeReports({ api, demo = false }: { api: ReportsApi | null; d
     lock.current = true; setBusy(true); setError(""); setResult("");
     try {
       if (kind === "restore") {
+        setPermission(false);
         const restored = await api.restoreReport(selected.id);
         if (!alive.current) return;
-        setPermission(false);
         if (!restored) setResult("Restauration annulée avant confirmation.");
         else if (restored.status === "published") {
           setResult("Nouvelle copie de restauration vérifiée et publiée. La sauvegarde reste intacte.");
