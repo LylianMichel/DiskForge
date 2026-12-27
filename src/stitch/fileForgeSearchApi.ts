@@ -31,15 +31,22 @@ export function validScope(value:unknown,rootId:string,scanId:number):value is S
 export function sameScope(value:unknown,expected:SearchScope):value is SearchScope{
   return validScope(value,expected.root_id,expected.scan_id)&&value.revision===expected.revision;
 }
+// Native file queries use skip/take. Directory queries also reject offsets past the end.
+function validPageLength(page:number,limit:number,total:number,count:number,allowPastEnd:boolean):boolean{
+  if(!uint(page)||!uint(total))return false;
+  const offset=page*limit;
+  return Number.isSafeInteger(offset)&&(allowPastEnd||offset<=total)
+    &&count===Math.min(limit,Math.max(0,total-offset));
+}
 export function checkSearchPage(value:SearchPage,expected:SearchScope,pageNumber:number):SearchPage{
   const page=value?.page;
-  if(!sameScope(value?.scope,expected)||!page||page.scan_id!==expected.scan_id||page.page!==pageNumber||page.page_size!==100||!uint(page.total)||!Array.isArray(page.files)
-    ||page.files.length>100||page.files.length>Math.max(0,page.total-pageNumber*100)||page.files.some(f=>!exact(f,["path","size","mtime"])||!display(f.path)||!(f.size===null||uint(f.size))||!(f.mtime===null||Number.isSafeInteger(f.mtime))))throw Error("Résultat incohérent.");
+  if(!sameScope(value?.scope,expected)||!page||page.scan_id!==expected.scan_id||page.page!==pageNumber||page.page_size!==100||!Array.isArray(page.files)
+    ||!validPageLength(pageNumber,100,page.total,page.files.length,true)||page.files.some(f=>!exact(f,["path","size","mtime"])||!display(f.path)||!(f.size===null||uint(f.size))||!(f.mtime===null||Number.isSafeInteger(f.mtime))))throw Error("Résultat incohérent.");
   return value;
 }
 export function checkDirectories(value:DirectoryChoices,expected:SearchScope,pageNumber:number):DirectoryChoices{
-  if(!sameScope(value?.scope,expected)||value.page!==pageNumber||value.page_size!==50||!uint(value.total)||!Array.isArray(value.items)||value.items.length>50
-    ||value.items.length>Math.max(0,value.total-pageNumber*50)||value.items.some(item=>!exact(item,["index","display_path","excluded"])||!uint(item.index)||!display(item.display_path)||typeof item.excluded!=="boolean")
+  if(!sameScope(value?.scope,expected)||value.page!==pageNumber||value.page_size!==50||!Array.isArray(value.items)
+    ||!validPageLength(pageNumber,50,value.total,value.items.length,false)||value.items.some(item=>!exact(item,["index","display_path","excluded"])||!uint(item.index)||!display(item.display_path)||typeof item.excluded!=="boolean")
     ||new Set(value.items.map(i=>i.index)).size!==value.items.length)throw Error("Page de dossiers incohérente.");
   return value;
 }
