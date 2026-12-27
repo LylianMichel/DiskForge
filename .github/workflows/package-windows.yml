@@ -25,27 +25,67 @@ concurrency:
 jobs:
   package:
     name: NSIS Windows ${{ matrix.arch }}
+    if: github.event_name == 'pull_request' || github.ref_name != 'test/p07-042-package-arm64-qa'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x64
-            runner: windows-2025-vs2026
-            target: x86_64-pc-windows-msvc
-            pe: '0x8664'
-          - arch: arm64
-            runner: windows-11-vs2026-arm
-            target: aarch64-pc-windows-msvc
-            pe: '0xAA64'
+        include: ${{ fromJSON(github.event_name == 'pull_request' && github.head_ref == 'test/p07-042-package-arm64-qa' && '[{"arch":"arm64","runner":"windows-11-vs2026-arm","target":"aarch64-pc-windows-msvc","pe":"0xAA64"}]' || '[{"arch":"x64","runner":"windows-2025-vs2026","target":"x86_64-pc-windows-msvc","pe":"0x8664"},{"arch":"arm64","runner":"windows-11-vs2026-arm","target":"aarch64-pc-windows-msvc","pe":"0xAA64"}]') }}
     env:
       DISKFORGE_TARGET: ${{ matrix.target }}
       DISKFORGE_PE: ${{ matrix.pe }}
     steps:
+      - name: P07-042 - garde explicite QA packaging ARM64
+        if: github.event_name == 'pull_request' && github.head_ref == 'test/p07-042-package-arm64-qa'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'ARM64' -or $env:GITHUB_REPOSITORY -cne 'LylianMichel/DiskForge' -or
+              $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_HEAD_REF -cne 'test/p07-042-package-arm64-qa' -or
+              $env:GITHUB_BASE_REF -cne 'dev' -or $env:GITHUB_REF -cnotmatch '^refs/pull/[0-9]+/merge$' -or
+              $env:DISKFORGE_TARGET -cne 'aarch64-pc-windows-msvc' -or $env:DISKFORGE_PE -cne '0xAA64') {
+            throw 'P07-042 QA packaging: périmètre hébergé non confirmé.'
+          }
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          if ($event.pull_request.head.ref -cne 'test/p07-042-package-arm64-qa' -or
+              $event.pull_request.base.ref -cne 'dev' -or
+              $event.pull_request.head.repo.full_name -cne $env:GITHUB_REPOSITORY -or
+              $event.pull_request.base.repo.full_name -cne $env:GITHUB_REPOSITORY) {
+            throw 'P07-042 QA packaging: PR directe du dépôt vers dev requise.'
+          }
+          Write-Host 'P07-042 QA packaging seulement; aucun installateur ne sera lancé.'
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: P07-042 - vérifier la provenance et le contrat avant compilation
+        if: github.event_name == 'pull_request' && github.head_ref == 'test/p07-042-package-arm64-qa'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA -or $head -cnotmatch '^[0-9a-f]{40}$') { throw 'Checkout inconnu.' }
+          # Raw commit headers remain available in a shallow checkout.
+          $headers = @(git cat-file -p HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Objet commit non lisible.' }
+          $parents = @()
+          $headerEnd = $false
+          foreach ($line in $headers) {
+            if ($line -ceq '') { $headerEnd = $true; break }
+            if ($line -cmatch '^parent ([0-9a-f]{40})$') { $parents += $Matches[1] }
+            elseif ($line.StartsWith('parent ')) { throw 'En-tête parent invalide.' }
+          }
+          if (-not $headerEnd -or $parents.Count -ne 2 -or $parents[0] -cne $event.pull_request.base.sha -or
+              $parents[1] -cne $event.pull_request.head.sha) { throw 'Parents du candidat non concordants.' }
+          $config = Get-Content -LiteralPath 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $bundle = Get-Content -LiteralPath 'src-tauri/tauri-installer.conf.json' -Raw | ConvertFrom-Json
+          if ($config.productName -cne 'DiskForge' -or $config.identifier -cne 'com.diskforge.app' -or
+              $bundle.bundle.windows.nsis.installMode -cne 'currentUser') { throw 'Contrat installateur différent.' }
+          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          Write-Host ('P07-042 runner_token_admin=' + $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
@@ -176,7 +216,89 @@ jobs:
           Copy-Item -LiteralPath $app -Destination (Join-Path $out.FullName 'diskforge.exe')
           Copy-Item -LiteralPath 'package-candidate/build-info.json' -Destination $out.FullName
           "$hash  diskforge.exe" | Set-Content -LiteralPath (Join-Path $out.FullName 'SHA256SUMS.txt') -Encoding ascii
+      - name: P07-042 - vérifier les deux candidats sans lancement
+        if: github.event_name == 'pull_request' && github.head_ref == 'test/p07-042-package-arm64-qa'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($dir in @('package-candidate','portable-candidate')) {
+            $d = Get-Item -LiteralPath $dir -Force
+            if ($d -isnot [IO.DirectoryInfo] -or ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw 'Dossier candidat non ordinaire.'
+            }
+            foreach ($f in @(Get-ChildItem -LiteralPath $dir -Force)) {
+              if ($f -isnot [IO.FileInfo] -or $f.Length -le 0 -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Entrée candidate non ordinaire.'
+              }
+            }
+            if ((Get-Item -LiteralPath (Join-Path $dir 'build-info.json')).Length -gt 8192 -or
+                (Get-Item -LiteralPath (Join-Path $dir 'SHA256SUMS.txt')).Length -gt 1024) {
+              throw 'Métadonnées candidat hors limite.'
+            }
+          }
+          $meta = Get-Content -LiteralPath 'package-candidate/build-info.json' -Raw | ConvertFrom-Json
+          if ($meta.commit -cne $env:GITHUB_SHA -or $meta.target -cne 'aarch64-pc-windows-msvc' -or
+              $meta.status -cne 'candidate-unsigned' -or $meta.installer -cnotmatch '^[A-Za-z0-9._-]+-setup\.exe$' -or
+              $meta.installer_sha256 -cnotmatch '^[0-9A-Fa-f]{64}$' -or $meta.app_sha256 -cnotmatch '^[0-9A-Fa-f]{64}$' -or
+              $meta.nsis_app_sha256 -cnotmatch '^[0-9A-Fa-f]{64}$' -or $meta.nsis_app_sha256 -ceq $meta.app_sha256 -or
+              $meta.app_certificate_table_absent -ne $true -or
+              (Get-FileHash -LiteralPath 'package-candidate/build-info.json' -Algorithm SHA256).Hash -cne
+              (Get-FileHash -LiteralPath 'portable-candidate/build-info.json' -Algorithm SHA256).Hash) {
+            throw 'Preuve de build non concordante.'
+          }
+          $setup = Join-Path 'package-candidate' $meta.installer
+          $app = 'portable-candidate/diskforge.exe'
+          $pk = @(Get-ChildItem -LiteralPath 'package-candidate' -Force)
+          $pt = @(Get-ChildItem -LiteralPath 'portable-candidate' -Force)
+          if ($pk.Count -ne 3 -or $pt.Count -ne 3 -or
+              @(Compare-Object -ReferenceObject @('build-info.json','SHA256SUMS.txt',[string]$meta.installer) -DifferenceObject @($pk.Name) -CaseSensitive).Count -ne 0 -or
+              @(Compare-Object -ReferenceObject @('build-info.json','SHA256SUMS.txt','diskforge.exe') -DifferenceObject @($pt.Name) -CaseSensitive).Count -ne 0) {
+            throw 'Inventaire candidat inattendu.'
+          }
+          if ((Get-Content -LiteralPath 'package-candidate/SHA256SUMS.txt' -Raw).Trim() -cne "$($meta.installer_sha256)  $($meta.installer)" -or
+              (Get-Content -LiteralPath 'portable-candidate/SHA256SUMS.txt' -Raw).Trim() -cne "$($meta.app_sha256)  diskforge.exe") {
+            throw 'Fiches SHA256 non concordantes.'
+          }
+          python tests/e2e/p07_042_check_artifact.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Self-test artefact échoué.' }
+          python tests/e2e/p07_042_check_artifact.py --artifact $setup --sha256 $meta.installer_sha256 --kind setup
+          if ($LASTEXITCODE -ne 0) { throw 'Bootstrap NSIS non vérifié.' }
+          python tests/e2e/p07_042_check_artifact.py --artifact $app --sha256 $meta.app_sha256 --kind app --architecture arm64
+          if ($LASTEXITCODE -ne 0) { throw 'Binaire portable ARM64 non vérifié.' }
+          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          $proofDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'p07-042-package-arm64-proof') -ErrorAction Stop
+          [ordered]@{
+            packaging = 'verified-hosted-arm64'
+            checkout = $env:GITHUB_SHA
+            head = $event.pull_request.head.sha
+            base = $event.pull_request.base.sha
+            run_id = $env:GITHUB_RUN_ID
+            target = $meta.target
+            installer_sha256 = $meta.installer_sha256
+            app_sha256 = $meta.app_sha256
+            expected_nsis_app_sha256 = $meta.nsis_app_sha256
+            actual_payload_extracted = 'NOT_RUN'
+            payload_proof = 'derived-expected-not-extracted-or-installed'
+            signature_validation = 'NOT_RUN'
+            runner_token_admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            clean_vm_standard_user = 'NOT_RUN'
+            install = 'NOT_RUN'
+            launch = 'NOT_RUN'
+            uninstall = 'NOT_RUN'
+            restore = 'NOT_RUN'
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $proofDir.FullName 'p07-042-package-proof.json') -Encoding utf8
+          Write-Host 'P07_042_ARM64_PACKAGE_PROOF_NO_INSTALL'
+      - name: Déposer seulement les métadonnées QA (aucun exécutable)
+        if: github.event_name == 'pull_request' && github.head_ref == 'test/p07-042-package-arm64-qa'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: diskforge-p07-042-arm64-package-proof
+          path: ${{ runner.temp }}/p07-042-package-arm64-proof/p07-042-package-proof.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Déposer le candidat portable de recette
+        if: github.event_name != 'pull_request' || github.head_ref != 'test/p07-042-package-arm64-qa'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: diskforge-windows-${{ matrix.arch }}-portable-candidate
@@ -184,6 +306,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Déposer l'installateur candidat
+        if: github.event_name != 'pull_request' || github.head_ref != 'test/p07-042-package-arm64-qa'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: diskforge-windows-${{ matrix.arch }}-installer-candidate
