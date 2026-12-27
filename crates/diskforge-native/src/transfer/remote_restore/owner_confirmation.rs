@@ -358,6 +358,212 @@ mod tests {
         gate.finalize(OWNER, PLAN, ROOT).unwrap();
     }
 
+    // Serial Rc model only. No Tauri/native host, durable authority, real
+    // concurrency or publication. Synthetic u8 generation for exhaustion.
+    mod coordinator {
+        use super::*;
+        use std::rc::Rc;
+        // Synthetic per-generation bound only.
+        const MAX_ATTEMPTS: usize = 2;
+
+        #[derive(Default)]
+        struct Coordinator {
+            // Small counter so exhaustion is reachable through normal events.
+            generation: u8,
+            ready: bool,
+            stopped: bool,
+            attempts: Vec<Rc<Gate>>,
+        }
+
+        impl Coordinator {
+            fn transition(&mut self, label: &str, trusted_ready: bool) -> Result<(), Refusal> {
+                if label != "main" {
+                    return Ok(());
+                }
+                self.ready = false;
+                let mut result = Ok(());
+                for gate in self.attempts.drain(..) {
+                    // Always visit later attempts even after a failed revocation.
+                    if let Err(reason) = gate.revoke() {
+                        result = Err(reason);
+                    }
+                }
+                self.stopped |= result.is_err();
+                result?;
+                if self.stopped {
+                    return Err(Refusal::Unavailable);
+                }
+                let Some(next) = self.generation.checked_add(1) else {
+                    self.stopped = true;
+                    return Err(Refusal::Capacity);
+                };
+                self.generation = next;
+                self.ready = trusted_ready;
+                Ok(())
+            }
+
+            fn register(&mut self) -> Result<Rc<Gate>, Refusal> {
+                if !self.ready || self.stopped {
+                    return Err(Refusal::Unavailable);
+                }
+                if self.attempts.len() >= MAX_ATTEMPTS {
+                    return Err(Refusal::Capacity);
+                }
+                // Recycled synthetic window identity across all generations.
+                let owner = OwnerStamp {
+                    window_key: 10,
+                    process: 11,
+                    thread: 12,
+                    generation: self.generation.into(),
+                };
+                let gate = Rc::new(Gate::new(owner, PLAN)?);
+                self.attempts.push(Rc::clone(&gate));
+                Ok(gate)
+            }
+        }
+
+        fn choose(g: &Gate) {
+            g.reserve_picker(g.owner, PLAN).unwrap();
+            g.select(g.owner, PLAN, ROOT).unwrap();
+        }
+
+        #[test]
+        fn too_late_stops_host_without_rollback_or_skipping_sibling() {
+            let mut host = Coordinator::default();
+            host.transition("main", true).unwrap();
+            let active = host.register().unwrap();
+            let pending = host.register().unwrap();
+            for gate in [&active, &pending] {
+                choose(gate);
+                gate.confirm(gate.owner, PLAN, ROOT).unwrap();
+            }
+            active.begin_staging(active.owner, PLAN, ROOT).unwrap();
+            active.finalize(active.owner, PLAN, ROOT).unwrap();
+            let permit = active.begin_publication(active.owner, PLAN, ROOT).unwrap();
+            let generation = host.generation;
+            assert_eq!(host.transition("main", false), Err(Refusal::TooLate));
+            assert!(host.stopped && !host.ready);
+            assert_eq!(active.phase(), Ok(Phase::Publishing));
+            assert_eq!(pending.phase(), Ok(Phase::Revoked));
+            assert_eq!(
+                pending.begin_staging(pending.owner, PLAN, ROOT),
+                Err(Refusal::Revoked)
+            );
+            assert!(matches!(host.register(), Err(Refusal::Unavailable)));
+            assert_eq!(host.transition("main", true), Err(Refusal::Unavailable));
+            assert_eq!(active.phase(), Ok(Phase::Publishing));
+            drop(permit);
+            assert_eq!(active.phase(), Ok(Phase::Uncertain));
+            assert_eq!(host.transition("main", true), Err(Refusal::Unavailable));
+            assert!(matches!(host.register(), Err(Refusal::Unavailable)));
+            assert!(host.stopped && !host.ready && host.attempts.is_empty());
+            assert_eq!(host.generation, generation);
+            assert_eq!(active.phase(), Ok(Phase::Uncertain));
+            assert_eq!(pending.phase(), Ok(Phase::Revoked));
+        }
+
+        #[test]
+        fn saturation_preserves_registered_attempts() {
+            let mut host = Coordinator::default();
+            host.transition("main", true).unwrap();
+            let first = host.register().unwrap();
+            choose(&first);
+            let second = host.register().unwrap();
+            assert!(matches!(host.register(), Err(Refusal::Capacity)));
+            assert_eq!(host.attempts.len(), MAX_ATTEMPTS);
+            assert!(Rc::ptr_eq(&first, &host.attempts[0]));
+            assert!(Rc::ptr_eq(&second, &host.attempts[1]));
+            assert_eq!(first.phase(), Ok(Phase::Selected));
+            assert_eq!(second.phase(), Ok(Phase::Preparing));
+            assert!(host.ready && !host.stopped);
+            host.transition("main", false).unwrap();
+            assert_eq!(first.phase(), Ok(Phase::Revoked));
+            assert_eq!(second.phase(), Ok(Phase::Revoked));
+        }
+
+        #[test]
+        fn recreated_main_rejects_delayed_workers_and_old_consent() {
+            let mut host = Coordinator::default();
+            host.transition("main", true).unwrap();
+            let pending = host.register().unwrap();
+            let ready = host.register().unwrap();
+            for g in [&pending, &ready] {
+                choose(g);
+                g.confirm(g.owner, PLAN, ROOT).unwrap();
+            }
+            ready.begin_staging(ready.owner, PLAN, ROOT).unwrap();
+            ready.finalize(ready.owner, PLAN, ROOT).unwrap();
+            host.transition("main", false).unwrap();
+            assert!(host.register().is_err());
+            host.transition("main", true).unwrap();
+            assert_eq!(
+                pending.begin_staging(pending.owner, PLAN, ROOT),
+                Err(Refusal::Revoked)
+            );
+            assert!(matches!(
+                ready.begin_publication(ready.owner, PLAN, ROOT),
+                Err(Refusal::Revoked)
+            ));
+            let retry = host.register().unwrap();
+            assert!(retry.owner.generation > pending.owner.generation);
+            choose(&retry);
+            assert_eq!(
+                retry.confirm(pending.owner, PLAN, ROOT),
+                Err(Refusal::Stale)
+            );
+            assert_eq!(
+                retry.begin_staging(retry.owner, PLAN, ROOT),
+                Err(Refusal::WrongPhase)
+            );
+            retry.confirm(retry.owner, PLAN, ROOT).unwrap();
+            retry.begin_staging(retry.owner, PLAN, ROOT).unwrap();
+        }
+
+        #[test]
+        fn secondary_window_cannot_enable_or_disrupt_main() {
+            let mut host = Coordinator::default();
+            host.transition("secondary", true).unwrap();
+            assert!(host.register().is_err());
+            host.transition("main", true).unwrap();
+            let g = host.register().unwrap();
+            host.transition("secondary", false).unwrap();
+            assert!(host.register().unwrap().owner == g.owner);
+            choose(&g);
+        }
+
+        #[test]
+        fn failed_invalidation_still_revokes_siblings_and_stops_host() {
+            let mut host = Coordinator::default();
+            host.transition("main", true).unwrap();
+            let broken = host.register().unwrap();
+            let sibling = host.register().unwrap();
+            assert!(
+                std::panic::catch_unwind(|| {
+                    let _lock = broken.state.lock().unwrap();
+                    panic!("synthetic lock poisoning");
+                })
+                .is_err()
+            );
+            assert_eq!(host.transition("main", false), Err(Refusal::Unavailable));
+            assert_eq!(sibling.phase().unwrap(), Phase::Revoked);
+            assert_eq!(host.transition("main", true), Err(Refusal::Unavailable));
+            assert!(host.register().is_err());
+        }
+
+        #[test]
+        fn exhaustion_revokes_before_refusing_reentry() {
+            let mut host = Coordinator::default();
+            for _ in 0..u8::MAX {
+                host.transition("main", true).unwrap();
+            }
+            let last = host.register().unwrap();
+            assert_eq!(host.transition("main", true), Err(Refusal::Capacity));
+            assert_eq!(last.phase().unwrap(), Phase::Revoked);
+            assert!(host.transition("main", true).is_err());
+            assert!(host.register().is_err());
+        }
+    }
+
     #[test]
     fn exact_plan_binding_and_one_use_phase() {
         let mut plan = PLAN;
