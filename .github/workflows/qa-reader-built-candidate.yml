@@ -49,6 +49,10 @@ jobs:
           if ($Item.PSIsContainer -or ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
               $Item.Length -le 0 -or $Item.Length -gt 32MB) { throw 'Artifact inadmissible; NOT_RUN' }
           $Before = (Get-FileHash -LiteralPath $Artifact -Algorithm SHA256).Hash
+          $CopyDir = Join-Path $Root 'isolated-copy'
+          $CopyArtifact = Join-Path $CopyDir 'candidate.exe'
+          if (Test-Path -LiteralPath $CopyDir) { throw 'Copy fixture already exists; NO-GO' }
+          $null = New-Item -ItemType Directory -Path $CopyDir
           $env:DF_QA_EXPECTED_SHA256 = $Before
           try {
               $Result = & cargo test --locked --release --manifest-path $Manifest --target aarch64-pc-windows-msvc --target-dir $Target --lib fileforge::edits::association_candidate::native_reader_observation::tests::p11_013_reader_actual_built_candidate_observation -- --ignored --exact --nocapture 2>&1
@@ -57,12 +61,16 @@ jobs:
               $Text = ($Result | ForEach-Object { "$_" }) -join [Environment]::NewLine
               if ($Status -ne 0 -or $Text -notmatch 'running 1 test' -or
                   $Text -notmatch '1 passed; 0 failed; 0 ignored' -or
-                  ([regex]::Matches($Text, 'P11_013_ACTUAL_READER stable_pe=true')).Count -ne 1) {
+                  ([regex]::Matches($Text, 'P11_013_ACTUAL_READER stable_pe=true architecture=ARM64 original_strict_rejected=true original_links=(?:[2-9]|[1-9][0-9]+) copy_single_link=true distinct_identity=true sha_equal=true copied_fixture=true')).Count -ne 1) {
                   throw 'Observer failed or did not run; NOT_RUN'
               }
               $After = (Get-FileHash -LiteralPath $Artifact -Algorithm SHA256).Hash
-              if ($Before -cne $After) { throw 'Artifact changed; NO-GO' }
-              Write-Output 'P11_013_ACTUAL_READER external_hash_stable=true blocked=true'
+              $CopyItem = Get-Item -LiteralPath $CopyArtifact
+              if ($CopyItem.PSIsContainer -or ($CopyItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                  $CopyItem.Length -ne $Item.Length) { throw 'Copy fixture inadmissible; NO-GO' }
+              $CopyHash = (Get-FileHash -LiteralPath $CopyArtifact -Algorithm SHA256).Hash
+              if ($Before -cne $After -or $Before -cne $CopyHash) { throw 'Artifact or copy changed; NO-GO' }
+              Write-Output 'P11_013_ACTUAL_READER external_hash_stable=true copy_hash_equal=true blocked=true'
           } finally {
               Remove-Item Env:\DF_QA_EXPECTED_SHA256 -ErrorAction SilentlyContinue
           }
