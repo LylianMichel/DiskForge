@@ -13,7 +13,64 @@ Source de vérité : [roadmap §§6–8 et 10](07-diskforge.md), [issues GitHub]
 [README](../README.md), [CHANGELOG](../CHANGELOG.md) et
 [descripteur provisoire](release-candidate.json).
 
-## État historique et actuel réellement observé
+## Mise à jour documentaire du 27/12/2026 — pas une décision de release
+
+Base de ce complément : `dev` `5319f834e84bf55f1e1484209cdf8223e7daaa87`. Sa [CI
+52179503921](https://github.com/LylianMichel/DiskForge/actions/runs/52179503921)
+est en cours au relevé ; ne pas lui attribuer les résultats de l'arbre
+précédent `cf40fedc46f7c7c318a10fc1cb1ff11a9363f6d6`. Les tableaux et preuves datés
+du 25/12 ci-dessous restent historiques, pas des assertions sur un candidat final.
+
+### Vérifications réellement constatées
+
+| Preuve | Résultat et limite |
+| --- | --- |
+| [CI push 52169958809](https://github.com/LylianMichel/DiskForge/actions/runs/52169958809) sur l'arbre précédent exact cf40fed | Linux et Windows ARM64 2/2. Linux : frontend/domaine, formatage, frontières IPC/confidentialité et fixtures HomeCloud. ARM64 : tests scanner/natifs/HomeCloud, vérification des locks, cargo check et Tauri release sans bundle. Trois recettes NTFS ARM64 dédiées et installation Linux opt-in ignorées. Aucune recette GUI/installateur final. |
+| [PR #599](https://github.com/LylianMichel/DiskForge/pull/599) intégrée ; [job 161225007582](https://github.com/LylianMichel/DiskForge/actions/runs/52139544444/job/161225007582) | NSIS ARM64 compilé et provenance/empreintes du build vérifiées ; témoin `P07_042_ARM64_PACKAGE_PROOF_NO_INSTALL`, jeton admin=True. Seulement métadonnées QA ; smoke d'installation ignoré. SHA-256 setup de ce run : `C05457266FB5595ACBF0C6C15DD5BC52C23CEB80F936F2A98E0D7B1123BCAAB6` ; payload attendu dérivé : `DFBAC37B69FCED62EA909B95EDFAA5EB3AD39950465D9630F958069CFDA52616`. Ni extraction du payload ni signature ou installation propre prouvées. |
+| [PR #603](https://github.com/LylianMichel/DiskForge/pull/603) et [PR #606](https://github.com/LylianMichel/DiskForge/pull/606) | Brouillons ouverts au relevé ; respectivement extraction statique ARM64 et complément de documentation de setup. Ne pas comptabiliser comme intégrés ; ni installation ni signature réelle. |
+| [PR #605](https://github.com/LylianMichel/DiskForge/pull/605) intégrée ; [job ARM64 161348901183](https://github.com/LylianMichel/DiskForge/actions/runs/52178116101/job/161348901183) | Six tests de forme du conteneur PE fictif réussis ; validation structurelle test-only, signature Authenticode réelle et lecteur approuvé absents. #100 reste ouvert. |
+| #595/#602 et #591/#598 | Contrats/fixtures durable propriétaire et TLS IP en mémoire ; ni autorité native ni usage inter-PC/LAN effectif. |
+| #600/#601 et #604 | Correctifs des fixtures concurrentes et contrat de cycle de vie signataire, test-only ; ne valident pas à eux seuls les fonctionnalités ou la release. |
+
+Lecture seule des manifests sur l'arbre cf40fed : six valeurs applicatives et la
+crate interne HomeCloud sont cohérentes à 0.1.0. Le verrou npm contient toujours
+174 entrées dépendances avec déclarations de licence (distribution historique
+ci-dessous inchangée) ; LICENSE reste vide. Ce constat n'est ni un audit
+juridique ni une autorisation de distribution.
+
+### Tickets et décisions à finaliser
+
+Décompte administratif : 138/220 tickets de roadmap clos (62,7 %), 82 ouverts ;
+deux tickets CI hors roadmap à distinguer ; 376 PR fusionnées au relevé.
+Ce rapprochement est un état GitHub, pas un taux de certification des
+fonctions. Les tickets P07 #1–38 et #40 demeurent historiquement clos (39/44) ;
+#39, #41, #42, #43, #44 sont ouverts. Ne pas changer leur état dans une PR doc.
+
+| Blocage | À obtenir avant GO |
+| --- | --- |
+| #39 | Déplacement réel et conservation/contrôle de la source démontrés, ou exclusion décidée explicitement par le développeur ; copie seule n'est pas déplacement. |
+| #41 | Audit sécurité et confidentialité complet, permissions Windows compte standard et examen des dépendances/notices ; contrôles automatiques partiels ne suffisent pas. |
+| #42 | Installer sans contournement de protections, démarrer, arrêter, réinstaller et désinstaller sur Windows propre standard x64/ARM64 autorisé ; redémarrage, persistance du journal, restauration et supports concernés, pour artefacts finaux exacts et signés selon décision. |
+| #43 / #44 | Relecture DEV du README et reproduction des commandes/parcours sur candidat exact, vérifier liens, état de chaque issue, droits/notices, choix explicite de version, canal et distribution. Aucune fusion/tag/release automatique. |
+| #86 / #198 | Recette P0/V1.1 et revue finale Ultimate ; conserver limitations et fonctions non validées hors périmètre publié. |
+| #100 / #106 / #162 / #163 / #351 / #355 | Lecteur réellement signé et approuvé, lifecycle GUI/disque absent, reprise/autorité et LAN privé réels manquants selon chaque ticket ; aucune activation directe par cette documentation. |
+
+### Contrôle complémentaire du 27/12 à 23 h 20 CET
+
+Au contrôle suivant (27/12, 23 h 20 CET), la CI générale de la PR #603
+[52178192530](https://github.com/LylianMichel/DiskForge/actions/runs/52178192530)
+a réussi 2/2 ; le job de packaging [161349140833](https://github.com/LylianMichel/DiskForge/actions/runs/52178192545/job/161349140833)
+a construit NSIS ARM64 mais a refusé la sortie de 7-Zip pour caractère ou fin
+de ligne inattendu. Aucun payload extrait, aucun installateur lancé.
+
+Le README, ce document et le descripteur doivent être relus ensemble.
+L'extraction statique #603, même si elle devient verte, prouvera uniquement
+les octets visibles du payload ; ce n'est pas une installation ou preuve de
+persistance. Maintenir le statut `draft-not-publishable`, version 0.1.0,
+pas de tag/publication. #43 dépend de #42 ; aucune clôture sans preuves et
+accord du développeur.
+
+## État historique réellement observé (25/12/2026)
 
 | Élément | État vérifié |
 | --- | --- |

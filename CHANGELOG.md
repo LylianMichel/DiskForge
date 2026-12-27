@@ -3,6 +3,39 @@
 Les entrées ci-dessous décrivent les jalons de la roadmap, pas des tags Git,
 ni des releases publiées. La version technique du socle reste `0.1.0`.
 
+## Non publié — relevé documentaire du 27/12/2026 (0.1.0)
+
+Base `dev` `5319f834e84bf55f1e1484209cdf8223e7daaa87` ; [CI
+52179503921](https://github.com/LylianMichel/DiskForge/actions/runs/52179503921)
+en cours au relevé. Sur l'arbre précédent `cf40fedc46f7c7c318a10fc1cb1ff11a9363f6d6`, [CI
+52169958809](https://github.com/LylianMichel/DiskForge/actions/runs/52169958809)
+Linux/Windows ARM64 2/2 : tests et compilation sans bundle, pas d'installation
+propre ni de lancement en production. La preuve du 25/12 reste historique.
+
+- #595 : ancrage propriétaire durable testé en fixture multiprocessus (#162) ;
+  #602 : contrat de coordination propriétaire (#162/#163), sans autorité ni
+  transfert natifs approuvés. #600/#601 : fiabilisation des fixtures concurrentes
+  de publication/cache, pas de changement métier. #162/#163/#86 restent ouverts.
+- #591/#598 : politique LAN privée dormante et identité TLS IP en duplex mémoire ;
+  ni écoute LAN, ni communication entre deux PC. #351/#355 restent ouverts.
+- #604 : cycle de vie du signataire en fixture uniquement ; #605 intégrée,
+  [CI PR ARM64 161348901183](https://github.com/LylianMichel/DiskForge/actions/runs/52178116101/job/161348901183)
+  six tests de structure PE fictive réussis. Aucun lecteur signé, pin
+  indépendant ou ouverture autorisée, #100 reste ouvert.
+- #599 : packaging NSIS ARM64 sur runner hébergé (jeton admin), sans installation,
+  lancement ou extraction réelle du payload. #603 (extraction statique) reste
+  ouverte au relevé ; le contrôle suivant a réussi les tests généraux 2/2
+  mais refusé la sortie 7-Zip avant l'extraction (run 52178192545).
+  #42 reste ouvert ; #43 est une préparation documentaire
+  et #44 une décision future.
+- Décompte administratif au relevé : 138/220 tickets de roadmap clos (62,7 %),
+  82 ouverts ; deux tickets CI hors roadmap distincts et 376 PR fusionnées.
+  Ni ces chiffres ni les résultats de fixtures ne valent certification de
+  la release. #39/#41–44/#86/#198 restent ouverts.
+
+Version technique inchangée, droits réservés pour le moment, LICENSE vide.
+Pas d'installateur final, licence libre, tag ou publication approuvés.
+
 ## Non publié — candidat de validation P07 (0.1.0), état au 25/12/2026
 
 - S5 / V0.5 Jeux : détection locale limitée aux manifestes Steam/Epic choisis,

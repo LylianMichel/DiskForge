@@ -158,3 +158,85 @@ PostgreSQL 17.12 ci-dessus reste distincte.
 
 La recette cible est documentée ; fusion et clôture restent distinctes
 de cette preuve. Voir aussi [setup HomeCloud](homecloud/setup.md).
+
+## P11-002 (#88) et P14-002 (#137) — complément mutualisé au 27 décembre 2026
+
+Ce relevé complète P07-002 et P29-002, sans remplacer les observations datées
+ci-dessus. Même dépôt, mêmes outils et même pipeline : aucun nouvel
+installateur, changement permanent de PATH, élévation ou service réseau
+n'est requis pour consigner ces preuves. Aucun réaudit de la provenance
+cryptographique des exécutables n'a été effectué.
+
+### Outillage commun vérifié
+
+| Outil / cible | Observation et portée |
+|---|---|
+| OS de développement | Windows 11 ARM64, build 26300 (26/12/2026) |
+| Git / éditeur | Git 2.54.0.windows.1 ; VS Code 1.151.1 (26/12/2026) |
+| Rust stable / Cargo | 1.100.1 / 1.100.1, cible aarch64-pc-windows-msvc (26/12/2026) |
+| Node.js / npm | 22.24.0 / 10.9.9 réellement invoqués par sélection explicite lors de la recette #315. Le PATH du terminal par défaut sélectionnait encore Node 22.18.0 (version inférieure au minimum du lockfile), avec npm 10.9.3 associé. Ne pas considérer le terminal par défaut corrigé. |
+| MSVC / Tauri | Compilation Tauri ARM64 réussie en CI sur #86 ; MSVC ARM64 opérationnel lors de la recette native physique du 27/12/2026. |
+| WebView2 / SDK / Build Tools | Versions historiques du relevé 23/12 : WebView2 Runtime 159.0.4402.78, SDK Windows 10.0.26100.0 et Visual Studio Build Tools 2026. Pas de nouvelle vérification de leur version dans ce complément. |
+| SQLite | Bibliothèque locale `rusqlite` 0.44.0, feature `bundled`, `libsqlite3-sys` 0.41.0 verrouillés ; pas d'installation globale requise. |
+| TLS (SyncForge) | `rustls` 0.23.49, `tokio-rustls` 0.26.6 et `rustls-pki-types` 1.16.0 verrouillés ; dépendances optionnelles au périmètre réseau, pas d'activation automatique. |
+
+Sources : [#315 et PR #568](https://github.com/LylianMichel/DiskForge/issues/315),
+[CI #568 (Linux et Windows ARM64)](https://github.com/LylianMichel/DiskForge/actions/runs/51949064141),
+[CI compilation native/Tauri #86](https://github.com/LylianMichel/DiskForge/actions/runs/52018830451),
+[manifeste natif](https://github.com/LylianMichel/DiskForge/blob/cf40fedc46f7c7c318a10fc1cb1ff11a9363f6d6/crates/diskforge-native/Cargo.toml),
+[verrou natif](https://github.com/LylianMichel/DiskForge/blob/cf40fedc46f7c7c318a10fc1cb1ff11a9363f6d6/crates/diskforge-native/Cargo.lock),
+[manifeste TLS](https://github.com/LylianMichel/DiskForge/blob/cf40fedc46f7c7c318a10fc1cb1ff11a9363f6d6/crates/diskforge-homecloud/Cargo.toml)
+et [verrou desktop](https://github.com/LylianMichel/DiskForge/blob/cf40fedc46f7c7c318a10fc1cb1ff11a9363f6d6/src-tauri/Cargo.lock).
+Le verrou décrit les dépendances du projet, et non des logiciels installés
+globalement sur le poste.
+
+### P11-002 — adaptation FileForge
+
+- [x] Réutiliser l'inventaire et les prérequis communs, sans recréer de dépôt.
+- [x] Vérifier SQLite et les scénarios backend sur dossiers et bases fictifs.
+  Recette physique du 27/12, Windows ARM64 non élevé, clone
+  `b16f8899002b573561cc7bbcc5666517fbf76c9e` :
+  navigation 5/5, recherche 3/3, migrations 13/13.
+- [x] Complément de recette du 27/12 sur
+  `c6df33e994fdbd247c5542723f8d7a1d8398836b` :
+  reprise de session, onglets/historique et refus de racine invalide,
+  4/4 sur Windows ARM64 et 4/4 sur Windows x64 ; migrations SQLite 15/15
+  sur chacune des architectures. Aucun fichier personnel ni accès réseau.
+- [ ] Porte transversale DFU-011 (#86) encore ouverte : critères de livraison
+  V1.1 non intégralement démontrés, dont parcours et installation propre.
+  Validation DEV finale du module et clôture #88 non effectuées.
+
+Sources des recettes : [#86](https://github.com/LylianMichel/DiskForge/issues/86)
+et [#106](https://github.com/LylianMichel/DiskForge/issues/106).
+Ces tests établissent l'adaptation backend de l'outillage aux fixtures,
+pas une validation graphique ou une autorisation d'opération réelle.
+
+### P14-002 — adaptation SyncForge
+
+- [x] Réutiliser l'inventaire commun, SQLite et la bibliothèque TLS verrouillée.
+- [x] Recette P14-020 (#158) sur deux processus indépendants Linux en
+  boucle locale TCP 127.0.0.1 : TLS 1.3 mutuel, contrôle d'identité,
+  empreinte, nonce, expiration et interruption/rejeu. Cinq scénarios
+  réellement réussis à chacun des trois passages, CI Linux/Windows ARM64
+  2/2. PR #570 fusionnée le 26/12.
+- [x] Recette du 27/12 sur `c6df33e994fdbd247c5542723f8d7a1d8398836b`
+  : 18/18 sur Windows ARM64 et 18/18 sur Windows x64 (36 validations)
+  pour les reçus durables, contrat de reprise, intégrité et refus.
+  Seulement des fichiers/dossiers fictifs et processus de test locaux,
+  sans trafic réseau ni activation du produit.
+- [ ] Validation de deux dossiers de recette entre deux appareils sur
+  un même LAN privé : **NOT_RUN**. Deux machines ont exécuté des tests
+  indépendants sur des réseaux distincts ; ce n'est pas une preuve LAN.
+- [ ] Porte transversale DFU-016 (#135) encore ouverte ; validation DEV
+  finale du module et clôture #137 non effectuées.
+
+Sources : [#158](https://github.com/LylianMichel/DiskForge/issues/158),
+[CI #570](https://github.com/LylianMichel/DiskForge/actions/runs/51950415323),
+[#162](https://github.com/LylianMichel/DiskForge/issues/162),
+[#135](https://github.com/LylianMichel/DiskForge/issues/135).
+Aucun service réseau lancé pour ce complément, aucun port ouvert,
+aucune preuve de transfert LAN, aucun élargissement de droits.
+
+Les objectifs de préparation restent séparés de la validation des jalons.
+**#88 et #137 restent ouverts** malgré l'outillage largement vérifié.
+Ne pas fermer ces tickets ni publier une release sur la seule base de ce relevé.
