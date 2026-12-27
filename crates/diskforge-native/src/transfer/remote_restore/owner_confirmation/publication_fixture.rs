@@ -11,7 +11,8 @@ use diskforge_scanner::CancellationToken;
 use sha2::{Digest as _, Sha256};
 use std::{
     fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -24,25 +25,48 @@ const OWNER: OwnerStamp = OwnerStamp {
     generation: 1,
 };
 
+static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
+const MAX_FIXTURE_ATTEMPTS: usize = 128;
+
+fn allocate_fixture_dir(base: &Path, prefix: &str, seq: &AtomicU64) -> io::Result<PathBuf> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    // Concurrent tests may observe the same clock tick. Claim the path
+    // with an exclusive directory creation, never by opening an existing path.
+    for _ in 0..MAX_FIXTURE_ATTEMPTS {
+        let suffix = seq.fetch_add(1, Ordering::Relaxed);
+        let path = base.join(format!("{prefix}-{suffix}"));
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "cannot allocate a unique owner publication fixture directory",
+    ))
+}
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
+        let prefix = format!(
             "df-owner-publication-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ));
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(&root).unwrap();
-        Self(root)
+        );
+        Self(
+            allocate_fixture_dir(&std::env::temp_dir(), &prefix, &NEXT_FIXTURE)
+                .expect("unique owner publication fixture directory"),
+        )
     }
 }
 impl Drop for Fixture {
@@ -50,6 +74,85 @@ impl Drop for Fixture {
         // Only the unique disposable fixture; no real user path.
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn fixture_directories_are_unique_and_existing_entries_are_preserved() {
+    // All deliberately colliding names live inside a newly allocated fixture.
+    let owned = Fixture::new();
+    let seq = AtomicU64::new(0);
+    let barrier = std::sync::Barrier::new(16);
+    let existing_dir = owned.0.join("same-0");
+    let existing_file = owned.0.join("same-1");
+    fs::create_dir(&existing_dir).unwrap();
+    fs::write(existing_dir.join("sentinel"), b"untouched").unwrap();
+    fs::write(&existing_file, b"regular-file").unwrap();
+
+    let paths = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..16)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    allocate_fixture_dir(&owned.0, "same", &seq).unwrap()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        paths.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        paths.len()
+    );
+    assert_eq!(paths.len(), 16);
+    assert_eq!(seq.load(Ordering::Relaxed), 18);
+    assert!(paths
+        .iter()
+        .all(|path| path.is_dir() && path != &existing_dir && path != &existing_file));
+    assert_eq!(
+        fs::read(existing_dir.join("sentinel")).unwrap(),
+        b"untouched"
+    );
+    assert_eq!(fs::read(&existing_file).unwrap(), b"regular-file");
+}
+
+#[test]
+fn fixture_directory_allocation_has_bounded_collision_retries() {
+    let owned = Fixture::new();
+    let seq = AtomicU64::new(0);
+    for suffix in 0..MAX_FIXTURE_ATTEMPTS {
+        fs::create_dir(owned.0.join(format!("bounded-{suffix}"))).unwrap();
+    }
+    let failure = allocate_fixture_dir(&owned.0, "bounded", &seq).unwrap_err();
+    assert_eq!(failure.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(seq.load(Ordering::Relaxed), MAX_FIXTURE_ATTEMPTS as u64);
+    assert_eq!(
+        fs::symlink_metadata(owned.0.join(format!("bounded-{MAX_FIXTURE_ATTEMPTS}")))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    for suffix in 0..MAX_FIXTURE_ATTEMPTS {
+        assert_eq!(
+            fs::read_dir(owned.0.join(format!("bounded-{suffix}")))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    // Only collisions are retried; another I/O error is returned immediately.
+    let seq = AtomicU64::new(0);
+    let missing_parent = owned.0.join("missing");
+    assert_eq!(
+        allocate_fixture_dir(&missing_parent, "unused", &seq)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(seq.load(Ordering::Relaxed), 1);
 }
 
 #[derive(Clone, Copy)]
