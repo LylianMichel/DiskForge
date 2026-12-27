@@ -25,32 +25,32 @@ concurrency:
 jobs:
   package:
     name: NSIS Windows ${{ matrix.arch }}
-    if: github.event_name == 'pull_request' || github.ref_name != 'test/p07-042-package-arm64-qa'
+    if: github.event_name == 'pull_request' || (github.ref_name != 'test/p07-042-package-arm64-qa' && github.ref_name != 'test/p07-042-nsis-extract-arm64-qa')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(github.event_name == 'pull_request' && github.head_ref == 'test/p07-042-package-arm64-qa' && '[{"arch":"arm64","runner":"windows-11-vs2026-arm","target":"aarch64-pc-windows-msvc","pe":"0xAA64"}]' || '[{"arch":"x64","runner":"windows-2025-vs2026","target":"x86_64-pc-windows-msvc","pe":"0x8664"},{"arch":"arm64","runner":"windows-11-vs2026-arm","target":"aarch64-pc-windows-msvc","pe":"0xAA64"}]') }}
+        include: ${{ fromJSON(github.event_name == 'pull_request' && (github.head_ref == 'test/p07-042-package-arm64-qa' || github.head_ref == 'test/p07-042-nsis-extract-arm64-qa') && '[{"arch":"arm64","runner":"windows-11-vs2026-arm","target":"aarch64-pc-windows-msvc","pe":"0xAA64"}]' || '[{"arch":"x64","runner":"windows-2025-vs2026","target":"x86_64-pc-windows-msvc","pe":"0x8664"},{"arch":"arm64","runner":"windows-11-vs2026-arm","target":"aarch64-pc-windows-msvc","pe":"0xAA64"}]') }}
     env:
       DISKFORGE_TARGET: ${{ matrix.target }}
       DISKFORGE_PE: ${{ matrix.pe }}
     steps:
       - name: P07-042 - garde explicite QA packaging ARM64
-        if: github.event_name == 'pull_request' && github.head_ref == 'test/p07-042-package-arm64-qa'
+        if: github.event_name == 'pull_request' && (github.head_ref == 'test/p07-042-package-arm64-qa' || github.head_ref == 'test/p07-042-nsis-extract-arm64-qa')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
               $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
               $env:RUNNER_ARCH -cne 'ARM64' -or $env:GITHUB_REPOSITORY -cne 'LylianMichel/DiskForge' -or
-              $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_HEAD_REF -cne 'test/p07-042-package-arm64-qa' -or
+              $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_HEAD_REF -cnotin @('test/p07-042-package-arm64-qa', 'test/p07-042-nsis-extract-arm64-qa') -or
               $env:GITHUB_BASE_REF -cne 'dev' -or $env:GITHUB_REF -cnotmatch '^refs/pull/[0-9]+/merge$' -or
               $env:DISKFORGE_TARGET -cne 'aarch64-pc-windows-msvc' -or $env:DISKFORGE_PE -cne '0xAA64') {
             throw 'P07-042 QA packaging: périmètre hébergé non confirmé.'
           }
           $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
-          if ($event.pull_request.head.ref -cne 'test/p07-042-package-arm64-qa' -or
+          if ($event.pull_request.head.ref -cne $env:GITHUB_HEAD_REF -or
               $event.pull_request.base.ref -cne 'dev' -or
               $event.pull_request.head.repo.full_name -cne $env:GITHUB_REPOSITORY -or
               $event.pull_request.base.repo.full_name -cne $env:GITHUB_REPOSITORY) {
@@ -61,7 +61,7 @@ jobs:
         with:
           persist-credentials: false
       - name: P07-042 - vérifier la provenance et le contrat avant compilation
-        if: github.event_name == 'pull_request' && github.head_ref == 'test/p07-042-package-arm64-qa'
+        if: github.event_name == 'pull_request' && (github.head_ref == 'test/p07-042-package-arm64-qa' || github.head_ref == 'test/p07-042-nsis-extract-arm64-qa')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -217,7 +217,7 @@ jobs:
           Copy-Item -LiteralPath 'package-candidate/build-info.json' -Destination $out.FullName
           "$hash  diskforge.exe" | Set-Content -LiteralPath (Join-Path $out.FullName 'SHA256SUMS.txt') -Encoding ascii
       - name: P07-042 - vérifier les deux candidats sans lancement
-        if: github.event_name == 'pull_request' && github.head_ref == 'test/p07-042-package-arm64-qa'
+        if: github.event_name == 'pull_request' && (github.head_ref == 'test/p07-042-package-arm64-qa' || github.head_ref == 'test/p07-042-nsis-extract-arm64-qa')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -265,10 +265,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Bootstrap NSIS non vérifié.' }
           python tests/e2e/p07_042_check_artifact.py --artifact $app --sha256 $meta.app_sha256 --kind app --architecture arm64
           if ($LASTEXITCODE -ne 0) { throw 'Binaire portable ARM64 non vérifié.' }
+          $extraction = $null
+          if ($env:GITHUB_HEAD_REF -ceq 'test/p07-042-nsis-extract-arm64-qa') {
+            python tests/e2e/p07_042_nsis_extract.py --self-test
+            if ($LASTEXITCODE -ne 0) { throw 'Self-tests extraction NSIS échoués.' }
+            $extractionJson = python tests/e2e/p07_042_nsis_extract.py --verify
+            if ($LASTEXITCODE -ne 0) { throw 'P07-042 extraction statique refusée; aucun installateur lancé.' }
+            $extraction = $extractionJson | ConvertFrom-Json
+            if ($extraction.actual_sha256 -cne $meta.nsis_app_sha256 -or $extraction.actual_size -ne $meta.app_size -or $extraction.machine -cne '0xAA64') {
+              throw 'Preuve extraction incohérente.'
+            }
+          }
           $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
           $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
           $proofDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'p07-042-package-arm64-proof') -ErrorAction Stop
-          [ordered]@{
+          $proof = [ordered]@{
             packaging = 'verified-hosted-arm64'
             checkout = $env:GITHUB_SHA
             head = $event.pull_request.head.sha
@@ -278,8 +289,8 @@ jobs:
             installer_sha256 = $meta.installer_sha256
             app_sha256 = $meta.app_sha256
             expected_nsis_app_sha256 = $meta.nsis_app_sha256
-            actual_payload_extracted = 'NOT_RUN'
-            payload_proof = 'derived-expected-not-extracted-or-installed'
+            actual_payload_extracted = $(if ($null -eq $extraction) { 'NOT_RUN' } else { 'PASS' })
+            payload_proof = $(if ($null -eq $extraction) { 'derived-expected-not-extracted-or-installed' } else { 'parser-visible-single-payload-bytes-only' })
             signature_validation = 'NOT_RUN'
             runner_token_admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
             clean_vm_standard_user = 'NOT_RUN'
@@ -287,10 +298,13 @@ jobs:
             launch = 'NOT_RUN'
             uninstall = 'NOT_RUN'
             restore = 'NOT_RUN'
-          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $proofDir.FullName 'p07-042-package-proof.json') -Encoding utf8
+          }
+          if ($null -ne $extraction) { $proof['nsis_extraction'] = $extraction }
+          $proof | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $proofDir.FullName 'p07-042-package-proof.json') -Encoding utf8
           Write-Host 'P07_042_ARM64_PACKAGE_PROOF_NO_INSTALL'
+          if ($null -ne $extraction) { Write-Host 'P07_042_ARM64_NSIS_VISIBLE_PAYLOAD_HASH_PASS_NO_INSTALL' }
       - name: Déposer seulement les métadonnées QA (aucun exécutable)
-        if: github.event_name == 'pull_request' && github.head_ref == 'test/p07-042-package-arm64-qa'
+        if: github.event_name == 'pull_request' && (github.head_ref == 'test/p07-042-package-arm64-qa' || github.head_ref == 'test/p07-042-nsis-extract-arm64-qa')
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: diskforge-p07-042-arm64-package-proof
@@ -298,7 +312,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Déposer le candidat portable de recette
-        if: github.event_name != 'pull_request' || github.head_ref != 'test/p07-042-package-arm64-qa'
+        if: github.event_name != 'pull_request' || (github.head_ref != 'test/p07-042-package-arm64-qa' && github.head_ref != 'test/p07-042-nsis-extract-arm64-qa')
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: diskforge-windows-${{ matrix.arch }}-portable-candidate
@@ -306,7 +320,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Déposer l'installateur candidat
-        if: github.event_name != 'pull_request' || github.head_ref != 'test/p07-042-package-arm64-qa'
+        if: github.event_name != 'pull_request' || (github.head_ref != 'test/p07-042-package-arm64-qa' && github.head_ref != 'test/p07-042-nsis-extract-arm64-qa')
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: diskforge-windows-${{ matrix.arch }}-installer-candidate
