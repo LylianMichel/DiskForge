@@ -4,6 +4,7 @@
 //! The proof deliberately remains BlockedUntilNativeAssociationProof.
 mod handler_observation;
 mod native_reader_observation;
+mod signer_state_contract;
 mod trusted_reader_policy;
 
 use super::*;
