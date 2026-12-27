@@ -607,8 +607,14 @@ fn dfu_011_q08_windows_fresh_unlocked_fixture_control_preserves_sources() {
     assert_eq!(migrated, restore_fixture(&f.0, &proof).unwrap());
     assert_eq!(raw_legacy_pair(&f), original);
     assert_backup_bytes(&f, &original);
-    assert_eq!(fs::read(f.0.join("restored").join(SCAN)).unwrap(), original.0);
-    assert_eq!(fs::read(f.0.join("restored").join(JOURNAL)).unwrap(), original.1);
+    assert_eq!(
+        fs::read(f.0.join("restored").join(SCAN)).unwrap(),
+        original.0
+    );
+    assert_eq!(
+        fs::read(f.0.join("restored").join(JOURNAL)).unwrap(),
+        original.1
+    );
     assert_dfu_011_no_sqlite_sidecars(&f);
     println!("DFU011_Q08_WINDOWS_FRESH_UNLOCKED_CONTROL_PASS");
 }
