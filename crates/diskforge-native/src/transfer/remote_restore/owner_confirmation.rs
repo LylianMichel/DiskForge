@@ -537,13 +537,11 @@ mod tests {
             host.transition("main", true).unwrap();
             let broken = host.register().unwrap();
             let sibling = host.register().unwrap();
-            assert!(
-                std::panic::catch_unwind(|| {
-                    let _lock = broken.state.lock().unwrap();
-                    panic!("synthetic lock poisoning");
-                })
-                .is_err()
-            );
+            assert!(std::panic::catch_unwind(|| {
+                let _lock = broken.state.lock().unwrap();
+                panic!("synthetic lock poisoning");
+            })
+            .is_err());
             assert_eq!(host.transition("main", false), Err(Refusal::Unavailable));
             assert_eq!(sibling.phase().unwrap(), Phase::Revoked);
             assert_eq!(host.transition("main", true), Err(Refusal::Unavailable));
