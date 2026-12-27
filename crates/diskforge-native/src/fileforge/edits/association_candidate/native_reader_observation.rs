@@ -180,8 +180,17 @@ impl LockedReader {
         }
         let parent_id = identity(parent).map_err(|_| "parent identity unavailable")?;
         let observed = info(&self.file).map_err(|_| "file identity unavailable")?;
-        let executable =
-            check_info(&observed, false).map_err(|_| "not a unique ordinary executable")?;
+        let executable = check_info(&observed, false).map_err(|_| {
+            if crate::path_policy::forbidden_content_attributes(observed.dwFileAttributes) {
+                "forbidden reader attributes"
+            } else if observed.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                "reader is directory"
+            } else if observed.nNumberOfLinks != 1 {
+                "reader link count is not exactly one"
+            } else {
+                "reader identity unavailable"
+            }
+        })?;
         if parent_id.0 != executable.0
             || opened_identity(parent, &self.leaf, false)
                 .map_err(|_| "file identity unavailable")?
@@ -507,5 +516,202 @@ mod tests {
                 .unwrap();
             }
         }
+    }
+
+    // Explicit hosted QA observation; never a runtime reader grant.
+    #[test]
+    #[ignore = "explicit isolated hosted Windows fixture only"]
+    fn p11_013_reader_actual_built_candidate_observation() {
+        let is = |name, expected| env::var(name).ok().as_deref() == Some(expected);
+        assert!(is("GITHUB_ACTIONS", "true"));
+        assert!(is("RUNNER_ENVIRONMENT", "github-hosted"));
+        assert!(is("RUNNER_OS", "Windows"));
+        assert!(is("RUNNER_ARCH", "ARM64"));
+        assert!(is("GITHUB_REPOSITORY", "LylianMichel/DiskForge"));
+        assert!(is("GITHUB_EVENT_NAME", "pull_request"));
+        assert!(is(
+            "GITHUB_HEAD_REF",
+            "test/p11-013-reader-candidate-observation-100",
+        ));
+        assert!(is("GITHUB_BASE_REF", "dev"));
+
+        // The script creates this unique fixed directory from scratch.
+        // No path from registry, command line, renderer or environment.
+        let path = Path::new(
+            r"C:\df-reader-proof-9e2ce873\target\aarch64-pc-windows-msvc\release\examples\controlled_text_reader_candidate.exe",
+        );
+        let expected = env::var("DF_QA_EXPECTED_SHA256").expect("missing build fixture hash");
+        assert!(expected.len() == 64 && expected.as_bytes().iter().all(u8::is_ascii_hexdigit));
+
+        // The build output must remain refused; the separate QA clone
+        // does not change or establish trust in the original executable.
+        assert_eq!(
+            LockedReader::open(path).err(),
+            Some("reader link count is not exactly one")
+        );
+        let copy_path = Path::new(r"C:\df-reader-proof-9e2ce873\isolated-copy\candidate.exe");
+
+        fn fixed_parent(path: &Path) -> (Vec<Dir>, Vec<Identity>, String) {
+            let (base, names, leaf) = reader_parts(path).unwrap();
+            crate::volume::validate_local_folder(path).unwrap();
+            let mut ancestors = vec![Dir::open_ambient_dir(base, ambient_authority()).unwrap()];
+            let mut ancestor_ids = Vec::new();
+            for name in names {
+                let directory = locked_directory(ancestors.last().unwrap(), &name).unwrap();
+                ancestor_ids.push(identity(&directory).unwrap());
+                ancestors.push(directory);
+            }
+            require_ntfs(ancestors.last().unwrap()).unwrap();
+            (ancestors, ancestor_ids, leaf)
+        }
+
+        fn original_metadata(
+            original: &File,
+            ancestors: &[Dir],
+            ancestor_ids: &[Identity],
+            leaf: &str,
+            path: &Path,
+        ) -> (Identity, u32, u32, u64, u64) {
+            crate::volume::validate_local_folder(path).unwrap();
+            let parent = ancestors.last().unwrap();
+            require_ntfs(parent).unwrap();
+            for (dir, expected) in ancestors.iter().skip(1).zip(ancestor_ids) {
+                assert_eq!(identity(dir).unwrap(), *expected);
+            }
+            let o = info(original).unwrap();
+            assert!(!crate::path_policy::forbidden_content_attributes(
+                o.dwFileAttributes
+            ));
+            assert_eq!(o.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, 0);
+            assert!(o.nNumberOfLinks > 1);
+            let id = info_id(&o).unwrap();
+            assert_eq!(identity(parent).unwrap().0, id.0);
+            let size = file_size(&o);
+            assert!(size > 0 && size <= MAX_PE_BYTES);
+            let stamp = |i: &BY_HANDLE_FILE_INFORMATION| {
+                (u64::from(i.ftLastWriteTime.dwHighDateTime) << 32)
+                    | u64::from(i.ftLastWriteTime.dwLowDateTime)
+            };
+            let snapshot = (id, o.dwFileAttributes, o.nNumberOfLinks, size, stamp(&o));
+            final_path(original, path).unwrap();
+            let rebound =
+                open_object(parent, leaf, false, FILE_READ_ATTRIBUTES, FILE_SHARE_READ).unwrap();
+            let r = info(&rebound).unwrap();
+            assert_eq!(
+                snapshot,
+                (
+                    info_id(&r).unwrap(),
+                    r.dwFileAttributes,
+                    r.nNumberOfLinks,
+                    file_size(&r),
+                    stamp(&r),
+                )
+            );
+            final_path(&rebound, path).unwrap();
+            snapshot
+        }
+
+        fn read_bounded(file: &mut File, expected_length: u64) -> Vec<u8> {
+            file.seek(SeekFrom::Start(0)).unwrap();
+            let mut bytes = Vec::new();
+            (&mut *file)
+                .take(MAX_PE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .unwrap();
+            assert_eq!(bytes.len() as u64, expected_length);
+            assert_eq!(pe_machine(&bytes), Some(PeMachine::Arm64));
+            bytes
+        }
+
+        let (source_dirs, source_ids, source_leaf) = fixed_parent(path);
+        let source_parent = source_dirs.last().unwrap();
+        let mut source = open_object(
+            source_parent,
+            &source_leaf,
+            false,
+            FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_SHARE_READ,
+        )
+        .unwrap();
+        let before = original_metadata(&source, &source_dirs, &source_ids, &source_leaf, path);
+        let bytes = read_bounded(&mut source, before.3);
+        let expected_digest: [u8; 32] = Sha256::digest(&bytes).into();
+        let digest: String = expected_digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert!(digest.eq_ignore_ascii_case(&expected));
+        assert_eq!(
+            original_metadata(&source, &source_dirs, &source_ids, &source_leaf, path),
+            before
+        );
+
+        // Only a new file under the separately created hosted fixture folder.
+        // The source is not passed to WinTrust, and is never approved.
+        let (copy_dirs, copy_ids, copy_leaf) = fixed_parent(copy_path);
+        let copy_parent = copy_dirs.last().unwrap();
+        assert!(copy_parent.entries().unwrap().next().is_none());
+        let mut options = OpenOptions::new();
+        options
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .follow(FollowSymlinks::No);
+        let mut output = copy_parent.open_with(&copy_leaf, &options).unwrap();
+        let initial_copy = info(&output).unwrap();
+        let copy_id = check_info(&initial_copy, false).unwrap();
+        assert_ne!(copy_id, before.0);
+        assert_eq!(copy_id.0, identity(copy_parent).unwrap().0);
+        assert_eq!(file_size(&initial_copy), 0);
+        output.write_all(&bytes).unwrap();
+        output.sync_all().unwrap();
+        let written = info(&output).unwrap();
+        assert_eq!(check_info(&written, false).unwrap(), copy_id);
+        assert_eq!(file_size(&written), before.3);
+        drop(output);
+        for (dir, expected) in copy_dirs.iter().skip(1).zip(&copy_ids) {
+            assert_eq!(identity(dir).unwrap(), *expected);
+        }
+
+        let mut locked = LockedReader::open(copy_path).expect("copy not uniquely observable");
+        let observation = observe_reader(&mut locked).expect("copy observation failed");
+        assert_eq!(observation.fingerprint.metadata.executable, copy_id);
+        assert_eq!(observation.fingerprint.metadata.length, before.3);
+        assert_eq!(observation.fingerprint.machine, PeMachine::Arm64);
+        assert_eq!(observation.fingerprint.hash, expected_digest);
+        assert_eq!(
+            observation.provider.close_status, 0,
+            "WinTrust CLOSE failed"
+        );
+        assert_eq!(locked.fingerprint().unwrap(), observation.fingerprint);
+        assert_eq!(read_bounded(&mut source, before.3), bytes);
+        assert_eq!(
+            original_metadata(&source, &source_dirs, &source_ids, &source_leaf, path),
+            before
+        );
+        assert_eq!(
+            LockedReader::open(path).err(),
+            Some("reader link count is not exactly one")
+        );
+
+        let status = observation.provider.verify_status;
+        let result = if status == 0 {
+            "provider_accepted_unpinned"
+        } else if signature_refusal(status) {
+            "provider_signature_rejected"
+        } else {
+            "provider_uncertain"
+        };
+        writeln!(
+            std::io::stderr().lock(),
+            "P11_013_ACTUAL_READER stable_pe=true architecture=ARM64 original_strict_rejected=true original_links={} copy_single_link=true distinct_identity=true sha_equal=true copied_fixture=true length={} fixture_sha256={} verify_status={:#010x} close_status={:#010x} result={} signer_pin=UNKNOWN blocked=true launched=false",
+            before.2,
+            observation.fingerprint.metadata.length,
+            digest,
+            status as u32,
+            observation.provider.close_status as u32,
+            result
+        )
+        .unwrap();
     }
 }

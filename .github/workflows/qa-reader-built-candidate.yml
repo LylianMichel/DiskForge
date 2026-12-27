@@ -1,0 +1,78 @@
+name: QA lecteur dédié construit (P11-013)
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'crates/diskforge-native/src/fileforge/edits/association_candidate/native_reader_observation.rs'
+      - '.github/workflows/qa-reader-built-candidate.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  observation-arm64:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/p11-013-reader-candidate-observation-100'
+    runs-on: windows-11-vs2026-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Installer Rust stable ARM64 MSVC
+        run: |
+          rustup toolchain install stable-aarch64-pc-windows-msvc --profile minimal
+          rustup default stable-aarch64-pc-windows-msvc
+      - name: Observer le candidat compilé, sans le lancer ni l'approuver
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'ARM64' -or
+              $env:GITHUB_REPOSITORY -cne 'LylianMichel/DiskForge' -or
+              $env:GITHUB_EVENT_NAME -cne 'pull_request' -or
+              $env:GITHUB_HEAD_REF -cne 'test/p11-013-reader-candidate-observation-100' -or
+              $env:GITHUB_BASE_REF -cne 'dev') { throw 'NOT_RUN: outside dedicated hosted QA' }
+          $Root = 'C:\df-reader-proof-9e2ce873'
+          if ((Get-Volume -DriveLetter C).FileSystem -ne 'NTFS' -or (Test-Path -LiteralPath $Root)) {
+            throw 'NOT_RUN: fresh ordinary NTFS fixture unavailable'
+          }
+          $null = New-Item -ItemType Directory -Path $Root
+          $Target = Join-Path $Root 'target'
+          $Artifact = Join-Path $Target 'aarch64-pc-windows-msvc\release\examples\controlled_text_reader_candidate.exe'
+          $Manifest = 'crates/diskforge-native/Cargo.toml'
+          cargo build --locked --release --manifest-path $Manifest --example controlled_text_reader_candidate --target aarch64-pc-windows-msvc --target-dir $Target
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed; NOT_RUN' }
+          $Item = Get-Item -LiteralPath $Artifact
+          if ($Item.PSIsContainer -or ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              $Item.Length -le 0 -or $Item.Length -gt 32MB) { throw 'Artifact inadmissible; NOT_RUN' }
+          $Before = (Get-FileHash -LiteralPath $Artifact -Algorithm SHA256).Hash
+          $CopyDir = Join-Path $Root 'isolated-copy'
+          $CopyArtifact = Join-Path $CopyDir 'candidate.exe'
+          if (Test-Path -LiteralPath $CopyDir) { throw 'Copy fixture already exists; NO-GO' }
+          $null = New-Item -ItemType Directory -Path $CopyDir
+          $env:DF_QA_EXPECTED_SHA256 = $Before
+          try {
+              $Result = & cargo test --locked --release --manifest-path $Manifest --target aarch64-pc-windows-msvc --target-dir $Target --lib fileforge::edits::association_candidate::native_reader_observation::tests::p11_013_reader_actual_built_candidate_observation -- --ignored --exact --nocapture 2>&1
+              $Status = $LASTEXITCODE
+              $Result | Write-Output
+              $Text = ($Result | ForEach-Object { "$_" }) -join [Environment]::NewLine
+              if ($Status -ne 0 -or $Text -notmatch 'running 1 test' -or
+                  $Text -notmatch '1 passed; 0 failed; 0 ignored' -or
+                  ([regex]::Matches($Text, 'P11_013_ACTUAL_READER stable_pe=true architecture=ARM64 original_strict_rejected=true original_links=(?:[2-9]|[1-9][0-9]+) copy_single_link=true distinct_identity=true sha_equal=true copied_fixture=true')).Count -ne 1) {
+                  throw 'Observer failed or did not run; NOT_RUN'
+              }
+              $After = (Get-FileHash -LiteralPath $Artifact -Algorithm SHA256).Hash
+              $CopyItem = Get-Item -LiteralPath $CopyArtifact
+              if ($CopyItem.PSIsContainer -or ($CopyItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                  $CopyItem.Length -ne $Item.Length) { throw 'Copy fixture inadmissible; NO-GO' }
+              $CopyHash = (Get-FileHash -LiteralPath $CopyArtifact -Algorithm SHA256).Hash
+              if ($Before -cne $After -or $Before -cne $CopyHash) { throw 'Artifact or copy changed; NO-GO' }
+              Write-Output 'P11_013_ACTUAL_READER external_hash_stable=true copy_hash_equal=true blocked=true'
+          } finally {
+              Remove-Item Env:\DF_QA_EXPECTED_SHA256 -ErrorAction SilentlyContinue
+          }
+          # No candidate invocation, signer pin, certificate import or deployment.
+          # Fixture disposal is owned by the isolated hosted runner lifecycle.
