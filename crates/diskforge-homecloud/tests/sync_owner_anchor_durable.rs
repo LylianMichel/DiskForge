@@ -3,8 +3,20 @@
 //! receiver fixture. This is not a trusted device, production store, grant,
 //! transport, real power-loss measurement or protection against restoration
 //! of BOTH databases. No production module or network is invoked.
-//! Concurrent revocation, absent/corrupt owner DB handling, and real
-//! authentication/permission enforcement remain outside this fixture.
+//! Reopen contract: an independently authenticated owner observation binds
+//! the pair, transfer instance, source/plan, generation, offset, digest,
+//! fence and revocation. A missing, invalid or mismatched stored observation
+//! denies the attempt. Refusal preserves the receiver checkpoint and part.
+//! An exact, unrevoked match admits only a new authorization attempt. The
+//! native design must reauthenticate the peer, obtain a fresh one-shot owner
+//! decision and recheck the binding and revocation when consuming it. No old
+//! grant, fence or receiver checkpoint can authorize a read or publication.
+//! The witness must be outside receiver restores and owner-store restores.
+//! Updates must leave conflicts and interrupted commits denied until the
+//! owner can reconcile both records. A restored witness defeats this model.
+//! Here witness survival is simulated in memory. Reopen checks are sequential
+//! on fixture files; durable witnesses, concurrent revocation, native
+//! authentication and authorization remain outside this fixture.
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::{
@@ -57,6 +69,10 @@ struct Row {
 }
 
 fn read(db: &Connection) -> Row {
+    read_row(db).unwrap()
+}
+
+fn read_row(db: &Connection) -> rusqlite::Result<Row> {
     db.query_row(
         "SELECT binding,generation,offset,digest,fence,phase,revoked FROM anchor WHERE slot=1",
         [],
@@ -72,7 +88,6 @@ fn read(db: &Connection) -> Row {
             })
         },
     )
-    .unwrap()
 }
 
 /// Real SQL compare-and-swap on all observed fields, not just generation.
@@ -690,4 +705,97 @@ fn p14_024_durable_owner_abrupt_before_commit_keeps_old_receipt() {
 #[test]
 fn p14_024_durable_owner_abrupt_after_commit_rejects_restored_receiver() {
     crash_case("after-commit", "committed-no-response", true);
+}
+
+// The caller supplies the exact owner observation authenticated by a witness
+// outside both restore domains. This fixture keeps it in memory across DB
+// reopen; it does not implement witness persistence or authentication.
+#[derive(Debug, PartialEq, Eq)]
+enum ReopenRefusal {
+    Unavailable,
+    Invalid,
+    WitnessMismatch,
+    Revoked,
+}
+
+fn check_reopened_owner(path: &Path, witness: &Row) -> Result<(), ReopenRefusal> {
+    let metadata = fs::symlink_metadata(path).map_err(|_| ReopenRefusal::Unavailable)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(ReopenRefusal::Invalid);
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|_| ReopenRefusal::Invalid)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF;")
+        .map_err(|_| ReopenRefusal::Invalid)?;
+    let observed = read_row(&db).map_err(|_| ReopenRefusal::Invalid)?;
+    if &observed != witness {
+        return Err(ReopenRefusal::WitnessMismatch);
+    }
+    if observed.revoked != 0 {
+        return Err(ReopenRefusal::Revoked);
+    }
+    // Only a precondition for starting a separate fresh authorization.
+    Ok(())
+}
+
+#[test]
+fn p14_024_owner_reopen_refuses_missing_and_corrupt_db() {
+    let fx = Fixture::new();
+    let owner = fx.0.join("owner/anchor.sqlite3");
+    let witness = read(&connect(&fx.0));
+    let saved = fx.snapshot_receiver();
+    assert_eq!(check_reopened_owner(&owner, &witness), Ok(()));
+
+    let absent = fx.0.join("owner/absent.sqlite3");
+    assert_eq!(
+        check_reopened_owner(&absent, &witness),
+        Err(ReopenRefusal::Unavailable)
+    );
+    assert!(!absent.exists());
+
+    let corrupt = b"not an SQLite database";
+    fs::write(&owner, corrupt).unwrap();
+    assert_eq!(
+        check_reopened_owner(&owner, &witness),
+        Err(ReopenRefusal::Invalid)
+    );
+    assert_eq!(fs::read(&owner).unwrap(), corrupt);
+    assert_eq!(fx.snapshot_receiver(), saved);
+}
+
+#[test]
+fn p14_024_owner_reopen_refuses_restored_pre_revocation_image() {
+    let fx = Fixture::new();
+    let owner = fx.0.join("owner/anchor.sqlite3");
+    let saved = fx.snapshot_receiver();
+    let mut db = connect(&fx.0);
+    let c = challenge(&mut db).unwrap();
+    let active = claim(&mut db, &fx.0, &c, true).unwrap();
+    let old_owner = fs::read(&owner).unwrap();
+    let revoked = Row {
+        fence: active.fence + 1,
+        phase: 0,
+        revoked: 1,
+        ..active.clone()
+    };
+    assert!(commit_cas(&mut db, &active, &revoked));
+    drop(db);
+    assert_eq!(
+        check_reopened_owner(&owner, &revoked),
+        Err(ReopenRefusal::Revoked)
+    );
+
+    // Both local snapshots now describe the pre-revocation prefix. The old
+    // receiver bytes are intact and pass rehash, but the owner image regressed.
+    fs::write(&owner, &old_owner).unwrap();
+    fx.restore_receiver(&saved);
+    let receiver = read(&connect_receiver(&fx.0));
+    assert!(rehash(&fx.0, &receiver));
+    assert_eq!(read(&connect(&fx.0)), active);
+    assert_eq!(
+        check_reopened_owner(&owner, &revoked),
+        Err(ReopenRefusal::WitnessMismatch)
+    );
+    assert_eq!(fs::read(&owner).unwrap(), old_owner);
+    assert_eq!(fx.snapshot_receiver(), saved);
 }
