@@ -10,6 +10,8 @@ pub(crate) mod association_policy;
 pub(crate) mod edits;
 pub(crate) mod resume;
 #[cfg(windows)]
+mod txt_choices;
+#[cfg(windows)]
 use cap_fs_ext::OsMetadataExt;
 use cap_std::fs::{Dir, Metadata};
 use diskforge_domain::{
@@ -29,6 +31,8 @@ use std::{
         Mutex,
     },
 };
+#[cfg(windows)]
+pub(crate) use txt_choices::{TxtCandidate, MAX_TXT_BYTES};
 
 const MAX_OBSERVATIONS: usize = 4096;
 const MAX_DEPTH: usize = 64;
@@ -816,6 +820,10 @@ mod tests {
         assert_eq!(page.total, 1);
         assert!(page.items[0].display_path().ends_with("normal.txt"));
         assert!(catalog.checked_root_path().is_err());
+        assert!(matches!(
+            catalog.observed_txt_choices(),
+            Err(FileError::AccessDenied)
+        ));
         // Generic selected-folder root still refuses SYSTEM.
         assert!(NativeCatalog::from_selected_root(&base.join("system-dir")).is_err());
     }

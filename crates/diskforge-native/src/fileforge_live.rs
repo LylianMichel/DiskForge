@@ -192,9 +192,41 @@ struct Session {
     selecting: bool,
     catalog: Option<NativeCatalog>,
     pending_resume: Option<PendingResume>,
+    #[cfg(windows)]
+    txt_witness: Arc<()>,
 }
 #[derive(Clone, Default)]
 pub struct NativeFileForgeState(Arc<Mutex<Session>>);
+
+/// Private-to-Rust list of previously observed root-level TXT choices.
+/// No renderer IDs, paths, serialization, or cloneable selection authority.
+#[cfg(windows)]
+pub struct NativeTxtChoices {
+    session: Arc<Mutex<Session>>,
+    witness: Arc<()>,
+    candidates: Vec<crate::fileforge::TxtCandidate>,
+}
+#[cfg(windows)]
+impl NativeTxtChoices {
+    pub fn labels(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.candidates
+            .iter()
+            .map(|item| (item.label.as_str(), item.size))
+    }
+}
+/// One explicit native choice; not a consent or permission to read/launch.
+#[cfg(windows)]
+pub struct NativeTxtSelection {
+    session: Arc<Mutex<Session>>,
+    witness: Arc<()>,
+    candidate: crate::fileforge::TxtCandidate,
+}
+#[cfg(windows)]
+impl NativeTxtSelection {
+    pub(crate) fn entry(&self) -> &EntryRef {
+        &self.candidate.entry
+    }
+}
 
 fn message(error: FileError) -> String {
     // Don't expose raw OS errors, unselected names or paths.
@@ -223,6 +255,10 @@ impl NativeFileForgeState {
         // A normal chooser is not a continuation of a saved-session preview,
         // even if it is cancelled or later selects the exact same root.
         session.pending_resume = None;
+        #[cfg(windows)]
+        {
+            session.txt_witness = Arc::new(());
+        }
         session.selecting = true;
         Ok(NativeSelectionPermit {
             state: self.clone(),
@@ -245,6 +281,10 @@ impl NativeFileForgeState {
             .take()
             .filter(|pending| Arc::ptr_eq(&pending.witness, &preview.witness))
             .ok_or("Rechargez l’aperçu de la session FileForge.")?;
+        #[cfg(windows)]
+        {
+            session.txt_witness = Arc::new(());
+        }
         session.selecting = true;
         Ok(NativeResumeSelectionPermit {
             selection: NativeSelectionPermit {
@@ -326,16 +366,91 @@ impl NativeFileForgeState {
         .unwrap_or(AssociationRefusal::EntryUnavailable)
     }
 
-    /// Internal desktop bridge. The callback must observe the current owner
-    /// on the UI thread. The compiled native gate returns only a refusal.
+    /// Native-only snapshot. A new attempt revokes older choices, including
+    /// on failure. Never call this from IPC or a renderer-driven callback.
+    #[cfg(windows)]
+    pub fn observed_txt_choices(&self) -> Result<NativeTxtChoices, String> {
+        let mut session = self.lock()?;
+        session.txt_witness = Arc::new(());
+        if session.selecting {
+            return Err("Sélection FileForge en cours.".into());
+        }
+        let catalog = session
+            .catalog
+            .as_ref()
+            .ok_or("Sélection FileForge absente ou obsolète.")?;
+        let candidates = catalog.observed_txt_choices().map_err(message)?;
+        Ok(NativeTxtChoices {
+            session: self.0.clone(),
+            witness: session.txt_witness.clone(),
+            candidates,
+        })
+    }
+
+    /// The entire snapshot is consumed even if the native choice is invalid.
+    #[cfg(windows)]
+    pub fn select_observed_txt(
+        &self,
+        choices: NativeTxtChoices,
+        index: usize,
+    ) -> Result<NativeTxtSelection, String> {
+        let selection = NativeTxtSelection {
+            session: choices.session,
+            witness: choices.witness,
+            candidate: choices
+                .candidates
+                .into_iter()
+                .nth(index)
+                .ok_or("Choix TXT indisponible.")?,
+        };
+        self.with_txt_selection(&selection, |_| Ok(()))?;
+        Ok(selection)
+    }
+
+    /// Check the exact native session and previously observed file identity
+    /// under the session lock, then hold the catalogue for the operation.
+    /// No lock is kept by the caller while a native dialog is displayed.
+    #[cfg(windows)]
+    pub(crate) fn with_txt_selection<T>(
+        &self,
+        selection: &NativeTxtSelection,
+        f: impl FnOnce(&NativeCatalog) -> Result<T, FileError>,
+    ) -> Result<T, String> {
+        if !Arc::ptr_eq(&self.0, &selection.session) {
+            return Err("Sélection FileForge absente ou obsolète.".into());
+        }
+        let session = self.lock()?;
+        if session.selecting || !Arc::ptr_eq(&session.txt_witness, &selection.witness) {
+            return Err("Sélection FileForge absente ou obsolète.".into());
+        }
+        let catalog = session
+            .catalog
+            .as_ref()
+            .filter(|catalog| catalog.root_id() == &selection.entry().root_id)
+            .ok_or("Sélection FileForge absente ou obsolète.")?;
+        catalog
+            .validate_txt_candidate(&selection.candidate)
+            .map_err(message)?;
+        f(catalog).map_err(message)
+    }
+
+    /// Native owner-thread identity predicate, no selection or read authority.
+    #[cfg(windows)]
+    #[doc(hidden)]
+    pub fn txt_owner_window_current(handle: usize) -> bool {
+        crate::fileforge::edits::owner_thread_is_current(handle)
+    }
+
+    /// Internal desktop bridge. The input is consumed; a serde EntryReference
+    /// is insufficient. The compiled native gate still returns only refusal.
     #[cfg(windows)]
     #[doc(hidden)]
     pub fn confirm_txt_source_on_owner_thread(
         &self,
-        reference: &EntryReference,
+        selection: NativeTxtSelection,
         current_owner: impl Fn() -> Option<(usize, u64)>,
     ) -> &'static str {
-        crate::fileforge::edits::run_from_desktop(self, reference, current_owner)
+        crate::fileforge::edits::run_from_desktop(self, selection, current_owner)
     }
     pub fn inspect(&self, reference: EntryReference) -> Result<EntryMetadata, String> {
         let entry = reference.domain().map_err(message)?;
@@ -503,6 +618,10 @@ impl NativeFileForgeState {
         }
         session.catalog = None;
         session.pending_resume = None;
+        #[cfg(windows)]
+        {
+            session.txt_witness = Arc::new(());
+        }
         Ok(())
     }
 }
@@ -974,5 +1093,195 @@ mod association_preflight_tests {
             AssociationRefusal::EntryUnavailable
         );
         assert_eq!(calls.get(), 1);
+    }
+}
+
+#[cfg(all(windows, test))]
+mod native_txt_choices_tests {
+    use super::*;
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
+                "df-native-txt-choice-{}-{nonce}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn observe(&self, state: &NativeFileForgeState) -> String {
+            let id = state
+                .begin_selection()
+                .unwrap()
+                .finish(&self.0, None, &NativeScanState::default())
+                .unwrap()
+                .root_id;
+            state
+                .list(PageRequest {
+                    root_id: id.clone(),
+                    parent: None,
+                    offset: 0,
+                    limit: 50,
+                })
+                .unwrap();
+            id
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            // Remove only names this fixture creates; never recurse.
+            for name in [
+                "alpha.txt",
+                "beta.TXT",
+                "other.bin",
+                "double.name.txt",
+                "oversize.txt",
+                "unobserved.txt",
+                "linked.txt",
+                "alias.txt",
+                "old.txt",
+                "second.txt",
+            ] {
+                let _ = fs::remove_file(self.0.join(name));
+            }
+            for index in 0..65 {
+                let _ = fs::remove_file(self.0.join(format!("note-{index}.txt")));
+            }
+            let _ = fs::remove_file(self.0.join("nested").join("secret.txt"));
+            let _ = fs::remove_dir(self.0.join("nested"));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    fn two_files(fixture: &Fixture) {
+        fs::write(fixture.0.join("alpha.txt"), b"fixture").unwrap();
+        fs::write(fixture.0.join("beta.TXT"), b"text").unwrap();
+        fs::write(fixture.0.join("other.bin"), b"text").unwrap();
+        fs::write(fixture.0.join("double.name.txt"), b"text").unwrap();
+        fs::create_dir(fixture.0.join("nested")).unwrap();
+        fs::write(fixture.0.join("nested").join("secret.txt"), b"text").unwrap();
+    }
+
+    #[test]
+    fn p11_013_native_txt_choices_are_observed_bounded_and_one_shot() {
+        let fixture = Fixture::new();
+        two_files(&fixture);
+        let state = NativeFileForgeState::default();
+        state
+            .begin_selection()
+            .unwrap()
+            .finish(&fixture.0, None, &NativeScanState::default())
+            .unwrap();
+        // finish() has already observed the initial root page.
+        assert_eq!(state.observed_txt_choices().unwrap().labels().count(), 2);
+        fs::write(fixture.0.join("unobserved.txt"), b"new").unwrap();
+        // A newly created file must not be added by this snapshot.
+        assert_eq!(state.observed_txt_choices().unwrap().labels().count(), 2);
+        // Both metadata-only candidates and refusals use already observed
+        // entries. The nested TXT is deliberately observed but not offered.
+        fs::write(fixture.0.join("oversize.txt"), vec![b'x'; 256 * 1024 + 1]).unwrap();
+        fs::write(fixture.0.join("linked.txt"), b"x").unwrap();
+        fs::hard_link(fixture.0.join("linked.txt"), fixture.0.join("alias.txt")).unwrap();
+        let root = fixture.observe(&state);
+        let nested = state
+            .list(PageRequest {
+                root_id: root.clone(),
+                parent: None,
+                offset: 0,
+                limit: 50,
+            })
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|item| item.display_path.ends_with("nested"))
+            .unwrap()
+            .entry_ref;
+        state
+            .list(PageRequest {
+                root_id: root,
+                parent: Some(nested),
+                offset: 0,
+                limit: 50,
+            })
+            .unwrap();
+        let choices = state.observed_txt_choices().unwrap();
+        assert_eq!(
+            choices.labels().collect::<Vec<_>>(),
+            vec![("alpha.txt", 7), ("beta.TXT", 4), ("unobserved.txt", 3)]
+        );
+        assert!(state.select_observed_txt(choices, usize::MAX).is_err());
+        let choices = state.observed_txt_choices().unwrap();
+        let selection = state.select_observed_txt(choices, 0).unwrap();
+        assert!(state.with_txt_selection(&selection, |_| Ok(())).is_ok());
+        // A fresh snapshot invalidates even a selected but unconsumed token.
+        let _new = state.observed_txt_choices().unwrap();
+        assert!(state.with_txt_selection(&selection, |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn p11_013_native_txt_choices_refuse_foreign_cancelled_and_closed_sessions() {
+        let fixture = Fixture::new();
+        two_files(&fixture);
+        let state = NativeFileForgeState::default();
+        let root = fixture.observe(&state);
+        let foreign = NativeFileForgeState::default();
+        fixture.observe(&foreign);
+        assert!(foreign
+            .select_observed_txt(state.observed_txt_choices().unwrap(), 0)
+            .is_err());
+
+        let choices = state.observed_txt_choices().unwrap();
+        let cancelled = state.begin_selection().unwrap();
+        drop(cancelled);
+        assert!(state.select_observed_txt(choices, 0).is_err());
+        let choices = state.observed_txt_choices().unwrap();
+        let selection = state.select_observed_txt(choices, 0).unwrap();
+        assert!(foreign.with_txt_selection(&selection, |_| Ok(())).is_err());
+        state.close(root).unwrap();
+        assert!(state.with_txt_selection(&selection, |_| Ok(())).is_err());
+
+        fixture.observe(&state);
+        let choices = state.observed_txt_choices().unwrap();
+        let selection = state.select_observed_txt(choices, 0).unwrap();
+        fixture.observe(&state);
+        assert!(state.with_txt_selection(&selection, |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn p11_013_native_txt_choices_refuse_same_size_replacement_and_overflow() {
+        let fixture = Fixture::new();
+        two_files(&fixture);
+        let state = NativeFileForgeState::default();
+        fixture.observe(&state);
+        let choices = state.observed_txt_choices().unwrap();
+        fs::rename(fixture.0.join("alpha.txt"), fixture.0.join("old.txt")).unwrap();
+        fs::write(fixture.0.join("alpha.txt"), b"fixture").unwrap();
+        assert!(state.select_observed_txt(choices, 0).is_err());
+
+        // Re-observe the new identity, then replace after the native choice.
+        fixture.observe(&state);
+        let choices = state.observed_txt_choices().unwrap();
+        let selection = state.select_observed_txt(choices, 0).unwrap();
+        fs::rename(fixture.0.join("alpha.txt"), fixture.0.join("second.txt")).unwrap();
+        fs::write(fixture.0.join("alpha.txt"), b"fixture").unwrap();
+        assert!(state.with_txt_selection(&selection, |_| Ok(())).is_err());
+
+        let fixture = Fixture::new();
+        for index in 0..65 {
+            fs::write(fixture.0.join(format!("note-{index}.txt")), b"fixture").unwrap();
+        }
+        let state = NativeFileForgeState::default();
+        fixture.observe(&state);
+        assert!(state.observed_txt_choices().is_err());
     }
 }

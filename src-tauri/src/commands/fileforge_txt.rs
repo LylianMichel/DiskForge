@@ -3,7 +3,7 @@
 #[path = "fileforge_txt_owner.rs"]
 mod owner;
 
-use diskforge_native::fileforge_live::{EntryReference, NativeFileForgeState};
+use diskforge_native::fileforge_live::{NativeFileForgeState, NativeTxtSelection};
 pub(crate) use owner::TxtOwnerState;
 use std::sync::{
     Arc,
@@ -44,21 +44,94 @@ impl Drop for Invocation {
     }
 }
 
-pub(crate) async fn fileforge_confirm_txt_source(
+// The future native-only UI acquires this lease before presenting choices.
+// Neither the choices nor the selected token can originate from IPC. A menu
+// event alone is not proof of origin; the owner window must be established
+// by the native host, on its UI thread, before calling this function.
+pub(crate) struct NativeTxtOwnerChoices {
     window: WebviewWindow,
-    reference: EntryReference,
+    lease: owner::TxtOwnerLease,
+    choices: diskforge_native::fileforge_live::NativeTxtChoices,
+}
+pub(crate) struct NativeTxtOwnerSelection {
+    window: WebviewWindow,
+    lease: owner::TxtOwnerLease,
+    selection: NativeTxtSelection,
+}
+
+fn current_choice_owner(window: &WebviewWindow, lease: &owner::TxtOwnerLease) -> Option<u64> {
+    let url = window.url().ok()?;
+    let hwnd = window.hwnd().ok()?;
+    if !NativeFileForgeState::txt_owner_window_current(hwnd.0 as usize) {
+        return None;
+    }
+    lease.current(window.label(), trusted_document(window.label(), &url))
+}
+
+pub(crate) fn begin_native_txt_choice(
+    window: WebviewWindow,
+    catalogue: &NativeFileForgeState,
+    owner: &TxtOwnerState,
+) -> Result<NativeTxtOwnerChoices, String> {
+    if !TXT_COMMAND_ALLOWED {
+        return Err("txt_consent_unavailable".into());
+    }
+    let url = window.url().map_err(|_| "txt_owner_refused")?;
+    let lease = owner
+        .begin(window.label(), trusted_document(window.label(), &url))
+        .ok_or("txt_owner_refused")?;
+    current_choice_owner(&window, &lease).ok_or("txt_owner_refused")?;
+    let choices = catalogue.observed_txt_choices()?;
+    current_choice_owner(&window, &lease).ok_or("txt_owner_refused")?;
+    Ok(NativeTxtOwnerChoices {
+        window,
+        lease,
+        choices,
+    })
+}
+
+impl NativeTxtOwnerChoices {
+    pub(crate) fn labels(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.choices.labels()
+    }
+
+    pub(crate) fn select(
+        self,
+        catalogue: &NativeFileForgeState,
+        index: usize,
+    ) -> Result<NativeTxtOwnerSelection, String> {
+        current_choice_owner(&self.window, &self.lease).ok_or("txt_owner_refused")?;
+        let selection = catalogue.select_observed_txt(self.choices, index)?;
+        current_choice_owner(&self.window, &self.lease).ok_or("txt_owner_refused")?;
+        Ok(NativeTxtOwnerSelection {
+            window: self.window,
+            lease: self.lease,
+            selection,
+        })
+    }
+}
+
+pub(crate) async fn fileforge_confirm_txt_source(
+    chosen: NativeTxtOwnerSelection,
     catalogue: State<'_, NativeFileForgeState>,
-    owner: State<'_, TxtOwnerState>,
 ) -> Result<String, String> {
     if !TXT_COMMAND_ALLOWED {
         return Ok("txt_consent_unavailable".into());
     }
+    let NativeTxtOwnerSelection {
+        window,
+        lease,
+        selection,
+    } = chosen;
     let Ok(url) = window.url() else {
         return Ok("txt_owner_refused".into());
     };
-    let Some(lease) = owner.begin(window.label(), trusted_document(window.label(), &url)) else {
+    if lease
+        .current(window.label(), trusted_document(window.label(), &url))
+        .is_none()
+    {
         return Ok("txt_owner_refused".into());
-    };
+    }
     let catalogue = catalogue.inner().clone();
     let invocation = Invocation(Arc::new(AtomicBool::new(true)));
     let current = Arc::clone(&invocation.0);
@@ -66,7 +139,7 @@ pub(crate) async fn fileforge_confirm_txt_source(
     let (send, receive) = mpsc::sync_channel(1);
     if window
         .run_on_main_thread(move || {
-            let result = catalogue.confirm_txt_source_on_owner_thread(&reference, || {
+            let result = catalogue.confirm_txt_source_on_owner_thread(selection, || {
                 if !current.load(Ordering::Acquire) {
                     return None;
                 }
