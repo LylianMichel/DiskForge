@@ -42,6 +42,8 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
   const [restored]=useState(()=>initialSession?checkPaneSession(initialSession,rootId):null);
   const [initialRef]=useState<EntryRef|null>(()=>restored?restored.history[restored.cursor]:isEntryRef(initialParent,rootId)?initialParent:null);
   const [history,setHistory]=useState<Visit|null>(()=>restored?{entries:restored.history,cursor:restored.cursor}:null);
+  // Restored history supplies locations, but a page must load before it can be a recovery target.
+  const [hasValidatedVisit,setHasValidatedVisit]=useState(false);
   const [navigation,setNavigation]=useState<Navigation|null>(null);
   // Only a freshly validated listing commits a cursor. While loading or after
   // a refusal, the old listing is never exposed as an authority.
@@ -81,6 +83,7 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
       if(!Number.isSafeInteger(page.total)||page.total<0||page.offset!==offset||!Number.isSafeInteger(offset)||offset<0||!Array.isArray(page.items)||page.items.length!==Math.min(pageSize,Math.max(0,page.total-offset))||page.items.some(item=>!isFileItem(item,rootId)) || new Set(page.items.map(item=>item.entry_ref.id)).size!==page.items.length) throw new Error("Page incohérente.");
       if(active&&intentRevision.current===retry){
         setOutcome({catalog,requestKey,page});
+        setHasValidatedVisit(true);
         setHistory(previous=>{
           if(navigation?.kind==="history"&&previous&&sameRef(previous.entries[navigation.cursor],parent))return {...previous,cursor:navigation.cursor};
           if(!previous)return {entries:[parent],cursor:0};
@@ -174,7 +177,7 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
       {scopedFavorites.length>0&&<div role="group" aria-label="Favoris de la session" className="flex flex-wrap gap-gutter-xs">{scopedFavorites.map(item=><span key={item.entry_ref.id} className="inline-flex gap-gutter-xs"><button className={button} type="button" onClick={()=>enter(item.entry_ref)}>{item.label}</button><button className={button} type="button" aria-label={"Retirer le favori "+item.label} onClick={()=>removeFavorite(item.entry_ref)}>×</button></span>)}</div>}
     </div>
     {!result&&<p role="status" aria-busy="true">Chargement…</p>}
-    {result?.error&&<div role="alert" className="p-gutter-md rounded border border-light-error dark:border-dark-error"><p>{result.error}</p><button className={button} type="button" onClick={()=>{heading.current?.focus();renew();}}>Réessayer</button>{history&&<button className={button} type="button" onClick={returnToLastVisit}>Revenir au dernier dossier validé</button>}</div>}
+    {result?.error&&<div role="alert" className="p-gutter-md rounded border border-light-error dark:border-dark-error"><p>{result.error}</p><button className={button} type="button" onClick={()=>{heading.current?.focus();renew();}}>Réessayer</button>{hasValidatedVisit&&history&&<button className={button} type="button" onClick={returnToLastVisit}>Revenir au dernier dossier validé</button>}</div>}
     {page&&<>
       <FileForgeMetadata catalog={activeDetails} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={selectedEntry?.entry_ref??null} onNavigate={enter} revision={detailRevision} observedPath={selectedEntry?.display_path}>
       {!grid&&visible.length===0&&<p role="status">Aucune entrée disponible sur cette page.</p>}

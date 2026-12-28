@@ -53,7 +53,7 @@ test("reprise candidate : annulation, disque absent, deux onglets et panneau ind
     const {NativeFileForge}=await server.ssrLoadModule("/src/stitch/NativeFileForge.tsx");
     const {useFileForge}=await server.ssrLoadModule("/src/stitch/useFileForge.ts");
     const requests=[],saves=[],closed=[];
-    let attempts=0,selectionCalls=0,releaseB=null;
+    let attempts=0,selectionCalls=0,releaseB=null,failInitial=true,failNext=false;
     const directory=(ref,label)=>({entry_ref:ref,display_path:label,kind:"directory",size_bytes:null,modified_unix_seconds:null});
     const api={
       resume:{
@@ -70,7 +70,12 @@ test("reprise candidate : annulation, disque absent, deux onglets et panneau ind
       list:async request=>{
         requests.push(copy(request));
         assert.equal(request.root_id,ID);
+        if(request.parent?.id===A.id&&failInitial){
+          failInitial=false;
+          throw new Error("fixture : première page restaurée indisponible");
+        }
         if(request.parent?.id===B.id){
+          if(failNext){failNext=false;throw new Error("fixture : dossier suivant indisponible");}
           await new Promise(resolve=>{releaseB=resolve;});
           return {items:[],offset:0,total:0};
         }
@@ -103,15 +108,29 @@ test("reprise candidate : annulation, disque absent, deux onglets et panneau ind
     const right=document.querySelector('[aria-label="Panneau droit FileForge"]');
     assert.ok(left&&right);
     assert.ok(active());
+    const alert=()=>active().querySelector("[role=alert]");
+    assert.match(alert().textContent,/Dossier inaccessible/);
+    assert.ok(!button("Revenir au dernier dossier validé",active()),"Aucune visite validée dans ce panneau");
+    await click("Réessayer",active());
+    assert.ok(!alert());
     assert.match(active().textContent,/nested/);
     assert.match(right.textContent,/alpha/);
     assert.equal(button("Dossier précédent",active()).disabled,false);
     assert.equal(button("Dossier suivant",active()).disabled,false);
-    assert.equal(requests.length,3);
+    assert.equal(requests.length,4);
     assert.ok(requests.every(request=>request.root_id===ID));
-    assert.equal(requests.filter(request=>request.parent?.id===A.id).length,1);
+    assert.equal(requests.filter(request=>request.parent?.id===A.id).length,2);
     assert.equal(requests.filter(request=>request.parent===null).length,2);
     assert.equal(saves.length,0);
+
+    // After a successful listing, a failed navigation can recover that exact visit.
+    failNext=true;
+    await click("Dossier suivant",active());
+    assert.match(alert().textContent,/Dossier inaccessible/);
+    await click("Revenir au dernier dossier validé",active());
+    assert.ok(!alert());
+    assert.equal(requests.at(-1).parent.id,A.id);
+    assert.match(active().textContent,/nested/);
 
     // Candidate save must not infer last valid state while a page is pending.
     await click("Dossier suivant",active());
