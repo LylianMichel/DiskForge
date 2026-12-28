@@ -24,6 +24,29 @@ pub fn run() {
         .manage(diskforge_native::transfer::sync_schedule::NativeScheduleState::default());
     #[cfg(windows)]
     let builder = builder.manage(commands::fileforge_txt::TxtOwnerState::default());
+    // The dormant path adds no visible menu and registers no menu handler.
+    #[cfg(windows)]
+    let builder = if commands::fileforge_txt::TXT_COMMAND_ALLOWED {
+        builder
+            .menu(|app| {
+                tauri::menu::MenuBuilder::new(app)
+                    .text(
+                        commands::fileforge_txt::TXT_MENU_SIGNAL_ID,
+                        "Vérifier un texte…",
+                    )
+                    .build()
+            })
+            .on_menu_event(|app, event| {
+                if !commands::fileforge_txt::TXT_COMMAND_ALLOWED {
+                    return;
+                }
+                if event.id() == commands::fileforge_txt::TXT_MENU_SIGNAL_ID {
+                    commands::fileforge_txt::menu_signal(app);
+                }
+            })
+    } else {
+        builder
+    };
     #[cfg(all(windows, feature = "homecloud-native"))]
     let builder = builder.manage(services::homecloud_host::HomeCloudState::default());
     builder
