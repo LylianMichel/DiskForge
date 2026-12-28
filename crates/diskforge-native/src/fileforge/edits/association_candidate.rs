@@ -1,12 +1,18 @@
-//! Windows NTFS fixture-only source proof for P11-013 (#100).
-//! This module is compiled only in native unit tests; no runtime/IPC caller,
-//! OS association, shell execution, content export or snapshot is introduced.
-//! The proof deliberately remains BlockedUntilNativeAssociationProof.
+//! Dormant native TXT source candidate. No IPC, launch, or association lookup.
+//! Fixture consent and hosted association observations remain test-only.
+#![allow(dead_code)] // no approved runtime caller for TXT consent
+#[cfg(test)]
 mod embedded_signature_shape;
+#[cfg(test)]
 mod handler_observation;
+#[cfg(test)]
 mod native_reader_observation;
+#[cfg(test)]
 mod signer_state_contract;
+#[cfg(test)]
 mod trusted_reader_policy;
+mod txt_consent;
+pub(crate) use txt_consent::run_from_desktop;
 
 use super::*;
 use diskforge_domain::fileforge::open_policy::{
@@ -136,11 +142,20 @@ fn strict_text(bytes: &[u8]) -> bool {
     })
 }
 
-fn proof(
-    catalog: &NativeCatalog,
-    reference: &EntryRef,
-    fixture_confirmation: impl FnOnce() -> bool,
-) -> Result<OpenPreflight, Refusal> {
+struct PreparedTxt {
+    ancestors: Vec<Dir>,
+    file: File,
+    selection: OpenSelectionEvidence,
+    initial: OpenObservation,
+    expected: Identity,
+}
+
+#[cfg(test)]
+thread_local! {
+    static READ_ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn prepare_txt(catalog: &NativeCatalog, reference: &EntryRef) -> Result<PreparedTxt, Refusal> {
     catalog
         .checked_ref(reference)
         .map_err(|_| "foreign reference")?;
@@ -165,7 +180,7 @@ fn proof(
 
     // Acquire the source identity by relative handle, never by its displayed
     // path. Read sharing only denies competing writes and deletes.
-    let mut file = open_object(
+    let file = open_object(
         parent,
         &item.name,
         false,
@@ -192,24 +207,61 @@ fn proof(
     // is a request to check TXT only, not a claim about actual bytes.
     review_open_preflight(&selection, &initial, &initial).map_err(|_| "unsafe name")?;
 
-    // This closure exists only for isolated unit-test fixtures; do not treat
-    // it as a native dialog or proof of product consent.
-    if !fixture_confirmation() {
-        return Err("cancelled");
+    Ok(PreparedTxt {
+        ancestors,
+        file,
+        selection,
+        initial,
+        expected,
+    })
+}
+
+fn read_prepared_txt(
+    catalog: &NativeCatalog,
+    prepared: PreparedTxt,
+) -> Result<OpenPreflight, Refusal> {
+    let PreparedTxt {
+        ancestors,
+        mut file,
+        selection,
+        initial,
+        expected,
+    } = prepared;
+    let parent = ancestors.last().ok_or("parent unavailable")?;
+    let name = &initial.basename;
+    let length = initial.length;
+    catalog
+        .checked_ref(&selection.entry)
+        .map_err(|_| "foreign reference")?;
+    if observed_id(catalog.root_identity) != selection.root_identity {
+        return Err("root changed");
     }
     catalog
         .validate_root_binding()
         .map_err(|_| "root changed")?;
-    if opened_identity(parent, &item.name, false).map_err(|_| "source changed")? != expected {
+    if opened_identity(parent, name, false).map_err(|_| "source changed")? != expected {
         return Err("source changed");
     }
 
+    let before = observation(
+        &selection,
+        name,
+        &info(&file).map_err(|_| "metadata unavailable")?,
+        expected,
+        length,
+        ObservedFormat::Utf8Text,
+    )?;
+    review_open_preflight(&selection, &initial, &before).map_err(|_| "proof changed")?;
+
+    #[cfg(test)]
+    READ_ATTEMPTS.with(|count| count.set(count.get() + 1));
     let mut bytes = Vec::new();
     (&mut file)
-        .take(MAX_TEXT_BYTES + 1)
+        .take(length)
         .read_to_end(&mut bytes)
         .map_err(|_| "read refused")?;
-    if bytes.len() as u64 != length || !strict_text(&bytes) {
+    let valid_text = bytes.len() as u64 == length && strict_text(&bytes);
+    if !valid_text {
         return Err("unsupported content");
     }
 
@@ -220,12 +272,12 @@ fn proof(
     catalog
         .validate_root_binding()
         .map_err(|_| "root changed")?;
-    if opened_identity(parent, &item.name, false).map_err(|_| "source changed")? != expected {
+    if opened_identity(parent, name, false).map_err(|_| "source changed")? != expected {
         return Err("source changed");
     }
     let fresh = observation(
         &selection,
-        &item.name,
+        name,
         &info(&file).map_err(|_| "metadata unavailable")?,
         expected,
         length,
@@ -234,6 +286,20 @@ fn proof(
     review_open_preflight(&selection, &initial, &fresh).map_err(|_| "proof changed")
 }
 
+#[cfg(test)]
+fn proof(
+    catalog: &NativeCatalog,
+    reference: &EntryRef,
+    fixture_confirmation: impl FnOnce() -> bool,
+) -> Result<OpenPreflight, Refusal> {
+    let prepared = prepare_txt(catalog, reference)?;
+    if !fixture_confirmation() {
+        return Err("cancelled");
+    }
+    read_prepared_txt(catalog, prepared)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::{

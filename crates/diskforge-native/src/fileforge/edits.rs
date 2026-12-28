@@ -2,9 +2,9 @@
 //! opens the observed source itself with DELETE and no sharing for writes/deletes.
 //! No ambient destination, no replace, no fallback and no implicit rollback.
 use super::*;
-#[cfg(test)]
 mod association_candidate;
 use crate::fileforge_edits::{EditPreview, NativeEditRequest};
+pub(crate) use association_candidate::run_from_desktop;
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{
     ambient_authority,

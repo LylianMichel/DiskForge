@@ -5,6 +5,7 @@
 use crate::path_policy::forbidden_content_attributes;
 use crate::path_policy::{conservative_subfolder_syntax, unsafe_confirmation_char};
 use cap_fs_ext::DirExt;
+pub(crate) mod association_policy;
 #[cfg(windows)]
 pub(crate) mod edits;
 pub(crate) mod resume;

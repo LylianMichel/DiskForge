@@ -2,6 +2,9 @@
 //! signature check, path export, registry modification or runtime authority.
 //! Every outcome remains blocked; strings obtained from the OS are untrusted.
 
+use crate::fileforge::association_policy::{
+    evaluate, AssociationRefusal, Observation, ObservedString, Presence,
+};
 use std::{env, io::Write, ptr::null_mut};
 use windows_sys::Win32::UI::Shell::{
     AssocQueryStringW, ASSOCF_IGNOREBASECLASS, ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_NOFIXUPS,
@@ -16,37 +19,6 @@ const MAX_WIDE: u32 = 4096;
 const TXT: [u16; 5] = [46, 116, 120, 116, 0];
 const OPEN: [u16; 5] = [111, 112, 101, 110, 0];
 const NO_ASSOCIATION: i32 = 0x80070483u32 as i32;
-
-#[derive(Eq, PartialEq)]
-enum ObservedString {
-    Value(String),
-    Absent,
-    Unknown,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Presence {
-    Present,
-    Absent,
-    Unknown,
-}
-
-#[derive(Eq, PartialEq)]
-struct Observation {
-    executable: ObservedString,
-    command: ObservedString,
-    indirect: [Presence; 7],
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BlockedObservation {
-    UnavailableOrUncertain,
-    Delegated,
-    AmbiguousExecutable,
-    NonCanonicalCommand,
-    Changed,
-    NoIndependentHandlerPin,
-}
 
 fn size_probe(kind: ASSOCSTR, calls: &mut usize) -> (i32, u32) {
     let mut size = 0;
@@ -141,94 +113,6 @@ fn observe(calls: &mut usize) -> Observation {
     }
 }
 
-/// Lexical drive-path shape only; not a proof of local volume, ACL, signature,
-/// file identity, allowed binary, command consumption or handler trust.
-fn ordinary_executable_shape(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    if bytes.len() < 7
-        || bytes.len() > 260
-        || !bytes[0].is_ascii_alphabetic()
-        || bytes[1] != b':'
-        || bytes[2] != b'\\'
-    {
-        return false;
-    }
-    let mut parts = path[3..].split('\\').peekable();
-    while let Some(part) = parts.next() {
-        let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
-        if part.is_empty()
-            || part.starts_with([' ', '.'])
-            || part.ends_with([' ', '.'])
-            || !part.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'.' | b'-' | b'_')
-            })
-            || matches!(
-                stem.as_str(),
-                "CON" | "NUL" | "AUX" | "PRN" | "CONIN$" | "CONOUT$"
-            )
-            || (stem.len() == 4
-                && (stem.starts_with("COM") || stem.starts_with("LPT"))
-                && stem.as_bytes()[3].is_ascii_digit())
-        {
-            return false;
-        }
-        if parts.peek().is_none() {
-            let Some((name, ext)) = part.rsplit_once('.') else {
-                return false;
-            };
-            // Double extensions and obvious command/activation hosts are
-            // rejected. This is not an allowlist and never authorizes other EXEs.
-            return !name.contains('.')
-                && !name.is_empty()
-                && ext.eq_ignore_ascii_case("exe")
-                && !matches!(
-                    name.to_ascii_lowercase().as_str(),
-                    "cmd"
-                        | "powershell"
-                        | "pwsh"
-                        | "wscript"
-                        | "cscript"
-                        | "rundll32"
-                        | "mshta"
-                        | "regsvr32"
-                        | "explorer"
-                        | "conhost"
-                        | "wt"
-                        | "bash"
-                );
-        }
-    }
-    false
-}
-
-fn evaluate(first: &Observation, second: &Observation) -> BlockedObservation {
-    if first != second {
-        return BlockedObservation::Changed;
-    }
-    if first.indirect.contains(&Presence::Present) {
-        return BlockedObservation::Delegated;
-    }
-    if first.indirect.contains(&Presence::Unknown) {
-        return BlockedObservation::UnavailableOrUncertain;
-    }
-    let (ObservedString::Value(executable), ObservedString::Value(command)) =
-        (&first.executable, &first.command)
-    else {
-        return BlockedObservation::UnavailableOrUncertain;
-    };
-    if !ordinary_executable_shape(executable) {
-        return BlockedObservation::AmbiguousExecutable;
-    }
-    // Exact equality only; never parse, expand or run a command from
-    // registry. Even the canonical two-argument shape is not authorization.
-    if command != &format!("\"{executable}\" \"%1\"") {
-        return BlockedObservation::NonCanonicalCommand;
-    }
-    // No independently approved handler/hash/signature, no native consent,
-    // no immutable snapshot and no consumer lifetime proof. No success variant.
-    BlockedObservation::NoIndependentHandlerPin
-}
-
 fn fixture(path: &str, command: &str) -> Observation {
     Observation {
         executable: ObservedString::Value(path.to_owned()),
@@ -245,7 +129,7 @@ fn p11_013_association_canonical_shape_stays_blocked_without_pin() {
     );
     assert_eq!(
         evaluate(&value, &value),
-        BlockedObservation::NoIndependentHandlerPin
+        AssociationRefusal::NoIndependentHandlerPin
     );
     for command in [
         r#""C:\Program Files\Fixture\reader.exe" "%1" /extra"#,
@@ -255,12 +139,12 @@ fn p11_013_association_canonical_shape_stays_blocked_without_pin() {
         let mismatch = fixture(r"C:\Program Files\Fixture\reader.exe", command);
         assert_eq!(
             evaluate(&mismatch, &mismatch),
-            BlockedObservation::NonCanonicalCommand
+            AssociationRefusal::NonCanonicalCommand
         );
     }
     assert_eq!(
         evaluate(&value, &fixture(r"C:\Other\reader.exe", "different")),
-        BlockedObservation::Changed
+        AssociationRefusal::Changed
     );
 }
 
@@ -269,11 +153,11 @@ fn p11_013_association_indirection_unknown_and_unsafe_shape_refused() {
     let mut value = fixture(r"C:\Fixture\reader.exe", r#""C:\Fixture\reader.exe" "%1""#);
     for index in 0..value.indirect.len() {
         value.indirect[index] = Presence::Present;
-        assert_eq!(evaluate(&value, &value), BlockedObservation::Delegated);
+        assert_eq!(evaluate(&value, &value), AssociationRefusal::Delegated);
         value.indirect[index] = Presence::Unknown;
         assert_eq!(
             evaluate(&value, &value),
-            BlockedObservation::UnavailableOrUncertain
+            AssociationRefusal::UnavailableOrUncertain
         );
         value.indirect[index] = Presence::Absent;
     }
@@ -293,7 +177,7 @@ fn p11_013_association_indirection_unknown_and_unsafe_shape_refused() {
         let unsafe_path = fixture(path, &format!("\"{path}\" \"%1\""));
         assert_eq!(
             evaluate(&unsafe_path, &unsafe_path),
-            BlockedObservation::AmbiguousExecutable
+            AssociationRefusal::AmbiguousExecutable
         );
     }
 }
