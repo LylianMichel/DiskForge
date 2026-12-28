@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">DiskForge — forged storage emblem</title>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#0C0E12"/>
+  <rect x="26" y="26" width="460" height="460" rx="102" fill="none" stroke="#262A33" stroke-width="8"/>
+  <!-- Forged disk platter, two storage bands, and a rising spark. -->
+  <path d="M102 197v49c0 46 69 83 154 83s154-37 154-83v-49z" fill="#F97316"/>
+  <path d="M102 278c18 44 79 74 154 74s136-30 154-74v33c0 45-69 82-154 82s-154-37-154-82z" fill="#F97316"/>
+  <ellipse cx="256" cy="197" rx="154" ry="81" fill="#FCF9F3"/>
+  <ellipse cx="256" cy="197" rx="61" ry="29" fill="#0C0E12"/>
+  <path d="M375 73l11 30 30 11-30 11-11 30-11-30-30-11 30-11z" fill="#F97316" stroke="#0C0E12" stroke-width="10" stroke-linejoin="round"/>
+</svg>
