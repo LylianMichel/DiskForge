@@ -1,6 +1,8 @@
 //! Runtime FileForge read-only navigation. The only root authority is a folder
 //! chosen by the trusted native picker. Scan/duplicate selections supply only
 //! navigation hints resolved from a current complete native report on the Rust side.
+pub use crate::fileforge::association_policy::AssociationRefusal;
+use crate::fileforge::association_policy::{evaluate, Observation};
 use crate::{
     fileforge::NativeCatalog,
     fileforge_session::resume::{PaneSession, ResumeStore, SessionPreview, SessionRevision},
@@ -290,6 +292,40 @@ impl NativeFileForgeState {
             })
         })
     }
+    /// Metadata-only preflight. No system association provider is enabled, no
+    /// source bytes are read, and no result can authorize an external open.
+    pub fn preflight_external_open(&self, reference: &EntryReference) -> AssociationRefusal {
+        self.preflight_external_open_with(reference, || None)
+    }
+
+    fn preflight_external_open_with(
+        &self,
+        reference: &EntryReference,
+        observe: impl FnOnce() -> Option<(Observation, Observation)>,
+    ) -> AssociationRefusal {
+        let Ok(entry) = reference.domain() else {
+            return AssociationRefusal::EntryUnavailable;
+        };
+        self.with_catalog(&reference.root_id, |catalog| {
+            let item = catalog.metadata(&entry)?;
+            let plain_txt = Path::new(item.display_path())
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.rsplit_once('.'))
+                .is_some_and(|(stem, ext)| {
+                    !stem.is_empty() && !stem.contains('.') && ext.eq_ignore_ascii_case("txt")
+                });
+            if item.kind() != EntryKind::File || !plain_txt {
+                return Ok(AssociationRefusal::UnsupportedEntry);
+            }
+            Ok(match observe() {
+                Some((first, second)) => evaluate(&first, &second),
+                None => AssociationRefusal::UnavailableOrUncertain,
+            })
+        })
+        .unwrap_or(AssociationRefusal::EntryUnavailable)
+    }
+
     pub fn inspect(&self, reference: EntryReference) -> Result<EntryMetadata, String> {
         let entry = reference.domain().map_err(message)?;
         self.with_catalog(&reference.root_id, |catalog| {
@@ -806,5 +842,126 @@ impl NativeFileForgeState {
                 },
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod association_preflight_tests {
+    use super::*;
+    use crate::fileforge::association_policy::{ObservedString, Presence};
+    use std::{
+        cell::Cell,
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            for name in ["note.txt", "other.bin"] {
+                let _ = fs::remove_file(self.0.join(name));
+            }
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn metadata_preflight_refuses_stale_or_unsupported_before_observation() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("df-metadata-{}-{nonce}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let fixture = Fixture(path);
+        for name in ["note.txt", "other.bin"] {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(fixture.0.join(name))
+                .unwrap();
+        }
+        let scans = NativeScanState::default();
+        let state = NativeFileForgeState::default();
+        let select = || {
+            state
+                .begin_selection()
+                .unwrap()
+                .finish(&fixture.0, None, &scans)
+                .unwrap()
+        };
+        let refs = |root_id: String| {
+            state
+                .list(PageRequest {
+                    root_id,
+                    parent: None,
+                    offset: 0,
+                    limit: 10,
+                })
+                .unwrap()
+                .items
+        };
+        let previous = refs(select().root_id);
+        let current = refs(select().root_id);
+        let old = &previous
+            .iter()
+            .find(|row| row.display_path.ends_with("note.txt"))
+            .unwrap()
+            .entry_ref;
+        let entry = &current
+            .iter()
+            .find(|row| row.display_path.ends_with("note.txt"))
+            .unwrap()
+            .entry_ref;
+        let unsupported = &current
+            .iter()
+            .find(|row| row.display_path.ends_with("other.bin"))
+            .unwrap()
+            .entry_ref;
+        let calls = Cell::new(0);
+        let fake = || {
+            calls.set(calls.get() + 1);
+            let value = || Observation {
+                executable: ObservedString::Value(r"C:\Fixture\reader.exe".into()),
+                command: ObservedString::Value(r#""C:\Fixture\reader.exe" "%1""#.into()),
+                indirect: [Presence::Present; 7],
+            };
+            Some((value(), value()))
+        };
+        assert_eq!(
+            state.preflight_external_open_with(old, fake),
+            AssociationRefusal::EntryUnavailable
+        );
+        assert_eq!(
+            state.preflight_external_open_with(unsupported, fake),
+            AssociationRefusal::UnsupportedEntry
+        );
+        let unknown = EntryReference {
+            root_id: entry.root_id.clone(),
+            id: "entry-999999".into(),
+        };
+        assert_eq!(
+            state.preflight_external_open_with(&unknown, fake),
+            AssociationRefusal::EntryUnavailable
+        );
+        assert_eq!(calls.get(), 0);
+        assert_eq!(
+            state.preflight_external_open(entry),
+            AssociationRefusal::UnavailableOrUncertain
+        );
+        assert_eq!(
+            state.preflight_external_open_with(entry, fake),
+            AssociationRefusal::Delegated
+        );
+        assert_eq!(calls.get(), 1);
+        fs::remove_file(fixture.0.join("note.txt")).unwrap();
+        assert_eq!(
+            state.preflight_external_open_with(entry, fake),
+            AssociationRefusal::EntryUnavailable
+        );
+        assert_eq!(calls.get(), 1);
     }
 }
