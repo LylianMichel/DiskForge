@@ -13,7 +13,7 @@ mod publication_fixture;
 mod windows;
 
 use std::{
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -290,6 +290,59 @@ impl Gate {
     }
 }
 
+/// One-way invalidation surface for the desktop host. Attempt construction
+/// and registration stay private; this type cannot select or confirm a root.
+#[derive(Default)]
+pub struct OwnerRevocations {
+    state: Mutex<RegisteredAttempts>,
+}
+
+#[derive(Default)]
+struct RegisteredAttempts {
+    stopped: bool,
+    attempts: Vec<Arc<Gate>>,
+}
+
+const MAX_OWNER_ATTEMPTS: usize = 2;
+
+impl OwnerRevocations {
+    fn register(&self, attempt: Arc<Gate>) -> Result<(), Refusal> {
+        let mut state = self.state.lock().map_err(|_| Refusal::Unavailable)?;
+        if state.stopped {
+            return Err(Refusal::Unavailable);
+        }
+        if state.attempts.len() >= MAX_OWNER_ATTEMPTS {
+            return Err(Refusal::Capacity);
+        }
+        state.attempts.push(attempt);
+        Ok(())
+    }
+
+    /// Returns false if any revocation fails or may already have crossed
+    /// the publication boundary. That owner's registry never reopens.
+    pub fn revoke_all(&self) -> bool {
+        let mut state = match self.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => {
+                // Poison cannot make the remaining attempts safe to skip.
+                let mut state = poisoned.into_inner();
+                state.stopped = true;
+                state
+            }
+        };
+        let mut stopped = state.stopped;
+        // A failed gate may be in Publishing or Uncertain. Never attempt
+        // cleanup or claim rollback; still revoke every remaining sibling.
+        for attempt in state.attempts.drain(..) {
+            if attempt.revoke().is_err() {
+                stopped = true;
+            }
+        }
+        state.stopped = stopped;
+        !stopped
+    }
+}
+
 // One-use, nonclone, nonserializable permit; only a future native caller
 // may consume it at the exact no-replace/journal boundary. No IO in here.
 struct PublicationPermit<'a> {
@@ -356,6 +409,44 @@ mod tests {
         gate.confirm(OWNER, PLAN, ROOT).unwrap();
         gate.begin_staging(OWNER, PLAN, ROOT).unwrap();
         gate.finalize(OWNER, PLAN, ROOT).unwrap();
+    }
+
+    #[test]
+    fn registered_publication_uncertainty_keeps_owner_stopped() {
+        let registry = OwnerRevocations::default();
+        let publishing = Arc::new(Gate::new(OWNER, PLAN).unwrap());
+        let pending = Arc::new(Gate::new(OWNER, PLAN).unwrap());
+        finalizing(&publishing);
+        selected(&pending);
+        registry.register(Arc::clone(&publishing)).unwrap();
+        registry.register(Arc::clone(&pending)).unwrap();
+        let permit = publishing.begin_publication(OWNER, PLAN, ROOT).unwrap();
+        assert!(!registry.revoke_all());
+        assert_eq!(pending.phase(), Ok(Phase::Revoked));
+        assert_eq!(publishing.phase(), Ok(Phase::Publishing));
+        drop(permit);
+        assert_eq!(publishing.phase(), Ok(Phase::Uncertain));
+        assert!(!registry.revoke_all());
+        assert_eq!(
+            registry.register(Arc::new(Gate::new(OWNER, PLAN).unwrap())),
+            Err(Refusal::Unavailable)
+        );
+    }
+
+    #[test]
+    fn registered_failed_revocation_does_not_skip_a_sibling() {
+        let registry = OwnerRevocations::default();
+        let poisoned = Arc::new(Gate::new(OWNER, PLAN).unwrap());
+        let pending = Arc::new(Gate::new(OWNER, PLAN).unwrap());
+        registry.register(Arc::clone(&poisoned)).unwrap();
+        registry.register(Arc::clone(&pending)).unwrap();
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = poisoned.state.lock().unwrap();
+            panic!("poison synthetic attempt");
+        });
+        assert!(!registry.revoke_all());
+        assert_eq!(pending.phase(), Ok(Phase::Revoked));
+        assert!(!registry.revoke_all());
     }
 
     // Serial Rc model only. No Tauri/native host, durable authority, real

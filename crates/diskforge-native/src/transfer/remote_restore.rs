@@ -11,6 +11,7 @@ use std::io::{self, Seek, SeekFrom, Write};
 
 // Dormant local ownership candidate; not connected to the existing publisher.
 mod owner_confirmation;
+pub use owner_confirmation::OwnerRevocations;
 
 const MAX_REMOTE_BYTES: usize = 16 * 1024 * 1024;
 const PART_NAME: &str = ".diskforge-homecloud-restore.part";

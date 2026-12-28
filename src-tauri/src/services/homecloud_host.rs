@@ -10,6 +10,7 @@ use diskforge_homecloud::{
         ConfirmedTarget, NativeLoginError, PromptedLogin, VerifiedTarget, prompt_loopback_trust,
     },
 };
+use diskforge_native::transfer::remote_restore::OwnerRevocations;
 use std::{
     ffi::OsString,
     os::windows::ffi::OsStringExt,
@@ -37,10 +38,23 @@ use zeroize::Zeroizing;
 // Never enable this gate in the ordinary desktop build.
 const HOST_RUNTIME_ALLOWED: bool = false;
 
+pub(crate) trait RevokeOwnerAttempts {
+    fn revoke_all(&self) -> bool;
+}
+
+impl RevokeOwnerAttempts for OwnerRevocations {
+    fn revoke_all(&self) -> bool {
+        OwnerRevocations::revoke_all(self)
+    }
+}
+
+pub(crate) type HomeCloudState = HomeCloudStateInner<OwnerRevocations>;
+
 #[derive(Default)]
-pub(crate) struct HomeCloudState {
+pub(crate) struct HomeCloudStateInner<R> {
     host: DesktopHost,
     lifecycle: Mutex<OwnerLifecycle>,
+    attempts: R,
 }
 pub(crate) fn local_origin(label: &str, url: &Url) -> bool {
     trusted_origin(
@@ -53,26 +67,42 @@ pub(crate) fn local_origin(label: &str, url: &Url) -> bool {
         tauri::is_dev() && cfg!(debug_assertions),
     )
 }
-impl HomeCloudState {
+impl<R: RevokeOwnerAttempts> HomeCloudStateInner<R> {
+    fn invalidate_owner(&self) -> bool {
+        let revoked = self.attempts.revoke_all();
+        let disconnected = self.host.invalidate_native_owner().is_ok();
+        revoked && disconnected
+    }
+
     pub(crate) fn page_load(&self, label: &str, finished: bool, url: &Url) {
+        if label != "main" {
+            return;
+        }
         if let Ok(mut lifecycle) = self.lifecycle.lock() {
             lifecycle.page_load(label, finished, local_origin(label, url), || {
-                self.host.invalidate_native_owner().is_ok()
+                self.invalidate_owner()
             });
         } else {
-            // No poisoned lifecycle may authorize further requests.
-            let _ = self.host.invalidate_native_owner();
+            // A poisoned owner must still revoke every registered attempt.
+            self.invalidate_owner();
         }
     }
+
     pub(crate) fn close(&self, label: &str) {
+        if label != "main" {
+            return;
+        }
         if let Ok(mut lifecycle) = self.lifecycle.lock() {
             lifecycle.close(label, || {
-                let _ = self.host.invalidate_native_owner();
+                self.invalidate_owner();
             });
         } else {
-            let _ = self.host.invalidate_native_owner();
+            self.invalidate_owner();
         }
     }
+}
+
+impl HomeCloudStateInner<OwnerRevocations> {
     pub(crate) fn authorize(&self, window: &WebviewWindow) -> Result<(), HostError> {
         let url = window.url().map_err(|_| HostError::Refused)?;
         let lifecycle = self.lifecycle.lock().map_err(|_| HostError::Unavailable)?;
@@ -319,6 +349,64 @@ fn select_public_ca_file(hwnd: HWND) -> NativeResult<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct TwoAttempts {
+        first_visited: AtomicBool,
+        sibling_visited: AtomicBool,
+        first_can_revoke: bool,
+    }
+
+    impl RevokeOwnerAttempts for TwoAttempts {
+        fn revoke_all(&self) -> bool {
+            self.first_visited.store(true, Ordering::Relaxed);
+            self.sibling_visited.store(true, Ordering::Relaxed);
+            self.first_can_revoke
+        }
+    }
+
+    #[test]
+    fn owner_callbacks_revoke_attempts_only_for_main_and_keep_failed_owner_closed() {
+        let trusted = Url::parse("tauri://localhost").unwrap();
+        let owner = HomeCloudStateInner {
+            host: DesktopHost::default(),
+            lifecycle: Mutex::new(OwnerLifecycle::default()),
+            attempts: TwoAttempts {
+                first_visited: AtomicBool::new(false),
+                sibling_visited: AtomicBool::new(false),
+                first_can_revoke: false,
+            },
+        };
+        let permits = || owner.lifecycle.lock().unwrap().permits("main", true);
+        // Establish prior readiness without visiting pending fixture attempts.
+        owner
+            .lifecycle
+            .lock()
+            .unwrap()
+            .page_load("main", true, true, || true);
+        assert!(permits());
+        owner.page_load("secondary", true, &trusted);
+        owner.close("secondary");
+        assert!(permits());
+        assert!(!owner.attempts.first_visited.load(Ordering::Relaxed));
+        assert!(!owner.attempts.sibling_visited.load(Ordering::Relaxed));
+
+        owner.close("main");
+        assert!(!permits());
+        assert!(owner.attempts.first_visited.load(Ordering::Relaxed));
+        assert!(owner.attempts.sibling_visited.load(Ordering::Relaxed));
+
+        owner.attempts.first_visited.store(false, Ordering::Relaxed);
+        owner
+            .attempts
+            .sibling_visited
+            .store(false, Ordering::Relaxed);
+        owner.page_load("main", true, &trusted);
+        assert!(!permits());
+        assert!(owner.attempts.first_visited.load(Ordering::Relaxed));
+        assert!(owner.attempts.sibling_visited.load(Ordering::Relaxed));
+    }
+
     #[test]
     fn runtime_gate_closed_and_ca_errors_static() {
         assert!(!HOST_RUNTIME_ALLOWED);
