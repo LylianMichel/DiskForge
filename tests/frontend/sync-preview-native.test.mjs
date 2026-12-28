@@ -5,7 +5,7 @@ import {createServer} from "vite";
 import React,{act} from "react";
 import {createRoot} from "react-dom/client";
 
-test("SyncForge local: selection explicite, différences bornées, refus, annulation et aucune action",async()=>{
+test("SyncForge local: selection explicite, différences bornées, refus, annulation et aucune action",async t=>{
   const dom=new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>",{url:"http://localhost/#/transfert"});
   for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
   globalThis.IS_REACT_ACT_ENVIRONMENT=true;
@@ -84,6 +84,28 @@ test("SyncForge local: selection explicite, différences bornées, refus, annula
     await act(async()=>resolveJob(null));
     assert.equal(button("Choisir un fichier").disabled,false);
     assert.equal(button("Prévisualiser deux dossiers").disabled,false);
+
+    const sentinel=String.raw`C:\QA-fictive\secret-sync.fixture`;
+    for(const [method,label,message] of [
+      ["chooseLocalSyncPreview","Prévisualiser deux dossiers","Aperçu local indisponible."],
+      ["chooseAndRecordLocalSync","Observer et enregistrer les versions","Enregistrement des versions non confirmé."],
+      ["chooseAndWatchLocalSync","Surveiller deux dossiers","Surveillance locale non confirmée."],
+      ["chooseAndInspectSyncConflicts","Analyser les conflits","Analyse des conflits non confirmée."],
+      ["clearLocalSyncHistory","Effacer l’historique local","Effacement de l’historique non confirmé."],
+    ]){
+      await t.test(method,async()=>{
+        let attempts=0;
+        const rejecting={...api,[method]:async()=>{attempts++;throw new Error(sentinel);}};
+        await act(async()=>root.render(React.createElement(App,{key:method,adapter:rejecting})));
+        await click(label);
+        assert.equal(attempts,1);
+        assert.ok(!document.body.textContent.includes(sentinel),"Le détail natif brut doit rester masqué");
+        const alert=panel().querySelector('[role="alert"]');
+        assert.ok(alert?.textContent.includes(message));
+        assert.ok(!content().includes("Historique local effacé"));
+        assert.equal(button(label).disabled,false);
+      });
+    }
 
   }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
 });
