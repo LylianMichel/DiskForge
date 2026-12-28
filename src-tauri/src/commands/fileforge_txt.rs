@@ -1,9 +1,12 @@
 //! Dormant internal TXT consent bridge, never exposed as IPC. It never returns file content,
 //! filesystem paths, handler commands, or authority to open anything.
+#[path = "fileforge_txt_flow.rs"]
+mod flow;
 #[path = "fileforge_txt_owner.rs"]
 mod owner;
 
 use diskforge_native::fileforge_live::{NativeFileForgeState, NativeTxtSelection};
+use flow::{current_choice_owner, trusted_document};
 pub(crate) use owner::TxtOwnerState;
 use std::sync::{
     Arc,
@@ -16,18 +19,6 @@ use tauri::{AppHandle, Manager, Url, WebviewWindow};
 // identity are exercised with a dedicated interactive QA authorization.
 pub(crate) const TXT_COMMAND_ALLOWED: bool = false;
 pub(crate) const TXT_MENU_SIGNAL_ID: &str = "fileforge-txt-invitation";
-
-fn trusted_document(label: &str, url: &Url) -> bool {
-    label == "main"
-        && matches!(
-            (url.scheme(), url.host_str(), url.port()),
-            ("http", Some("tauri.localhost"), None) | ("tauri", Some("localhost"), None)
-        )
-        && matches!(url.path(), "/" | "/index.html")
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-}
 
 pub(crate) fn page_load(state: &TxtOwnerState, label: &str, finished: bool, url: &Url) {
     state.page_load(label, finished, trusted_document(label, url));
@@ -60,19 +51,6 @@ pub(crate) struct NativeTxtOwnerSelection {
     owner_handle: usize,
     lease: owner::TxtOwnerLease,
     selection: NativeTxtSelection,
-}
-
-fn current_choice_owner(
-    window: &WebviewWindow,
-    lease: &owner::TxtOwnerLease,
-    owner_handle: usize,
-) -> Option<u64> {
-    let url = window.url().ok()?;
-    let hwnd = window.hwnd().ok()?.0 as usize;
-    if hwnd != owner_handle || !NativeFileForgeState::txt_owner_window_current(hwnd) {
-        return None;
-    }
-    lease.current(window.label(), trusted_document(window.label(), &url))
 }
 
 fn begin_native_txt_choice(
@@ -120,26 +98,6 @@ impl NativeTxtOwnerChoices {
     }
 }
 
-fn current_offer_owner(window: &WebviewWindow, offer: &owner::TxtOwnerOffer) -> Option<usize> {
-    let url = window.url().ok()?;
-    let hwnd = window.hwnd().ok()?.0 as usize;
-    (offer.current(window.label(), trusted_document(window.label(), &url))
-        && NativeFileForgeState::txt_owner_window_current(hwnd))
-    .then_some(hwnd)
-}
-
-// This is the single transition to catalogue lookup and selection. The
-// callback is never invoked by a signal, refusal or invalidated invitation.
-fn after_native_invitation<T>(
-    offer: owner::TxtOwnerOffer,
-    accepted: bool,
-    label: &str,
-    trusted: bool,
-    next: impl FnOnce(owner::TxtOwnerLease) -> T,
-) -> Option<T> {
-    offer.accept(accepted, label, trusted).map(next)
-}
-
 // Tauri menu events are global (another window/tray may emit the same ID).
 // This only reserves a neutral invitation; it is not proof of origin,
 // consent, a selected reference or authority to access a catalogue.
@@ -147,52 +105,23 @@ pub(crate) fn menu_signal(app: &AppHandle) {
     if !TXT_COMMAND_ALLOWED {
         return;
     }
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-    let Some(owner) = app.try_state::<TxtOwnerState>() else {
-        return;
-    };
-    let Some(offer) = owner.reserve_offer() else {
-        return;
-    };
-    let callback_window = window.clone();
-    // The reservation is held across queueing and the native modal, without
-    // holding any mutex. Re-entry and delayed callbacks fail closed.
-    let _ = window.run_on_main_thread(move || {
-        let Some(hwnd) = current_offer_owner(&callback_window, &offer) else {
+    flow::queue_native_invitation(app, |callback_window, lease, hwnd| {
+        let Some(state) = callback_window.try_state::<NativeFileForgeState>() else {
             return;
         };
-        let approved = NativeFileForgeState::invite_txt_choice_on_owner_thread(hwnd);
-        if !approved || current_offer_owner(&callback_window, &offer) != Some(hwnd) {
-            return;
-        }
-        let Ok(url) = callback_window.url() else {
+        let catalogue = state.inner().clone();
+        let Ok(choices) = begin_native_txt_choice(callback_window.clone(), &catalogue, lease, hwnd)
+        else {
             return;
         };
-        let trusted = trusted_document(callback_window.label(), &url);
-        // Only a fresh independent native Yes can mint the lease. No
-        // catalogue state is even looked up before that transition.
-        let _ =
-            after_native_invitation(offer, approved, callback_window.label(), trusted, |lease| {
-                let Some(state) = callback_window.try_state::<NativeFileForgeState>() else {
-                    return;
-                };
-                let catalogue = state.inner().clone();
-                let Ok(choices) =
-                    begin_native_txt_choice(callback_window.clone(), &catalogue, lease, hwnd)
-                else {
-                    return;
-                };
-                let Ok(chosen) = choices.select(&catalogue) else {
-                    return;
-                };
-                // The selected token retains the lease during async dispatch.
-                // No raw reference, path, command, or response to the renderer.
-                let _ = tauri::async_runtime::spawn(async move {
-                    let _ = fileforge_confirm_txt_source(chosen, catalogue).await;
-                });
-            });
+        let Ok(chosen) = choices.select(&catalogue) else {
+            return;
+        };
+        // The selected token retains the lease during async dispatch.
+        // No raw reference, path, command, or response to the renderer.
+        let _ = tauri::async_runtime::spawn(async move {
+            let _ = fileforge_confirm_txt_source(chosen, catalogue).await;
+        });
     });
 }
 
@@ -276,16 +205,19 @@ mod tests {
         ] {
             let state = ready();
             let offer = state.reserve_offer().unwrap();
-            assert!(after_native_invitation(offer, accepted, label, trusted, next).is_none());
+            assert!(
+                flow::after_native_invitation_for_test(offer, accepted, label, trusted, next)
+                    .is_none()
+            );
         }
         let state = ready();
         let offer = state.reserve_offer().unwrap();
         close(&state, "main");
-        assert!(after_native_invitation(offer, true, "main", true, next).is_none());
+        assert!(flow::after_native_invitation_for_test(offer, true, "main", true, next).is_none());
         assert_eq!(calls.get(), 0);
         let state = ready();
         let offer = state.reserve_offer().unwrap();
-        assert!(after_native_invitation(offer, true, "main", true, next).is_some());
+        assert!(flow::after_native_invitation_for_test(offer, true, "main", true, next).is_some());
         assert_eq!(calls.get(), 1);
     }
 
