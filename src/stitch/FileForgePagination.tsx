@@ -48,7 +48,6 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
   const committed=history===null?initialRef:history.entries[history.cursor];
   const parent=navigation===null?committed:navigation.ref;
   const heading=useRef<HTMLHeadingElement>(null);
-  const focusAfterNavigation=useRef(false);
   const [offset,setOffset]=useState(0);
   const [query,setQuery]=useState("");
   const [library,setLibrary]=useState<LibraryFilter>("all");
@@ -114,17 +113,11 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
     onSessionChange(value);
     return()=>onSessionChange(null);
   },[onSessionChange,result,navigation,history,favorites]);
-  useEffect(()=>{
-    if(!result||!focusAfterNavigation.current)return;
-    focusAfterNavigation.current=false;
-    const target=heading.current;
-    const container=target?.closest('[aria-label="FileForge navigation"]');
-    const focused=document.activeElement;
-    if(target&&!target.closest("[hidden]")&&(focused===document.body||container?.contains(focused)))target.focus();
-  },[result]);
   const startNavigation=(next:Navigation)=>{
     if(next.ref!==null&&!isEntryRef(next.ref,rootId))return;
-    focusAfterNavigation.current=true;
+    // Explicit navigation can remove the focused row or disable a control.
+    // Move focus before the request; an async reply must never steal it back.
+    heading.current?.focus();
     setNavigation(next);setQuery("");setLibrary("all");setSelected(null);setDetailRevision(v=>v+1);setOffset(0);renew();
   };
   const enter=(ref:EntryRef|null)=>startNavigation({kind:"visit",ref});
@@ -181,7 +174,7 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
       {scopedFavorites.length>0&&<div role="group" aria-label="Favoris de la session" className="flex flex-wrap gap-gutter-xs">{scopedFavorites.map(item=><span key={item.entry_ref.id} className="inline-flex gap-gutter-xs"><button className={button} type="button" onClick={()=>enter(item.entry_ref)}>{item.label}</button><button className={button} type="button" aria-label={"Retirer le favori "+item.label} onClick={()=>removeFavorite(item.entry_ref)}>×</button></span>)}</div>}
     </div>
     {!result&&<p role="status" aria-busy="true">Chargement…</p>}
-    {result?.error&&<div role="alert" className="p-gutter-md rounded border border-light-error dark:border-dark-error"><p>{result.error}</p><button className={button} type="button" onClick={renew}>Réessayer</button>{history&&<button className={button} type="button" onClick={returnToLastVisit}>Revenir au dernier dossier validé</button>}</div>}
+    {result?.error&&<div role="alert" className="p-gutter-md rounded border border-light-error dark:border-dark-error"><p>{result.error}</p><button className={button} type="button" onClick={()=>{heading.current?.focus();renew();}}>Réessayer</button>{history&&<button className={button} type="button" onClick={returnToLastVisit}>Revenir au dernier dossier validé</button>}</div>}
     {page&&<>
       <FileForgeMetadata catalog={activeDetails} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={selectedEntry?.entry_ref??null} onNavigate={enter} revision={detailRevision} observedPath={selectedEntry?.display_path}>
       {!grid&&visible.length===0&&<p role="status">Aucune entrée disponible sur cette page.</p>}
