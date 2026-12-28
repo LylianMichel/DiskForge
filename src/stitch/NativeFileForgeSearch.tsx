@@ -25,6 +25,7 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
   const [busy,setBusy]=useState(false);
   const sequence=useRef(0);
   const termInput=useRef<HTMLInputElement>(null);
+  const directoryControls=useRef<HTMLDivElement>(null);
   const activeQuery=useRef<PendingQuery|null>(null);
   const [searching,setSearching]=useState(false);
   const [cancelling,setCancelling]=useState(false);
@@ -113,8 +114,10 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
     const fromButton=event.currentTarget.querySelector('button[type="submit"]')===document.activeElement;
     void search({filters,sort},0,fromButton);
   };
-  const loadDirectories=(page:number)=>run(async()=>{
+  const loadDirectories=(page:number,trigger:HTMLButtonElement)=>run(async()=>{
     const current=scopeRef.current;if(!current)return;
+    // Move focus before the pager unmounts. A late reply must not steal it.
+    if(document.activeElement===trigger)directoryControls.current?.focus();
     setDirectories(null);
     const response=checkDirectories(await api.directories(current,page),current,page);
     if(alive.current&&sameScope(scopeRef.current,current))setDirectories(response);
@@ -149,15 +152,15 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
         </select></label>
         <button type="submit" className={button} disabled={busy}><Search className="w-4 h-4"/>Rechercher dans le scan</button>
       </form>
-      <div>
-        <button type="button" className={button} disabled={busy} onClick={()=>void loadDirectories(0)}>Afficher les dossiers à exclure</button>
+      <div ref={directoryControls} role="group" aria-label="Dossiers à exclure" tabIndex={-1} className="focus-visible:ring-2 focus-visible:ring-accent">
+        <button type="button" className={button} disabled={busy} onClick={event=>void loadDirectories(0,event.currentTarget)}>Afficher les dossiers à exclure</button>
         {directories&&sameScope(directories.scope,scope)&&<div className="border rounded-md mt-gutter-sm p-gutter-md">
           <p className={muted+" text-body-sm"}>Exclusions temporaires, jusqu’à 64 dossiers. Un dossier exclu retire aussi ses descendants des résultats FileForge.</p>
           <ul>{directories.items.map(row=><li key={row.index} className="flex items-center justify-between gap-gutter-sm py-gutter-xs">
             <span className="break-all font-mono text-mono-sm">{row.display_path}</span><button type="button" className={button} aria-pressed={row.excluded} disabled={busy} onClick={()=>void toggleExclusion(row.index,!row.excluded)}>{row.excluded?"Inclure":"Exclure"}</button>
           </li>)}</ul>
           {!directories.items.length&&<p>Aucun dossier observé sur cette page.</p>}
-          <div className="flex gap-gutter-xs items-center"><button type="button" className={button} disabled={busy||directories.page===0} onClick={()=>void loadDirectories(directories.page-1)}>Dossiers précédents</button><span>Page {directories.page+1}</span><button type="button" className={button} disabled={busy||(directories.page+1)*directories.page_size>=directories.total} onClick={()=>void loadDirectories(directories.page+1)}>Dossiers suivants</button></div>
+          <div className="flex gap-gutter-xs items-center"><button type="button" className={button} disabled={busy||directories.page===0} onClick={event=>void loadDirectories(directories.page-1,event.currentTarget)}>Dossiers précédents</button><span>Page {directories.page+1}</span><button type="button" className={button} disabled={busy||(directories.page+1)*directories.page_size>=directories.total} onClick={event=>void loadDirectories(directories.page+1,event.currentTarget)}>Dossiers suivants</button></div>
         </div>}
       </div>
       {result&&sameScope(result.scope,scope)&&<div className="overflow-auto border rounded-md p-gutter-md">
