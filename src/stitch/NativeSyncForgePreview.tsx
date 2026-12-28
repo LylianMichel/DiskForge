@@ -18,45 +18,48 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
   const [conflicts,setConflicts]=useState<ConflictReport|null>(null),[checkingConflicts,setCheckingConflicts]=useState(false);
   const [watchReport,setWatchReport]=useState<WatchReport|null>(null),[watching,setWatching]=useState(false);
   const [report,setReport]=useState<LocalSyncPreview|null>(null),[error,setError]=useState(""),[message,setMessage]=useState("");
-  const alive=useRef(false),lock=useRef(false),cancelRequested=useRef(false),currentApi=useRef(api);
-  useEffect(()=>{alive.current=true;return()=>{alive.current=false;if(lock.current)void currentApi.current?.cancelLocalSyncPreview().catch(()=>{});};},[]);
+  const alive=useRef(false),lock=useRef(false),cancelAck=useRef<Promise<boolean>|null>(null),currentApi=useRef(api);
+  useEffect(()=>{alive.current=true;return()=>{alive.current=false;if(lock.current&&!cancelAck.current)void currentApi.current?.cancelLocalSyncPreview().catch(()=>{});};},[]);
+  const pendingCancellation=()=>cancelAck.current;
   const start=async(persist=false)=>{
     if(!api||disabled||lock.current||(persist&&!api.chooseAndRecordLocalSync))return;
-    lock.current=true;cancelRequested.current=false;currentApi.current=api;
+    lock.current=true;cancelAck.current=null;currentApi.current=api;
     setBusy(true);onBusyChange(true);setError("");setMessage("");setReport(null);setWatchReport(null);setConflicts(null);setCancelling(false);
     try{
       const answer=checkedLocalSyncPreview(await (persist?api.chooseAndRecordLocalSync!():api.chooseLocalSyncPreview()));
+      const cancelled=await pendingCancellation();
       if(!alive.current)return;
       if(persist&&answer&&!answer.history)throw Error("Historique local non confirmé.");
-      if(answer?.history){setReport(answer);if(cancelRequested.current)setMessage("L’observation était déjà enregistrée lors de la demande d’annulation.");}
-      else if(cancelRequested.current)setMessage("Annulation demandée ; aucun aperçu confirmé.");
+      if(answer?.history){setReport(answer);if(cancelled)setMessage("L’observation était déjà enregistrée lors de la demande d’annulation.");}
+      else if(cancelled)setMessage("Demande d’annulation acceptée, aucun aperçu confirmé.");
       else if(answer)setReport(answer);
       else setMessage("Sélection ou confirmation annulée.");
-    }catch(e){if(alive.current)setError(cancelRequested.current?"Annulation demandée ; aucun aperçu confirmé.":errorText(e));}
-    finally{lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setCancelling(false);}}
+    }catch(e){if(alive.current)setError(errorText(e));}
+    finally{if(cancelAck.current)await cancelAck.current;lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setCancelling(false);}}
   };
   const watch=async()=>{
     if(!api?.chooseAndWatchLocalSync||disabled||lock.current)return;
-    lock.current=true;cancelRequested.current=false;currentApi.current=api;
+    lock.current=true;cancelAck.current=null;currentApi.current=api;
     setBusy(true);setWatching(true);onBusyChange(true);setReport(null);setWatchReport(null);setConflicts(null);setError("");setMessage("");setCancelling(false);
     try{
       const answer=checkedWatchReport(await api.chooseAndWatchLocalSync());
       if(!alive.current)return;
       if(answer)setWatchReport(answer);else setMessage("Surveillance non démarrée : sélection ou confirmation annulée.");
     }catch(e){if(alive.current)setError(errorText(e));}
-    finally{lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setWatching(false);setCancelling(false);}}
+    finally{if(cancelAck.current)await cancelAck.current;lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setWatching(false);setCancelling(false);}}
   };
   const inspectConflicts=async()=>{
     if(!api?.chooseAndInspectSyncConflicts||disabled||lock.current)return;
-    lock.current=true;cancelRequested.current=false;currentApi.current=api;
+    lock.current=true;cancelAck.current=null;currentApi.current=api;
     setBusy(true);setCheckingConflicts(true);onBusyChange(true);setReport(null);setWatchReport(null);setConflicts(null);setError("");setMessage("");setCancelling(false);
     try{
       const answer=checkedConflictReport(await api.chooseAndInspectSyncConflicts());
+      const cancelled=await pendingCancellation();
       if(!alive.current)return;
-      if(cancelRequested.current)setMessage("Analyse des conflits annulée ; aucun résultat confirmé.");
+      if(cancelled)setMessage("Demande d’annulation acceptée. Aucun résultat affiché.");
       else if(answer)setConflicts(answer);else setMessage("Analyse non démarrée : sélection ou confirmation annulée.");
     }catch(e){if(alive.current)setError(errorText(e));}
-    finally{lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setCheckingConflicts(false);setCancelling(false);}}
+    finally{if(cancelAck.current)await cancelAck.current;lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setCheckingConflicts(false);setCancelling(false);}}
   };
   const purge=async()=>{
     if(!api?.clearLocalSyncHistory||disabled||lock.current)return;
@@ -65,11 +68,18 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
     catch(e){if(alive.current)setError(errorText(e));}
     finally{lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setPurging(false);}}
   };
-  const cancel=async()=>{
-    if(!api||!lock.current||cancelling)return;
-    cancelRequested.current=true;setCancelling(true);
-    try{await api.cancelLocalSyncPreview();}
-    catch(e){if(alive.current){setError(errorText(e));setCancelling(false);}}
+  const cancel=()=>{
+    if(!api||!lock.current||cancelAck.current)return;
+    setCancelling(true);
+    const ack=Promise.resolve().then(()=>api.cancelLocalSyncPreview()).then(()=>true,()=>false);
+    cancelAck.current=ack;
+    void ack.then(accepted=>{
+      if(!accepted&&alive.current&&lock.current&&cancelAck.current===ack){
+        cancelAck.current=null;
+        setCancelling(false);
+        setMessage("Annulation non confirmée.");
+      }
+    });
   };
   return <article aria-label="Aperçu local SyncForge" className={surface+" p-gutter-lg flex flex-col gap-gutter-md"}>
     <header className="flex items-start gap-gutter-md"><FolderSync className="w-8 h-8 text-accent shrink-0"/><div>
