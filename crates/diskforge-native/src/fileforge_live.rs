@@ -254,7 +254,7 @@ impl NativeFileForgeState {
             pending,
         })
     }
-    fn with_catalog<T>(
+    pub(crate) fn with_catalog<T>(
         &self,
         id: &str,
         f: impl FnOnce(&NativeCatalog) -> Result<T, FileError>,
