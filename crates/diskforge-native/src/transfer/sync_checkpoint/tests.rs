@@ -555,3 +555,255 @@ fn validated_child_fixture() -> PathBuf {
     assert_eq!(fs::read(cwd.join(PART_NAME)).unwrap(), data[..BLOCK_BYTES]);
     cwd
 }
+
+// A separate fixed-name fixture so this test never recursively cleans a
+// directory or borrows a real source, database, or receiver part.
+struct CommitBusyFixture(PathBuf);
+impl CommitBusyFixture {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "df-sync-commit-busy-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&path).unwrap();
+        let fixture = Self(path);
+        let data = bytes();
+        for (name, contents) in [(SOURCE, data.as_slice()), (PART_NAME, &data[..BLOCK_BYTES])] {
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(fixture.0.join(name))
+                .unwrap();
+            file.write_all(contents).unwrap();
+            file.sync_all().unwrap();
+        }
+        fixture
+    }
+
+    fn assert_parts(&self, expected_part: &[u8], original_source: &[u8]) {
+        assert_eq!(fs::read(self.0.join(PART_NAME)).unwrap(), expected_part);
+        assert_eq!(fs::read(self.0.join(SOURCE)).unwrap(), original_source);
+        assert!(!self.0.join("published.fixture").exists());
+    }
+}
+impl Drop for CommitBusyFixture {
+    fn drop(&mut self) {
+        for name in [SOURCE, PART_NAME, DB, "receipts.fixture.sqlite3-journal"] {
+            let _ = fs::remove_file(self.0.join(name));
+        }
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+std::thread_local! {
+    static COMMIT_BUSY_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+fn refuse_commit_busy(_: i32) -> bool {
+    COMMIT_BUSY_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+    false // fixture must return immediately; no retry or sleep
+}
+fn commit_busy_calls() -> u32 {
+    COMMIT_BUSY_CALLS.with(|count| count.get())
+}
+fn clear_commit_busy_calls() {
+    COMMIT_BUSY_CALLS.with(|count| count.set(0));
+}
+fn total_changed_rows(conn: &Connection) -> i64 {
+    conn.query_row("SELECT total_changes()", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[derive(Clone, Copy, Debug)]
+enum BusyOperation {
+    Advance,
+    Consume,
+    Revoke,
+}
+
+fn failed_commit_busy_preserves_receipt(operation: BusyOperation) {
+    let fixture = CommitBusyFixture::new();
+    let data = bytes();
+    let plan = plan(&data);
+    let cancel = CancellationToken::default();
+    let root = root(&fixture.0);
+    let mut source = source(&root);
+    let mut journal = Checkpoint::open(connect(&fixture.0, true), true).unwrap();
+    assert_eq!(
+        journal.checkpoint(&plan, &root, &mut source, 0, BLOCK, &cancel),
+        Ok(1)
+    );
+    let old = read_record(&journal.0).unwrap();
+    let expected_part = match operation {
+        BusyOperation::Advance => {
+            let mut part = fs::OpenOptions::new()
+                .append(true)
+                .open(fixture.0.join(PART_NAME))
+                .unwrap();
+            part.write_all(&data[BLOCK_BYTES..2 * BLOCK_BYTES]).unwrap();
+            part.sync_all().unwrap();
+            &data[..2 * BLOCK_BYTES]
+        }
+        _ => &data[..BLOCK_BYTES],
+    };
+
+    // This independently opened read-only connection establishes a real
+    // SHARED lock in DELETE-journal mode (not a synthetic trigger or a
+    // second writer). Its snapshot remains live until explicit ROLLBACK.
+    let reader = Connection::open_with_flags(
+        fixture.0.join(DB),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .unwrap();
+    reader
+        .busy_timeout(std::time::Duration::from_secs(0))
+        .unwrap();
+    assert_eq!(
+        reader
+            .query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "delete"
+    );
+    reader.execute_batch("BEGIN DEFERRED;").unwrap();
+    assert_eq!(read_record(&reader).unwrap(), old);
+    assert!(!reader.is_autocommit());
+
+    // First calibrate this actual lock boundary: a writer may BEGIN
+    // IMMEDIATE and UPDATE one row, but COMMIT must return SQLITE_BUSY.
+    // The test only changes the busy handler, not production schema or SQL.
+    journal.0.busy_handler(Some(refuse_commit_busy)).unwrap();
+    clear_commit_busy_calls();
+    {
+        let tx = journal
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        assert_eq!(
+            tx.execute("UPDATE checkpoint SET state=2 WHERE slot=1 AND state=0", [])
+                .unwrap(),
+            1
+        );
+        let error = tx.commit().unwrap_err();
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+    }
+    assert!(commit_busy_calls() > 0);
+    assert!(journal.0.is_autocommit());
+    assert_eq!(read_record(&journal.0).unwrap(), old);
+    assert_eq!(read_record(&reader).unwrap(), old);
+
+    // Now invoke the actual checkpoint method. Failure::Database intentionally
+    // hides the SQLite code; the calibrated lock, exactly one completed row
+    // change (total_changes counts rolled-back statements), and busy callback
+    // distinguish a failed commit from an early BEGIN/UPDATE rejection.
+    let changes_before = total_changed_rows(&journal.0);
+    clear_commit_busy_calls();
+    let failure = match operation {
+        BusyOperation::Advance => journal
+            .checkpoint(&plan, &root, &mut source, 1, 2 * BLOCK, &cancel)
+            .map(|_| ()),
+        BusyOperation::Consume => journal
+            .consume_for_review(&plan, &root, &mut source, 1, &cancel)
+            .map(|_| ()),
+        BusyOperation::Revoke => journal.revoke(1),
+    };
+    assert_eq!(failure, Err(Failure::Database), "{operation:?}");
+    assert_eq!(
+        total_changed_rows(&journal.0),
+        changes_before + 1,
+        "actual UPDATE must have completed before commit refusal"
+    );
+    assert!(commit_busy_calls() > 0, "actual contention not observed");
+    assert!(
+        journal.0.is_autocommit(),
+        "failed commit left a transaction"
+    );
+    assert_eq!(read_record(&journal.0).unwrap(), old);
+    assert_eq!(read_record(&reader).unwrap(), old);
+    fixture.assert_parts(expected_part, &data);
+
+    reader.execute_batch("ROLLBACK;").unwrap();
+    assert!(reader.is_autocommit());
+    drop(reader);
+    drop(journal);
+    let mut journal = Checkpoint::open(connect(&fixture.0, false), false).unwrap();
+    assert_eq!(read_record(&journal.0).unwrap(), old);
+    fixture.assert_parts(expected_part, &data);
+
+    // Positive control on the exact same historical action after unlock.
+    // This proves the refusal was contention, not bad fixture geometry.
+    match operation {
+        BusyOperation::Advance => {
+            assert_eq!(
+                journal.checkpoint(&plan, &root, &mut source, 1, 2 * BLOCK, &cancel),
+                Ok(2)
+            );
+            let record = read_record(&journal.0).unwrap().unwrap();
+            assert_eq!(
+                (record.generation, record.offset, record.state),
+                (2, 2 * BLOCK, 0)
+            );
+            assert_eq!(record.prefix, <Hash>::from(Sha256::digest(expected_part)));
+        }
+        BusyOperation::Consume => {
+            assert_eq!(
+                journal.consume_for_review(&plan, &root, &mut source, 1, &cancel),
+                Ok(HistoricalPrefix {
+                    offset: BLOCK,
+                    digest: Sha256::digest(expected_part).into(),
+                })
+            );
+            assert_eq!(read_record(&journal.0).unwrap().unwrap().state, 1);
+            assert_eq!(
+                journal.consume_for_review(&plan, &root, &mut source, 1, &cancel),
+                Err(Failure::State)
+            );
+        }
+        BusyOperation::Revoke => {
+            assert_eq!(journal.revoke(1), Ok(()));
+            assert_eq!(read_record(&journal.0).unwrap().unwrap().state, 2);
+            assert_eq!(
+                journal.consume_for_review(&plan, &root, &mut source, 1, &cancel),
+                Err(Failure::State)
+            );
+        }
+    }
+    let committed = read_record(&journal.0).unwrap();
+    drop(journal);
+    assert_eq!(
+        read_record(
+            &Checkpoint::open(connect(&fixture.0, false), false)
+                .unwrap()
+                .0
+        )
+        .unwrap(),
+        committed
+    );
+    fixture.assert_parts(expected_part, &data);
+}
+
+#[test]
+fn commit_busy_after_checkpoint_update_rolls_back() {
+    failed_commit_busy_preserves_receipt(BusyOperation::Advance);
+}
+#[test]
+fn commit_busy_after_consume_update_returns_no_historical_evidence() {
+    failed_commit_busy_preserves_receipt(BusyOperation::Consume);
+}
+#[test]
+fn commit_busy_after_revoke_update_does_not_report_durable_revocation() {
+    failed_commit_busy_preserves_receipt(BusyOperation::Revoke);
+}
