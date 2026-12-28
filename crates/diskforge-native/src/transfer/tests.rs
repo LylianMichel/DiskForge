@@ -536,6 +536,94 @@ fn simulated_destination_disconnect_preserves_source_and_requires_new_copy() {
     assert_eq!(f.source_bytes(), data);
 }
 
+fn check_injected_publication_outcome(
+    fixture: &mut Fixture,
+    expect_ambiguous: bool,
+) -> (journal::TransferRecord, usize) {
+    let path = fixture.root.join("history.sqlite3");
+    let journal = journal::Journal::open(&path).unwrap();
+    let data = fixture.source_bytes();
+    let record = journal
+        .plan("source.bin", "out/source.bin", data.len() as u64)
+        .unwrap();
+    let publish_calls = std::cell::Cell::new(0);
+    let result = journal::execute_with_pause(
+        &journal,
+        record,
+        &mut fixture.source,
+        &fixture.dest,
+        "source.bin",
+        SPACE,
+        &CancellationToken::default(),
+        None,
+        |_, _, _| Ok(()),
+        |_| {},
+        |_, _, _| {
+            if expect_ambiguous {
+                Ok(())
+            } else {
+                Err(io::Error::from(io::ErrorKind::AlreadyExists))
+            }
+        },
+        |_, _, _| {
+            publish_calls.set(publish_calls.get() + 1);
+            Err(io::Error::other(journal::PublicationOutcomeUnknown))
+        },
+    )
+    .unwrap();
+    drop(journal);
+    let reopened = journal::Journal::open(&path).unwrap();
+    let recorded = reopened.get(result.id).unwrap();
+    assert_eq!(recorded.status, result.status);
+    assert_eq!(recorded.error, result.error);
+    assert_eq!(recorded.sha256, result.sha256);
+    assert_eq!(recorded.partial_name, result.partial_name);
+    assert_eq!(recorded.copied_bytes, data.len() as u64);
+    let part = recorded.partial_name.as_deref().unwrap();
+    assert_eq!(fixture.dest_names(), [part]);
+    assert_eq!(fixture.dest.read(part).unwrap(), data);
+    assert_eq!(fixture.source_bytes(), data);
+    let rows = reports::recent_reports(&path).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].restore_candidate);
+    (recorded, publish_calls.get())
+}
+
+#[test]
+fn indeterminate_publication_reopens_for_manual_review() {
+    // Preserve the exclusively created QA fixture so that neither test nor
+    // worker deletes or renames the files under observation.
+    let mut fixture = std::mem::ManuallyDrop::new(Fixture::new(b"publication QA"));
+    let (row, publish_calls) = check_injected_publication_outcome(&mut fixture, true);
+    assert_eq!(publish_calls, 1);
+    assert_eq!(row.status, "verified");
+    assert!(row.error.unwrap().contains("Publication incertaine"));
+    let snapshots =
+        operations::recent_operation_observations(&fixture.root.join("history.sqlite3")).unwrap();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(
+        snapshots[0].status,
+        operations::OperationStatus::NeedsReview
+    );
+    assert!(snapshots[0].manual_review_required);
+}
+
+#[test]
+fn certain_refusal_before_publication_stays_distinct() {
+    let mut fixture = std::mem::ManuallyDrop::new(Fixture::new(b"publication QA"));
+    let (row, publish_calls) = check_injected_publication_outcome(&mut fixture, false);
+    assert_eq!(publish_calls, 0);
+    assert_eq!(row.status, "verified_unpublished");
+    assert!(row.error.unwrap().contains("AlreadyExists"));
+    let snapshots =
+        operations::recent_operation_observations(&fixture.root.join("history.sqlite3")).unwrap();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(
+        snapshots[0].status,
+        operations::OperationStatus::VerifiedUnpublished
+    );
+}
+
 #[test]
 fn disconnected_destination_at_publication_is_journaled_and_source_is_preserved() {
     use super::journal::{execute_with_publisher, Journal};

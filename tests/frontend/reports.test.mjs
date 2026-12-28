@@ -18,6 +18,7 @@ test("reports: explicit selection, cancellable export, recovery gate and honest 
   const rows = [
     { ...base, id: 8, status: "published", restore_candidate: true },
     { ...base, id: 7, status: "verified_unpublished", restore_candidate: false },
+    { ...base, id: 6, status: "verified", restore_candidate: false },
   ];
   const api = {
     listReports: async () => rows,
@@ -41,10 +42,10 @@ test("reports: explicit selection, cancellable export, recovery gate and honest 
     await act(async () => root.render(React.createElement(NativeReports, { api })));
     assert.equal(button("Exporter JSON").disabled, true, "sélection explicite obligatoire");
     await click(button("Non confirmés"));
-    assert.equal(document.querySelectorAll("[data-report-row]").length, 1);
-    assert.ok(button("RPT-0007")); assert.equal(button("RPT-0008"), undefined);
-    await click(button("Tous (2)"));
     assert.equal(document.querySelectorAll("[data-report-row]").length, 2);
+    assert.ok(button("RPT-0007")); assert.equal(button("RPT-0008"), undefined);
+    await click(button("Tous (3)"));
+    assert.equal(document.querySelectorAll("[data-report-row]").length, 3);
     await click(button("RPT-0007"));
     assert.equal(button("Vérifier et restaurer").disabled, true, "publication non confirmée");
     await click(button("RPT-0008"));
@@ -82,7 +83,15 @@ test("reports: explicit selection, cancellable export, recovery gate and honest 
     assert.ok(document.querySelector("h1").textContent.includes("Rapports et restauration"));
     assert.equal(document.querySelector('nav a[aria-current="page"]').getAttribute("href"), "#/rapports");
     assert.ok(document.querySelector("header").textContent.includes("Données natives"));
-    assert.equal(document.querySelectorAll("[data-report-row]").length, 2);
+    assert.equal(document.querySelectorAll("[data-report-row]").length, 3);
+    await click(button("RPT-0006"));
+    const uncertain = document.querySelector('[data-report-row="6"]');
+    const refused = document.querySelector('[data-report-row="7"]');
+    assert.equal(button("Vérifier et restaurer").disabled, true);
+    assert.equal(restoreCalls, 3, "publication indéterminée sans relance ni restauration");
+    assert.match(uncertain.textContent, /Contenu vérifié, publication non confirmée/);
+    assert.doesNotMatch(uncertain.textContent, /publication refusée|copie publiée/i);
+    assert.match(refused.textContent, /Publication refusée/);
     await act(async () => root.render(React.createElement(App, { key: "app-demo", adapter: null })));
     assert.ok(document.querySelector("header").textContent.includes("Données fictives"));
     assert.equal(button("Exporter JSON").disabled, true);
