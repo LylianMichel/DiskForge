@@ -15,8 +15,9 @@
 //! Updates must leave conflicts and interrupted commits denied until the
 //! owner can reconcile both records. A restored witness defeats this model.
 //! Here witness survival is simulated in memory. Reopen checks are sequential
-//! on fixture files; durable witnesses, concurrent revocation, native
-//! authentication and authorization remain outside this fixture.
+//! on fixture files. A separate two-process test checks revocation between
+//! synthetic claim proof and CAS; durable witnesses, native authentication
+//! and authorization remain outside this fixture.
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::{
@@ -303,6 +304,16 @@ fn claim(
     observed: &Row,
     confirmed: bool,
 ) -> Result<Row, Refusal> {
+    claim_with_proof_barrier(db, root, observed, confirmed, |_| {})
+}
+
+fn claim_with_proof_barrier(
+    db: &mut Connection,
+    root: &Path,
+    observed: &Row,
+    confirmed: bool,
+    after_proof: impl FnOnce(&Result<(), Refusal>),
+) -> Result<Row, Refusal> {
     // Fixture synthetic owner decision only. Exact challenge is consumed,
     // including failed fresh consent or local rehash; no actual authority.
     if observed.revoked != 0 || observed.phase != 1 || read(db) != *observed {
@@ -322,6 +333,9 @@ fn claim(
     } else {
         Ok(())
     };
+    // Test-only synchronization seam: independently verified local proof
+    // has completed, but the exact observed owner CAS has not started yet.
+    after_proof(&result);
     let next = Row {
         fence: observed.fence.checked_add(1).ok_or(Refusal::Stale)?,
         phase: if result.is_ok() { 2 } else { 0 },
@@ -438,6 +452,11 @@ impl ChildGuard {
     fn go(&mut self) {
         self.child.stdin.take().unwrap().write_all(b"go\n").unwrap();
     }
+    fn go_keep_pipe(&mut self) {
+        let stdin = self.child.stdin.as_mut().unwrap();
+        stdin.write_all(b"go\n").unwrap();
+        stdin.flush().unwrap();
+    }
     fn killed(&mut self) {
         assert!(self.child.try_wait().unwrap().is_none());
         self.child.kill().unwrap();
@@ -473,12 +492,12 @@ fn fixture_owner_child() {
     let mode = std::env::var(MODE).unwrap();
     assert!(matches!(
         mode.as_str(),
-        "race" | "before-commit" | "after-commit"
+        "race" | "before-commit" | "after-commit" | "revoke-after-proof"
     ));
     let root = child_root();
     let mut db = connect(&root);
     let observed = read(&db);
-    if mode == "race" {
+    if matches!(mode.as_str(), "race" | "revoke-after-proof") {
         assert_eq!((observed.phase, observed.revoked), (1, 0));
         marker(&format!(
             "ready-{}-{}-{}",
@@ -490,6 +509,20 @@ fn fixture_owner_child() {
     let mut command = String::new();
     std::io::stdin().read_line(&mut command).unwrap();
     assert_eq!(command.trim(), "go");
+    if mode == "revoke-after-proof" {
+        // Reach the real proof/CAS boundary inside the same claim helper.
+        let result = claim_with_proof_barrier(&mut db, &root, &observed, true, |proof| {
+            assert_eq!(proof, &Ok(()));
+            marker("proof-ready");
+            let mut resume = String::new();
+            std::io::stdin().read_line(&mut resume).unwrap();
+            assert_eq!(resume.trim(), "go");
+        });
+        // SQLite BUSY or a panic is not the expected business refusal.
+        assert_eq!(result, Err(Refusal::Stale));
+        marker("revoked-stale");
+        return;
+    }
     if mode == "race" {
         // This is the actual fixture claim path (rehash, consent, exact
         // challenged state and transactional CAS), not two new challenges.
@@ -798,4 +831,58 @@ fn p14_024_owner_reopen_refuses_restored_pre_revocation_image() {
     );
     assert_eq!(fs::read(&owner).unwrap(), old_owner);
     assert_eq!(fx.snapshot_receiver(), saved);
+}
+
+#[test]
+fn p14_024_durable_owner_revocation_after_proof_before_claim_cas() {
+    let fx = Fixture::new();
+    let mut db = connect(&fx.0);
+    let challenged = challenge(&mut db).unwrap();
+    drop(db);
+    let receiver_before = fx.snapshot_receiver();
+    let mut child = ChildGuard::spawn(&fx, "revoke-after-proof");
+    let ready = format!(
+        "ready-{}-{}-{}",
+        challenged.generation, challenged.fence, challenged.phase
+    );
+    child.receive(&[ready.as_str()]);
+    child.go_keep_pipe();
+    child.receive(&["proof-ready"]);
+
+    // The independently running child observed this exact challenged row
+    // and completed its synthetic consent + receiver rehash. Only now
+    // does the parent commit revocation in its own SQLite transaction.
+    let mut db = connect(&fx.0);
+    assert_eq!(read(&db), challenged);
+    let revoked = Row {
+        fence: challenged.fence.checked_add(1).unwrap(),
+        phase: 0,
+        revoked: 1,
+        ..challenged.clone()
+    };
+    assert!(commit_cas(&mut db, &challenged, &revoked));
+    drop(db);
+    assert_eq!(read(&connect(&fx.0)), revoked);
+    let owner_path = fx.0.join("owner/anchor.sqlite3");
+    let owner_after_revocation = fs::read(&owner_path).unwrap();
+    assert_eq!(fx.snapshot_receiver(), receiver_before);
+
+    // Child resumes after the durable revocation and must lose exact CAS,
+    // not acquire a permit or rewrite the receiver. Its IPC is a fixture
+    // stdin/stdout barrier, never a transport or actual authorization.
+    child.go();
+    child.receive(&["revoked-stale"]);
+    child.finished();
+    assert_eq!(fs::read(&owner_path).unwrap(), owner_after_revocation);
+    assert_eq!(fx.snapshot_receiver(), receiver_before);
+
+    let mut db = connect(&fx.0);
+    assert_eq!(read(&db), revoked);
+    assert!(challenge(&mut db).is_none());
+    assert_eq!(
+        claim(&mut db, &fx.0, &challenged, true),
+        Err(Refusal::Stale)
+    );
+    assert_eq!(read(&db), revoked);
+    assert_eq!(fx.snapshot_receiver(), receiver_before);
 }
