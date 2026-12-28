@@ -441,6 +441,23 @@ impl NativeFileForgeState {
         crate::fileforge::edits::owner_thread_is_current(handle)
     }
 
+    /// Native-only neutral invitation, no source or catalogue input.
+    #[cfg(windows)]
+    #[doc(hidden)]
+    pub fn invite_txt_choice_on_owner_thread(handle: usize) -> bool {
+        crate::fileforge::edits::invite_txt_choice_on_owner_thread(handle)
+    }
+
+    /// Native-only private menu; must consume this same snapshot afterward.
+    #[cfg(windows)]
+    #[doc(hidden)]
+    pub fn pick_txt_index_on_owner_thread(
+        handle: usize,
+        choices: &NativeTxtChoices,
+    ) -> Option<usize> {
+        crate::fileforge::edits::pick_txt_index_on_owner_thread(handle, choices)
+    }
+
     /// Internal desktop bridge. The input is consumed; a serde EntryReference
     /// is insufficient. The compiled native gate still returns only refusal.
     #[cfg(windows)]
