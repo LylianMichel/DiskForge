@@ -12,7 +12,10 @@ mod signer_state_contract;
 #[cfg(test)]
 mod trusted_reader_policy;
 mod txt_consent;
-pub(crate) use txt_consent::{owner_thread_is_current, run_from_desktop};
+pub(crate) use txt_consent::{
+    invite_txt_choice_on_owner_thread, owner_thread_is_current, pick_txt_index_on_owner_thread,
+    run_from_desktop,
+};
 
 use super::*;
 use diskforge_domain::fileforge::open_policy::{
