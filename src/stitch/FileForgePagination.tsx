@@ -201,7 +201,7 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
             </td>
             <td className="fileforge-list-wide-meta p-gutter-sm [overflow-wrap:anywhere]">{kind}</td>
             <td className="fileforge-list-wide-meta p-gutter-sm font-mono [overflow-wrap:anywhere]">{size}</td>
-            <td className="p-gutter-sm"><div className="flex flex-wrap gap-gutter-xs"><button type="button" data-fileforge-details={item.entry_ref.id} aria-pressed={isSelected} className={button} disabled={!activeDetails} aria-label={"Métadonnées de l’entrée "+item.entry_ref.id} onClick={()=>inspect(item.entry_ref)}>Détails</button>{secondaryActions(item)}</div></td>
+            <td className="p-gutter-sm"><div className="flex flex-wrap gap-gutter-xs"><button type="button" data-fileforge-details={item.entry_ref.id} aria-pressed={isSelected} className={button} disabled={!activeDetails} aria-label={"Détails de l’entrée "+item.display_path} onClick={()=>inspect(item.entry_ref)}>Détails</button>{secondaryActions(item)}</div></td>
           </tr>;
         })}</tbody>
       </table></div>}

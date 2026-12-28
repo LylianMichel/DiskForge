@@ -112,3 +112,19 @@ l'affichage sur la machine cible restent à compiler et vérifier.
   Un candidat limité doit d'abord être autorisé et validé ; pas de
   candidature, signature, tag ou publication automatique. La signature
   du setup ne remplace pas celle du lecteur dédié (#100).
+
+## Contrat documentaire d’un futur artefact distribué (#41, #43)
+
+Relevé de `dev` `46d54ac46dccc245df22c66ed881cbf1c14f1f3f`, après intégration du choix GPL-3.0-only (#619). La [CI de la PR #619](https://github.com/LylianMichel/DiskForge/actions/runs/52299145366) et la [CI du commit intégré](https://github.com/LylianMichel/DiskForge/actions/runs/52301928715) ont réussi les vérifications frontend/domaine Linux et la compilation Tauri Windows ARM64. Ces exécutions ne valident pas le packaging NSIS, l’extraction du contenu ou une installation propre.
+
+Le workflow [package-windows.yml](../.github/workflows/package-windows.yml) conserve ses deux inventaires QA : `package-candidate/` (setup NSIS, `build-info.json`, `SHA256SUMS.txt`) et `portable-candidate/` (`diskforge.exe`, `build-info.json`, `SHA256SUMS.txt`). Le `LICENSE` de la racine et les notices de tiers ne figurent pas dans ces inventaires ; ni `bundle.license`, `bundle.licenseFile` ni `bundle.resources` n'est explicite dans [tauri.conf.json](../src-tauri/tauri.conf.json). Ces constatations portent sur la configuration et le contrat QA, pas sur le contenu effectivement extrait du setup, ni sur une distribution autorisée.
+
+Avant une diffusion de binaire, préparer pour chacun des artefacts x64 et ARM64 un dossier de livraison distinct des candidats CI :
+
+- Identifiant du candidat (commit/arbre, run/architecture) et SHA-256 de chaque fichier final, après éventuelle signature ; inventaire réellement observé de la livraison, pas seulement la liste des locks.
+- Copie intégrale GPLv3, notices et textes de licence des composants réellement redistribués ; vérifier leur présence et leur lisibilité dans le paquet ou son dossier de téléchargement, conserver les mentions et conditions propres aux tiers. Les noms/versions, origine, licence retenue lorsqu’alternative, justification d’inclusion et emplacement de la notice sont à consigner. L’inventaire Rust incomplet reste bloquant.
+- Accès gratuit et équivalent au code source correspondant exactement au binaire proposé, avec scripts/configuration et informations nécessaires à sa construction/installation, sous réserve des exceptions applicables ; publier le lien/empreinte du source correspondant à côté du téléchargement du binaire. Ne pas substituer une branche mutable ou un simple lien générique au candidat correspondant ([GPLv3 §§1, 4–6](https://www.gnu.org/licenses/gpl-3.0.html)).
+- Identifier le mode WebView2 effectivement retenu et ce qui est embarqué ou téléchargé depuis Microsoft ; aucune option `webviewInstallMode` n’est explicite dans les configurations actuelles. La documentation Tauri décrit un bootstrapper téléchargé par défaut ; le comportement réel et les conditions propres aux composants redistribués restent à vérifier ([Tauri](https://v2.tauri.app/distribute/windows-installer/), [Microsoft](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)). Ne pas annoncer un installateur autonome/hors ligne sans preuve.
+- Verrouiller le dossier de livraison à la liste exacte des fichiers vérifiés, sans secrets, logs privés, captures ni données personnelles. Confirmer contenu, signature, installation/désinstallation/persistance sur le même candidat et obtenir le GO de release ; ne pas modifier ou signer les anciens artefacts QA pour satisfaire rétroactivement ces critères.
+
+Statut au relevé : inventaire de distribution finale et notices complètes NON VALIDÉS ; source correspondante pour un binaire final NON PRODUITE ; installateur final/signature NON VALIDÉS. Le choix de licence source ne permet pas de clôturer #41/#43 ou de publier un binaire.
