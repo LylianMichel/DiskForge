@@ -3,7 +3,10 @@
 Moteur indépendant RateLimiter::admit(peer, class), à appeler avant
 Argon2/lecture/transfer à la frontière de transport. Fenêtre fixe
 monotone 60 s : Authentication 6/peer, 30 global ; Content 120/peer,
-1024 global. 256 buckets maximum, aucune éviction active pour accepter
+1024 global. 256 buckets maximum, dont au plus 196 pour Content. La réserve
+de 60 entrées Authentication couvre le chevauchement des fenêtres de pairs
+avec deux fenêtres globales de 30 requêtes chacune. Cette réserve ne relève
+aucun quota. Aucune éviction active pour accepter
 un nouvel alias, IPv4 mapped normalisé, IPv6 agrégé /64, expiration
 et rollback horloge refusé. Peer dérivé du socket de confiance,
 jamais X-Forwarded-For fourni par un client. Refus génériques et

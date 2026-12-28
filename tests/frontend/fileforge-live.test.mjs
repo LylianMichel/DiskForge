@@ -111,3 +111,50 @@ test("Saut réel de vue: cartographie, résultats et doublons transmettent uniqu
     assert.equal(calls.length,3);
   }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
 });
+
+test("Selection received after FileForge unmount closes only its root",async()=>{
+  const dom=new JSDOM("<div id='root'></div>",{url:"http://localhost/#/explorateur"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])
+    Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  const root=createRoot(document.getElementById("root"));
+  let finishSelection,finishClose;
+  const closes=[],reads=[];
+  const adapter=(name,choose,close)=>({
+    listVolumes:async()=>[],
+    fileForgeApi:{
+      choose,close,
+      list:async request=>{reads.push([name,request.root_id]);return {offset:request.offset,total:0,items:[]};},
+      breadcrumb:async()=>[{label:"Racine",entry_ref:null}],
+    },
+  });
+  const former=adapter("former",()=>new Promise(resolve=>{finishSelection=resolve;}),id=>{
+    closes.push(["former",id]);
+    return new Promise(resolve=>{finishClose=resolve;});
+  });
+  const current=adapter("current",async()=>({root_id:"root-202",initial_parent:null}),async id=>{
+    closes.push(["current",id]);
+  });
+  const picker=()=>[...document.querySelectorAll("button")].find(b=>b.textContent.includes("Choisir la racine FileForge"));
+  try{
+    const {default:App}=await server.ssrLoadModule("/src/App.tsx");
+    const render=value=>act(async()=>root.render(React.createElement(App,{adapter:value,key:value===former?"former":"current"})));
+    await render(former);
+    await act(async()=>picker().click());
+    assert.equal(typeof finishSelection,"function");
+    await render(current);
+    await act(async()=>finishSelection({root_id:"root-201",initial_parent:null}));
+    assert.deepEqual(closes,[["former","root-201"]]);
+    assert.deepEqual(reads,[]);
+    assert.equal(picker().disabled,false);
+    await act(async()=>picker().click());
+    await act(async()=>finishClose());
+    assert.deepEqual(reads,[["current","root-202"]]);
+    assert.deepEqual(closes,[["former","root-201"]]);
+  }finally{
+    await act(async()=>root.unmount());
+    await server.close();
+    dom.window.close();
+  }
+});
