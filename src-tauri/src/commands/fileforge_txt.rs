@@ -1,4 +1,4 @@
-//! Dormant dedicated TXT consent command. It never returns file content,
+//! Dormant internal TXT consent bridge, never exposed as IPC. It never returns file content,
 //! filesystem paths, handler commands, or authority to open anything.
 #[path = "fileforge_txt_owner.rs"]
 mod owner;
@@ -44,7 +44,6 @@ impl Drop for Invocation {
     }
 }
 
-#[tauri::command]
 pub(crate) async fn fileforge_confirm_txt_source(
     window: WebviewWindow,
     reference: EntryReference,

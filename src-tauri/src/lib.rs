@@ -146,8 +146,6 @@ pub fn run() {
             commands::volume_browse::fileforge_volume_breadcrumb,
             commands::volume_browse::fileforge_volume_close,
             commands::fileforge_edits::fileforge_edit_native,
-            #[cfg(windows)]
-            commands::fileforge_txt::fileforge_confirm_txt_source,
             #[cfg(all(windows, feature = "homecloud-native"))]
             commands::homecloud::homecloud_session_snapshot,
             #[cfg(all(windows, feature = "homecloud-native"))]
