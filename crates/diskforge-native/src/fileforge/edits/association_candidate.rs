@@ -12,7 +12,7 @@ mod signer_state_contract;
 #[cfg(test)]
 mod trusted_reader_policy;
 mod txt_consent;
-pub(crate) use txt_consent::run_from_desktop;
+pub(crate) use txt_consent::{owner_thread_is_current, run_from_desktop};
 
 use super::*;
 use diskforge_domain::fileforge::open_policy::{
@@ -22,7 +22,7 @@ use diskforge_domain::fileforge::open_policy::{
 use std::io::Read;
 use windows_sys::Win32::Storage::FileSystem::FILE_READ_DATA;
 
-const MAX_TEXT_BYTES: u64 = 256 * 1024;
+const MAX_TEXT_BYTES: u64 = crate::fileforge::MAX_TXT_BYTES;
 type Refusal = &'static str;
 
 fn locked_parents(

@@ -1,6 +1,6 @@
 //! Dedicated, dormant consent for a bounded TXT read. No runtime caller.
 use super::*;
-use crate::fileforge_live::{EntryReference, NativeFileForgeState};
+use crate::fileforge_live::{NativeFileForgeState, NativeTxtSelection};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
     Foundation::HWND,
@@ -27,6 +27,35 @@ trait TxtOwner {
     fn confirm_read(&self, owner: OwnerStamp, name: &str, size: u64) -> bool;
 }
 
+fn native_owner_stamp(hwnd: HWND, generation: u64) -> Option<OwnerStamp> {
+    if hwnd.is_null() || generation == 0 {
+        return None;
+    }
+    let mut process = 0;
+    // SAFETY: the native host supplies the HWND; the PID output is local.
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut process) };
+    if thread == 0
+        || process != unsafe { GetCurrentProcessId() }
+        || thread != unsafe { GetCurrentThreadId() }
+        || unsafe { IsWindowVisible(hwnd) } == 0
+        || unsafe { GetForegroundWindow() } != hwnd
+    {
+        return None;
+    }
+    Some(OwnerStamp {
+        window: hwnd as usize,
+        process,
+        thread,
+        generation,
+    })
+}
+
+// Read-only native HWND verification for the future native selector. Not a
+// consent or authority; the existing checks are repeated for the modal.
+pub(crate) fn owner_thread_is_current(handle: usize) -> bool {
+    native_owner_stamp(handle as HWND, 1).is_some()
+}
+
 // No caller supplies this callback today. A future native host must obtain
 // the HWND and a fresh document generation from its trusted lifecycle, on
 // the owning UI thread. Both are sampled again after the modal.
@@ -34,26 +63,7 @@ struct NativeTxtOwner<F>(F);
 impl<F: Fn() -> Option<(HWND, u64)>> TxtOwner for NativeTxtOwner<F> {
     fn current(&self) -> Option<OwnerStamp> {
         let (hwnd, generation) = (self.0)()?;
-        if hwnd.is_null() || generation == 0 {
-            return None;
-        }
-        let mut process = 0;
-        // SAFETY: the native host supplies the HWND; the PID output is local.
-        let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut process) };
-        if thread == 0
-            || process != unsafe { GetCurrentProcessId() }
-            || thread != unsafe { GetCurrentThreadId() }
-            || unsafe { IsWindowVisible(hwnd) } == 0
-            || unsafe { GetForegroundWindow() } != hwnd
-        {
-            return None;
-        }
-        Some(OwnerStamp {
-            window: hwnd as usize,
-            process,
-            thread,
-            generation,
-        })
+        native_owner_stamp(hwnd, generation)
     }
 
     fn confirm_read(&self, owner: OwnerStamp, name: &str, size: u64) -> bool {
@@ -91,17 +101,16 @@ struct TxtConsent {
 
 fn request_consent(
     state: &NativeFileForgeState,
-    reference: &EntryReference,
+    selection: &NativeTxtSelection,
     owner: &impl TxtOwner,
 ) -> Result<TxtConsent, Refusal> {
     let stamp = owner.current().ok_or("owner unavailable")?;
     let expires = Instant::now()
         .checked_add(TXT_CONSENT_LIFETIME)
         .ok_or("consent expired")?;
-    let entry = reference.domain().map_err(|_| "entry unavailable")?;
     let source = state
-        .with_catalog(&reference.root_id, |catalog| {
-            Ok(prepare_txt(catalog, &entry))
+        .with_txt_selection(selection, |catalog| {
+            Ok(prepare_txt(catalog, selection.entry()))
         })
         .map_err(|_| "entry unavailable")??;
     // No catalogue/session mutex is held while the modal pumps messages.
@@ -123,17 +132,19 @@ fn request_consent(
 
 fn consume_consent(
     state: &NativeFileForgeState,
-    reference: &EntryReference,
+    selection: &NativeTxtSelection,
     owner: &impl TxtOwner,
     slot: &mut Option<TxtConsent>,
 ) -> Result<OpenPreflight, Refusal> {
     let consent = slot.take().ok_or("consent consumed")?;
-    let entry = reference.domain().map_err(|_| "entry unavailable")?;
-    if consent.source.selection.entry != entry {
+    if &consent.source.selection.entry != selection.entry() {
         return Err("entry changed");
     }
+    if owner.current() != Some(consent.owner) || Instant::now() >= consent.expires {
+        return Err("owner changed or consent expired");
+    }
     state
-        .with_catalog(&reference.root_id, |catalog| {
+        .with_txt_selection(selection, |catalog| {
             if owner.current() != Some(consent.owner) || Instant::now() >= consent.expires {
                 return Ok(Err("owner changed or consent expired"));
             }
@@ -144,34 +155,34 @@ fn consume_consent(
 
 fn service(
     state: &NativeFileForgeState,
-    reference: &EntryReference,
+    selection: &NativeTxtSelection,
     owner: &impl TxtOwner,
 ) -> Result<OpenPreflight, Refusal> {
-    let mut consent = Some(request_consent(state, reference, owner)?);
-    consume_consent(state, reference, owner, &mut consent)
+    let mut consent = Some(request_consent(state, selection, owner)?);
+    consume_consent(state, selection, owner, &mut consent)
 }
 
 fn native_candidate(
     state: &NativeFileForgeState,
-    reference: &EntryReference,
+    selection: &NativeTxtSelection,
     owner: &NativeTxtOwner<impl Fn() -> Option<(HWND, u64)>>,
 ) -> Result<OpenPreflight, Refusal> {
     if !TXT_CONSENT_RUNTIME_ALLOWED {
         return Err("TXT consent unavailable");
     }
-    service(state, reference, owner)
+    service(state, selection, owner)
 }
 
 // Rust-only bridge for a trusted desktop host. The gate is checked before
 // reading the reference, sampling ownership, or calling the modal.
 pub(crate) fn run_from_desktop(
     state: &NativeFileForgeState,
-    reference: &EntryReference,
+    selection: NativeTxtSelection,
     current_owner: impl Fn() -> Option<(usize, u64)>,
 ) -> &'static str {
     let owner =
         NativeTxtOwner(|| current_owner().map(|(handle, generation)| (handle as HWND, generation)));
-    match native_candidate(state, reference, &owner) {
+    match native_candidate(state, &selection, &owner) {
         Ok(OpenPreflight::BlockedUntilNativeAssociationProof) => "txt_verified_open_blocked",
         Err("TXT consent unavailable") => "txt_consent_unavailable",
         Err("cancelled") => "txt_consent_declined",
@@ -205,30 +216,26 @@ mod tests {
             fs::write(path.join("other.txt"), b"another TXT").unwrap();
             Self(path)
         }
-        fn select(&self, state: &NativeFileForgeState) -> (EntryReference, EntryReference) {
+        fn select(&self, state: &NativeFileForgeState) -> NativeTxtSelection {
             let selection = state
                 .begin_selection()
                 .unwrap()
                 .finish(&self.0, None, &crate::NativeScanState::default())
                 .unwrap();
-            let items = state
+            state
                 .list(PageRequest {
                     root_id: selection.root_id,
                     parent: None,
                     offset: 0,
                     limit: 10,
                 })
-                .unwrap()
-                .items;
-            let entry = |name: &str| {
-                items
-                    .iter()
-                    .find(|item| item.display_path.ends_with(name))
-                    .unwrap()
-                    .entry_ref
-                    .clone()
-            };
-            (entry("source.txt"), entry("other.txt"))
+                .unwrap();
+            let choices = state.observed_txt_choices().unwrap();
+            let index = choices
+                .labels()
+                .position(|(name, _)| name == "source.txt")
+                .unwrap();
+            state.select_observed_txt(choices, index).unwrap()
         }
     }
     impl Drop for Fixture {
@@ -264,7 +271,9 @@ mod tests {
     fn txt_consent_exact_entry_reads_once_and_stays_blocked() {
         let fixture = Fixture::new();
         let state = NativeFileForgeState::default();
-        let (source, other) = fixture.select(&state);
+        let source = fixture.select(&state);
+        let foreign = NativeFileForgeState::default();
+        let other = fixture.select(&foreign);
         let owner = FakeOwner {
             generation: Cell::new(1),
             dialogue: || READ_ATTEMPTS.with(|count| assert_eq!(count.get(), 0)),
@@ -291,7 +300,7 @@ mod tests {
     fn txt_consent_late_owner_expiry_and_reselection_refuse_before_read() {
         let fixture = Fixture::new();
         let state = NativeFileForgeState::default();
-        let (source, _) = fixture.select(&state);
+        let source = fixture.select(&state);
         let owner = FakeOwner {
             generation: Cell::new(1),
             dialogue: || {},
@@ -323,14 +332,25 @@ mod tests {
     }
 
     #[test]
-    fn txt_consent_desktop_bridge_is_closed_before_owner_lookup() {
+    fn txt_consent_cancelled_reselection_revokes_same_root_before_read() {
+        let fixture = Fixture::new();
         let state = NativeFileForgeState::default();
-        let reference = EntryReference {
-            root_id: String::new(),
-            id: String::new(),
+        let source = fixture.select(&state);
+        let owner = FakeOwner {
+            generation: Cell::new(1),
+            dialogue: || drop(state.begin_selection().unwrap()),
         };
+        assert_eq!(service(&state, &source, &owner), Err("entry unavailable"));
+        READ_ATTEMPTS.with(|count| assert_eq!(count.get(), 0));
+    }
+
+    #[test]
+    fn txt_consent_desktop_bridge_is_closed_before_owner_lookup() {
+        let fixture = Fixture::new();
+        let state = NativeFileForgeState::default();
+        let selection = fixture.select(&state);
         assert_eq!(
-            state.confirm_txt_source_on_owner_thread(&reference, || panic!("guard must run first")),
+            state.confirm_txt_source_on_owner_thread(selection, || panic!("guard must run first")),
             "txt_consent_unavailable"
         );
     }
@@ -352,7 +372,7 @@ mod tests {
         }
         let fixture = Fixture::new();
         let state = NativeFileForgeState::default();
-        let (source, _) = fixture.select(&state);
+        let source = fixture.select(&state);
         let native = NativeTxtOwner(|| panic!("the guarded path must not query native ownership"));
         assert_eq!(
             native_candidate(&state, &source, &native),
