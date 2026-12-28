@@ -10,11 +10,12 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
-use tauri::{State, Url, WebviewWindow};
+use tauri::{AppHandle, Manager, Url, WebviewWindow};
 
 // Keep closed until the exact Tauri/WebView2 callback ordering and owner
 // identity are exercised with a dedicated interactive QA authorization.
 pub(crate) const TXT_COMMAND_ALLOWED: bool = false;
+pub(crate) const TXT_MENU_SIGNAL_ID: &str = "fileforge-txt-invitation";
 
 fn trusted_document(label: &str, url: &Url) -> bool {
     label == "main"
@@ -50,76 +51,161 @@ impl Drop for Invocation {
 // by the native host, on its UI thread, before calling this function.
 pub(crate) struct NativeTxtOwnerChoices {
     window: WebviewWindow,
+    owner_handle: usize,
     lease: owner::TxtOwnerLease,
     choices: diskforge_native::fileforge_live::NativeTxtChoices,
 }
 pub(crate) struct NativeTxtOwnerSelection {
     window: WebviewWindow,
+    owner_handle: usize,
     lease: owner::TxtOwnerLease,
     selection: NativeTxtSelection,
 }
 
-fn current_choice_owner(window: &WebviewWindow, lease: &owner::TxtOwnerLease) -> Option<u64> {
+fn current_choice_owner(
+    window: &WebviewWindow,
+    lease: &owner::TxtOwnerLease,
+    owner_handle: usize,
+) -> Option<u64> {
     let url = window.url().ok()?;
-    let hwnd = window.hwnd().ok()?;
-    if !NativeFileForgeState::txt_owner_window_current(hwnd.0 as usize) {
+    let hwnd = window.hwnd().ok()?.0 as usize;
+    if hwnd != owner_handle || !NativeFileForgeState::txt_owner_window_current(hwnd) {
         return None;
     }
     lease.current(window.label(), trusted_document(window.label(), &url))
 }
 
-pub(crate) fn begin_native_txt_choice(
+fn begin_native_txt_choice(
     window: WebviewWindow,
     catalogue: &NativeFileForgeState,
-    owner: &TxtOwnerState,
+    lease: owner::TxtOwnerLease,
+    owner_handle: usize,
 ) -> Result<NativeTxtOwnerChoices, String> {
     if !TXT_COMMAND_ALLOWED {
         return Err("txt_consent_unavailable".into());
     }
-    let url = window.url().map_err(|_| "txt_owner_refused")?;
-    let lease = owner
-        .begin(window.label(), trusted_document(window.label(), &url))
-        .ok_or("txt_owner_refused")?;
-    current_choice_owner(&window, &lease).ok_or("txt_owner_refused")?;
+    current_choice_owner(&window, &lease, owner_handle).ok_or("txt_owner_refused")?;
     let choices = catalogue.observed_txt_choices()?;
-    current_choice_owner(&window, &lease).ok_or("txt_owner_refused")?;
+    current_choice_owner(&window, &lease, owner_handle).ok_or("txt_owner_refused")?;
     Ok(NativeTxtOwnerChoices {
         window,
+        owner_handle,
         lease,
         choices,
     })
 }
 
 impl NativeTxtOwnerChoices {
-    pub(crate) fn labels(&self) -> impl Iterator<Item = (&str, u64)> {
-        self.choices.labels()
+    fn private_menu_index(&self) -> Option<usize> {
+        current_choice_owner(&self.window, &self.lease, self.owner_handle)?;
+        let index =
+            NativeFileForgeState::pick_txt_index_on_owner_thread(self.owner_handle, &self.choices)?;
+        current_choice_owner(&self.window, &self.lease, self.owner_handle)?;
+        Some(index)
     }
 
-    pub(crate) fn select(
-        self,
-        catalogue: &NativeFileForgeState,
-        index: usize,
-    ) -> Result<NativeTxtOwnerSelection, String> {
-        current_choice_owner(&self.window, &self.lease).ok_or("txt_owner_refused")?;
+    fn select(self, catalogue: &NativeFileForgeState) -> Result<NativeTxtOwnerSelection, String> {
+        let index = self.private_menu_index().ok_or("txt_choice_refused")?;
+        current_choice_owner(&self.window, &self.lease, self.owner_handle)
+            .ok_or("txt_owner_refused")?;
         let selection = catalogue.select_observed_txt(self.choices, index)?;
-        current_choice_owner(&self.window, &self.lease).ok_or("txt_owner_refused")?;
+        current_choice_owner(&self.window, &self.lease, self.owner_handle)
+            .ok_or("txt_owner_refused")?;
         Ok(NativeTxtOwnerSelection {
             window: self.window,
+            owner_handle: self.owner_handle,
             lease: self.lease,
             selection,
         })
     }
 }
 
+fn current_offer_owner(window: &WebviewWindow, offer: &owner::TxtOwnerOffer) -> Option<usize> {
+    let url = window.url().ok()?;
+    let hwnd = window.hwnd().ok()?.0 as usize;
+    (offer.current(window.label(), trusted_document(window.label(), &url))
+        && NativeFileForgeState::txt_owner_window_current(hwnd))
+    .then_some(hwnd)
+}
+
+// This is the single transition to catalogue lookup and selection. The
+// callback is never invoked by a signal, refusal or invalidated invitation.
+fn after_native_invitation<T>(
+    offer: owner::TxtOwnerOffer,
+    accepted: bool,
+    label: &str,
+    trusted: bool,
+    next: impl FnOnce(owner::TxtOwnerLease) -> T,
+) -> Option<T> {
+    offer.accept(accepted, label, trusted).map(next)
+}
+
+// Tauri menu events are global (another window/tray may emit the same ID).
+// This only reserves a neutral invitation; it is not proof of origin,
+// consent, a selected reference or authority to access a catalogue.
+pub(crate) fn menu_signal(app: &AppHandle) {
+    if !TXT_COMMAND_ALLOWED {
+        return;
+    }
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let Some(owner) = app.try_state::<TxtOwnerState>() else {
+        return;
+    };
+    let Some(offer) = owner.reserve_offer() else {
+        return;
+    };
+    let callback_window = window.clone();
+    // The reservation is held across queueing and the native modal, without
+    // holding any mutex. Re-entry and delayed callbacks fail closed.
+    let _ = window.run_on_main_thread(move || {
+        let Some(hwnd) = current_offer_owner(&callback_window, &offer) else {
+            return;
+        };
+        let approved = NativeFileForgeState::invite_txt_choice_on_owner_thread(hwnd);
+        if !approved || current_offer_owner(&callback_window, &offer) != Some(hwnd) {
+            return;
+        }
+        let Ok(url) = callback_window.url() else {
+            return;
+        };
+        let trusted = trusted_document(callback_window.label(), &url);
+        // Only a fresh independent native Yes can mint the lease. No
+        // catalogue state is even looked up before that transition.
+        let _ =
+            after_native_invitation(offer, approved, callback_window.label(), trusted, |lease| {
+                let Some(state) = callback_window.try_state::<NativeFileForgeState>() else {
+                    return;
+                };
+                let catalogue = state.inner().clone();
+                let Ok(choices) =
+                    begin_native_txt_choice(callback_window.clone(), &catalogue, lease, hwnd)
+                else {
+                    return;
+                };
+                let Ok(chosen) = choices.select(&catalogue) else {
+                    return;
+                };
+                // The selected token retains the lease during async dispatch.
+                // No raw reference, path, command, or response to the renderer.
+                let _ = tauri::async_runtime::spawn(async move {
+                    let _ = fileforge_confirm_txt_source(chosen, catalogue).await;
+                });
+            });
+    });
+}
+
 pub(crate) async fn fileforge_confirm_txt_source(
     chosen: NativeTxtOwnerSelection,
-    catalogue: State<'_, NativeFileForgeState>,
+    catalogue: NativeFileForgeState,
 ) -> Result<String, String> {
     if !TXT_COMMAND_ALLOWED {
         return Ok("txt_consent_unavailable".into());
     }
     let NativeTxtOwnerSelection {
         window,
+        owner_handle,
         lease,
         selection,
     } = chosen;
@@ -132,7 +218,6 @@ pub(crate) async fn fileforge_confirm_txt_source(
     {
         return Ok("txt_owner_refused".into());
     }
-    let catalogue = catalogue.inner().clone();
     let invocation = Invocation(Arc::new(AtomicBool::new(true)));
     let current = Arc::clone(&invocation.0);
     let callback_window = window.clone();
@@ -146,8 +231,11 @@ pub(crate) async fn fileforge_confirm_txt_source(
                 let url = callback_window.url().ok()?;
                 let label = callback_window.label();
                 let generation = lease.current(label, trusted_document(label, &url))?;
-                let hwnd = callback_window.hwnd().ok()?;
-                Some((hwnd.0 as usize, generation))
+                let hwnd = callback_window.hwnd().ok()?.0 as usize;
+                if hwnd != owner_handle {
+                    return None;
+                }
+                Some((hwnd, generation))
             });
             let _ = send.send(result);
         })
@@ -167,6 +255,39 @@ pub(crate) async fn fileforge_confirm_txt_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn txt_invitation_only_native_acceptance_reaches_next_stage() {
+        assert!(!TXT_COMMAND_ALLOWED);
+        use std::cell::Cell;
+        let ready = || {
+            let state = TxtOwnerState::default();
+            let url = Url::parse("http://tauri.localhost/").unwrap();
+            page_load(&state, "main", false, &url);
+            page_load(&state, "main", true, &url);
+            state
+        };
+        let calls = Cell::new(0);
+        let next = |_| calls.set(calls.get() + 1);
+        for (accepted, label, trusted) in [
+            (false, "main", true),
+            (true, "secondary", true),
+            (true, "main", false),
+        ] {
+            let state = ready();
+            let offer = state.reserve_offer().unwrap();
+            assert!(after_native_invitation(offer, accepted, label, trusted, next).is_none());
+        }
+        let state = ready();
+        let offer = state.reserve_offer().unwrap();
+        close(&state, "main");
+        assert!(after_native_invitation(offer, true, "main", true, next).is_none());
+        assert_eq!(calls.get(), 0);
+        let state = ready();
+        let offer = state.reserve_offer().unwrap();
+        assert!(after_native_invitation(offer, true, "main", true, next).is_some());
+        assert_eq!(calls.get(), 1);
+    }
 
     #[test]
     fn dropping_the_invocation_invalidates_a_queued_callback() {
