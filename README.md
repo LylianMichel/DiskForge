@@ -13,7 +13,8 @@ Rust, Tauri 2, React/TypeScript et SQLite.
 > concerne l'arbre précédent `cf40fedc46f7c7c318a10fc1cb1ff11a9363f6d6`, sans installateur final attesté.
 > #39 et #41–44 restent ouverts ; #42 est un préalable de #43. Les preuves
 > antérieures et les fixtures natives ne constituent pas une validation
-> de release. Aucun tag, aucun choix de licence libre, aucune diffusion autorisée.
+> de release. Le choix de licence source GPL-3.0 du 28/12/2026 est distinct
+> de la validation du candidat : aucun tag ni installateur final approuvé.
 
 ## Fonctionnalités et limites du socle vérifié
 
@@ -320,12 +321,14 @@ ni secrets, ni résultats de scans réels.
 - [Changelog](CHANGELOG.md)
 - [Préparation du candidat et décision de version](docs/versioning-release-v1.md)
 
-Le fichier [LICENSE](LICENSE) du projet est actuellement vide ; il ne constitue
-pas une autorisation de réutilisation libre. Le propriétaire a retenu tous droits réservés pour le moment ; aucune licence
-libre n'est accordée. Le choix de diffusion et les droits des tiers nécessitent
-une validation explicite. Les notices des composants
-Rust, npm, polices, icônes et ressources graphiques verrouillés doivent être
-recensées puis vérifiées avant release.
+Copyright © 2026 Lylian Michel pour les contributions dont il détient les droits.
+Le code source et les contributions propres à DiskForge sont mis à disposition
+sous la [GNU General Public License, version 3 uniquement](LICENSE)
+(`GPL-3.0-only`). Les composants tiers restent soumis à leurs licences
+respectives ; voir [licences et provenance](docs/licensing.md). Cette licence
+source ne vaut pas validation d'un installateur, certification de sécurité ou
+approbation d'une release par le projet. Les obligations relatives aux composants
+redistribués doivent être vérifiées sur chaque artefact final.
 
 ## Module HomeCloud (préparation)
 

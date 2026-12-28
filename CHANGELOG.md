@@ -3,6 +3,16 @@
 Les entrées ci-dessous décrivent les jalons de la roadmap, pas des tags Git,
 ni des releases publiées. La version technique du socle reste `0.1.0`.
 
+## Non publié — transition de licence du 28/12/2026 (0.1.0)
+
+- Choix GPL-3.0-only pour les contributions propres à DiskForge ; texte complet
+  et provenance des composants tiers documentés dans `docs/licensing.md`.
+- Logo original DiskForge (SVG source) et 16 déclinaisons de packaging en
+  remplacement des icônes de template Tauri. Aucune modification du packaging
+  ni des fonctionnalités ; aucun lancement, tag ou binaire publié.
+- Inventaire de licences encore partiel. La signature Authenticode et les
+  validations de release restent ouvertes (#41–44, #100).
+
 ## Non publié — relevé documentaire du 27/12/2026 (0.1.0)
 
 Base `dev` `5319f834e84bf55f1e1484209cdf8223e7daaa87` ; [CI

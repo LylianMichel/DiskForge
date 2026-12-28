@@ -13,6 +13,16 @@ Source de vérité : [roadmap §§6–8 et 10](07-diskforge.md), [issues GitHub]
 [README](../README.md), [CHANGELOG](../CHANGELOG.md) et
 [descripteur provisoire](release-candidate.json).
 
+## Mise à jour du 28/12/2026 — licence du code source
+
+Le propriétaire choisit GPL-3.0 (version 3 uniquement) pour ses contributions.
+Le texte de licence, les icônes originales et les informations relatives aux
+composants tiers sont traités dans [licences et provenance](licensing.md).
+Les relevés des 25 et 27/12 ci-dessous sont historiques, notamment le fichier
+LICENSE vide au moment de ces relevés. Le choix de licence source ne valide
+ni la conformité des dépendances redistribuées ni un installateur final.
+Le descripteur JSON conserve ses preuves et portes de release historiques.
+
 ## Mise à jour documentaire du 27/12/2026 — pas une décision de release
 
 Base de ce complément : `dev` `5319f834e84bf55f1e1484209cdf8223e7daaa87`. Sa [CI
@@ -250,11 +260,10 @@ Les deux runners étaient prééquipés, jeton admin même si installation utili
 
 ## Licences des dépendances et ressources : préparation, pas d'avis juridique
 
-Le fichier LICENSE est vide sur le commit exact ; le propriétaire a choisi de
-réserver ses droits pour le moment. Ne pas ajouter de licence libre, ne pas
-assimiler dépôt public à autorisation de copie/modification/redistribution.
-Le propriétaire décide séparément d'un éventuel texte de licence et de la
-publication après vérification des notices et droits des tiers.
+À la date du relevé initial (25/12), LICENSE était vide et les droits réservés.
+Ce constat est conservé comme preuve historique. La décision GPL-3.0 du 28/12
+est documentée dans [licences et provenance](licensing.md). La validation
+juridique des éléments tiers et la décision sur les binaires restent séparées.
 
 L'inventaire en lecture seule des **174 entrées dépendances** du package-lock
 au commit exact (toutes plateformes, production/développement/options
@@ -299,4 +308,4 @@ archives de maquettes dont les droits de partage n'ont pas été confirmés.
 
 Une preuve de licence non résolue doit être une limitation explicite ou un
 blocage de diffusion selon le cas. La documentation finale ne doit pas
-qualifier le logiciel de libre ni annoncer un installateur signé sans preuve.
+annoncer la conformité globale du bundle ni un installateur signé sans preuve.
