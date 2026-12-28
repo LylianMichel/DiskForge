@@ -79,7 +79,7 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
     let active=true;
     const request={root_id:rootId,parent:parent?.root_id===rootId?parent:null,offset,limit:pageSize};
     void Promise.resolve().then(()=>catalog.list(request)).then(page=>{
-      if(!Number.isSafeInteger(page.total)||page.total<0||page.offset!==offset||page.items.length>pageSize||page.items.length>Math.max(0,page.total-offset)||page.items.some(item=>!isFileItem(item,rootId)) || new Set(page.items.map(item=>item.entry_ref.id)).size!==page.items.length) throw new Error("Page incohérente.");
+      if(!Number.isSafeInteger(page.total)||page.total<0||page.offset!==offset||!Number.isSafeInteger(offset)||offset<0||!Array.isArray(page.items)||page.items.length!==Math.min(pageSize,Math.max(0,page.total-offset))||page.items.some(item=>!isFileItem(item,rootId)) || new Set(page.items.map(item=>item.entry_ref.id)).size!==page.items.length) throw new Error("Page incohérente.");
       if(active&&intentRevision.current===retry){
         setOutcome({catalog,requestKey,page});
         setHistory(previous=>{
