@@ -223,3 +223,80 @@ test("Recherche native : focus pagination, réponse vide ou erreur, et absence d
     assert.equal(clearCalls,0);
   }finally{if(reactRoot)await act(async()=>reactRoot.unmount());await server.close();dom.window.close();}
 });
+
+test("La pagination des exclusions garde le focus dans les dossiers",async()=>{
+  const dom=new JSDOM("<div id='root'></div>",{url:"http://localhost/"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])
+    Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  const root=createRoot(document.getElementById("root"));
+  const scope={root_id:"root-12",scan_id:7,revision:1};
+  const scan={scan_id:7,status:"completed",complete:true,cached:false};
+  const row=index=>({index,display_path:"X:/fixture/dossier-"+index,excluded:false});
+  const page=(number,total,items)=>({scope,page:number,page_size:50,total,items});
+  const requests=[];
+  let finishNext;
+  const api={
+    enable:async()=>scope,
+    clear:async()=>{},
+    directories(actual,number){
+      assert.deepEqual(actual,scope);
+      requests.push(number);
+      if(requests.length===1)return Promise.resolve(page(0,51,Array.from({length:50},(_,i)=>row(i))));
+      if(requests.length===2)return new Promise(resolve=>{finishNext=resolve;});
+      if(requests.length===3)return Promise.reject(Error("fixture"));
+      return Promise.resolve(page(0,0,[]));
+    },
+  };
+  const button=text=>[...document.querySelectorAll("button")].find(b=>b.textContent===text);
+  const click=async text=>{
+    const control=button(text);
+    assert.ok(control,text);
+    assert.equal(control.disabled,false);
+    await act(async()=>control.click());
+  };
+  try{
+    const {NativeFileForgeSearch}=await server.ssrLoadModule("/src/stitch/NativeFileForgeSearch.tsx");
+    await act(async()=>root.render(React.createElement(NativeFileForgeSearch,{api,rootId:scope.root_id,report:scan})));
+    await click("Activer la recherche FileForge");
+    await click("Afficher les dossiers à exclure");
+    const initialPrevious=button("Dossiers précédents");
+    assert.equal(initialPrevious.disabled,true);
+    await act(async()=>initialPrevious.click());
+    assert.deepEqual(requests,[0]);
+
+    const next=button("Dossiers suivants");
+    next.focus();
+    assert.equal(document.activeElement,next);
+    await click("Dossiers suivants");
+    assert.equal(next.isConnected,false);
+    const focusTarget=document.activeElement;
+    assert.notEqual(focusTarget,document.body,"le focus quitte le bouton démonté sans retomber sur la page");
+    assert.ok(focusTarget.contains(button("Afficher les dossiers à exclure")));
+    const sort=document.querySelector('select[name="sort"]');
+    sort.focus();
+    await act(async()=>finishNext(page(1,51,[row(50)])));
+    assert.equal(document.activeElement,sort,"la réponse tardive ne reprend pas le focus");
+    assert.match(document.body.textContent,/dossier-50/);
+    assert.equal(button("Dossiers suivants").disabled,true);
+    await act(async()=>button("Dossiers suivants").click());
+    assert.deepEqual(requests,[0,1]);
+
+    button("Dossiers précédents").focus();
+    await click("Dossiers précédents");
+    assert.equal(document.activeElement,focusTarget);
+    assert.match(document.querySelector('[role="alert"]').textContent,/Dossiers indisponibles/);
+    button("Afficher les dossiers à exclure").focus();
+    await click("Afficher les dossiers à exclure");
+    assert.equal(document.activeElement,focusTarget);
+    assert.match(document.body.textContent,/Aucun dossier observé/);
+    assert.equal(button("Dossiers précédents").disabled,true);
+    assert.equal(button("Dossiers suivants").disabled,true);
+    assert.deepEqual(requests,[0,1,0,0]);
+  }finally{
+    await act(async()=>root.unmount());
+    await server.close();
+    dom.window.close();
+  }
+});
