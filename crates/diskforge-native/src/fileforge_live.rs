@@ -326,6 +326,17 @@ impl NativeFileForgeState {
         .unwrap_or(AssociationRefusal::EntryUnavailable)
     }
 
+    /// Internal desktop bridge. The callback must observe the current owner
+    /// on the UI thread. The compiled native gate returns only a refusal.
+    #[cfg(windows)]
+    #[doc(hidden)]
+    pub fn confirm_txt_source_on_owner_thread(
+        &self,
+        reference: &EntryReference,
+        current_owner: impl Fn() -> Option<(usize, u64)>,
+    ) -> &'static str {
+        crate::fileforge::edits::run_from_desktop(self, reference, current_owner)
+    }
     pub fn inspect(&self, reference: EntryReference) -> Result<EntryMetadata, String> {
         let entry = reference.domain().map_err(message)?;
         self.with_catalog(&reference.root_id, |catalog| {

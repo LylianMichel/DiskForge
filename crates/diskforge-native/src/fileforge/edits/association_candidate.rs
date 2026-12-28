@@ -12,6 +12,7 @@ mod signer_state_contract;
 #[cfg(test)]
 mod trusted_reader_policy;
 mod txt_consent;
+pub(crate) use txt_consent::run_from_desktop;
 
 use super::*;
 use diskforge_domain::fileforge::open_policy::{
@@ -256,7 +257,7 @@ fn read_prepared_txt(
     READ_ATTEMPTS.with(|count| count.set(count.get() + 1));
     let mut bytes = Vec::new();
     (&mut file)
-        .take(MAX_TEXT_BYTES + 1)
+        .take(length)
         .read_to_end(&mut bytes)
         .map_err(|_| "read refused")?;
     let valid_text = bytes.len() as u64 == length && strict_text(&bytes);

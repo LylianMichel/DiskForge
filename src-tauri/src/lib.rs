@@ -22,11 +22,24 @@ pub fn run() {
             ),
         )
         .manage(diskforge_native::transfer::sync_schedule::NativeScheduleState::default());
+    #[cfg(windows)]
+    let builder = builder.manage(commands::fileforge_txt::TxtOwnerState::default());
     #[cfg(all(windows, feature = "homecloud-native"))]
     let builder = builder.manage(services::homecloud_host::HomeCloudState::default());
     builder
         .on_page_load(|webview, payload| {
             let finished = payload.event() == tauri::webview::PageLoadEvent::Finished;
+            #[cfg(windows)]
+            if commands::fileforge_txt::TXT_COMMAND_ALLOWED {
+                if let Some(owner) = webview.try_state::<commands::fileforge_txt::TxtOwnerState>() {
+                    commands::fileforge_txt::page_load(
+                        &owner,
+                        webview.label(),
+                        finished,
+                        payload.url(),
+                    );
+                }
+            }
             // No state lookup, queue lock, or lifecycle operation while dormant.
             if commands::fileforge_queue::QUEUE_RUNTIME_ALLOWED {
                 if let Some(state) = webview.try_state::<QueueOwner>() {
@@ -47,6 +60,14 @@ pub fn run() {
                 event,
                 tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }
             ) {
+                #[cfg(windows)]
+                if commands::fileforge_txt::TXT_COMMAND_ALLOWED {
+                    if let Some(owner) =
+                        window.try_state::<commands::fileforge_txt::TxtOwnerState>()
+                    {
+                        commands::fileforge_txt::close(&owner, window.label());
+                    }
+                }
                 if commands::fileforge_queue::QUEUE_RUNTIME_ALLOWED {
                     if let Some(state) = window.try_state::<QueueOwner>() {
                         state.close(window.label());
@@ -125,6 +146,8 @@ pub fn run() {
             commands::volume_browse::fileforge_volume_breadcrumb,
             commands::volume_browse::fileforge_volume_close,
             commands::fileforge_edits::fileforge_edit_native,
+            #[cfg(windows)]
+            commands::fileforge_txt::fileforge_confirm_txt_source,
             #[cfg(all(windows, feature = "homecloud-native"))]
             commands::homecloud::homecloud_session_snapshot,
             #[cfg(all(windows, feature = "homecloud-native"))]

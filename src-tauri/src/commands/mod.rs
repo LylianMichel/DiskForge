@@ -6,6 +6,8 @@ pub mod fileforge_queue;
 pub mod fileforge_resume;
 pub mod fileforge_search;
 pub mod fileforge_session;
+#[cfg(windows)]
+pub(crate) mod fileforge_txt;
 pub mod games_discovery;
 #[cfg(all(windows, feature = "homecloud-native"))]
 pub mod homecloud;

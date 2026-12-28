@@ -162,6 +162,23 @@ fn native_candidate(
     service(state, reference, owner)
 }
 
+// Rust-only bridge for a trusted desktop host. The gate is checked before
+// reading the reference, sampling ownership, or calling the modal.
+pub(crate) fn run_from_desktop(
+    state: &NativeFileForgeState,
+    reference: &EntryReference,
+    current_owner: impl Fn() -> Option<(usize, u64)>,
+) -> &'static str {
+    let owner =
+        NativeTxtOwner(|| current_owner().map(|(handle, generation)| (handle as HWND, generation)));
+    match native_candidate(state, reference, &owner) {
+        Ok(OpenPreflight::BlockedUntilNativeAssociationProof) => "txt_verified_open_blocked",
+        Err("TXT consent unavailable") => "txt_consent_unavailable",
+        Err("cancelled") => "txt_consent_declined",
+        Err(_) => "txt_source_or_owner_refused",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,6 +322,18 @@ mod tests {
         READ_ATTEMPTS.with(|count| assert_eq!(count.get(), 0));
     }
 
+    #[test]
+    fn txt_consent_desktop_bridge_is_closed_before_owner_lookup() {
+        let state = NativeFileForgeState::default();
+        let reference = EntryReference {
+            root_id: String::new(),
+            id: String::new(),
+        };
+        assert_eq!(
+            state.confirm_txt_source_on_owner_thread(&reference, || panic!("guard must run first")),
+            "txt_consent_unavailable"
+        );
+    }
     #[test]
     fn txt_consent_dormant_and_declined_paths_never_read() {
         struct Declines;
