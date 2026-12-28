@@ -136,3 +136,53 @@ test("reprise candidate : annulation, disque absent, deux onglets et panneau ind
     await server.close();dom.window.close();
   }
 });
+
+test("Une reprise tardive ferme uniquement sa racine après démontage",async()=>{
+  const dom=new JSDOM("<div id='root'></div>",{url:"http://localhost/"});
+  for(const name of ["window","document","location","HTMLElement","Event","MouseEvent","KeyboardEvent","Element","Node"])
+    Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  const root=createRoot(document.getElementById("root"));
+  let finishResume;
+  const closes=[],reads=[];
+  const adapter=(name,choose)=>({
+    choose,
+    close:async id=>{closes.push([name,id]);},
+    list:async request=>{reads.push([name,request.root_id]);return {offset:request.offset,total:0,items:[]};},
+    breadcrumb:async()=>[{label:"Racine",entry_ref:null}],
+  });
+  const former={
+    ...adapter("ancien",async()=>{throw Error("Le sélecteur ordinaire ne doit pas être appelé");}),
+    resume:{choose:()=>new Promise(resolve=>{finishResume=resolve;}),save:async()=>false},
+  };
+  const current=adapter("nouveau",async()=>({root_id:"root-9002",initial_parent:null}));
+  try{
+    const {NativeFileForge}=await server.ssrLoadModule("/src/stitch/NativeFileForge.tsx");
+    const {useFileForge}=await server.ssrLoadModule("/src/stitch/useFileForge.ts");
+    function Harness({api}){return React.createElement(NativeFileForge,{session:useFileForge(api)});}
+    const render=(api,key)=>act(async()=>root.render(React.createElement(Harness,{api,key})));
+    const click=async label=>{
+      const button=[...document.querySelectorAll("button")].find(b=>b.textContent===label);
+      assert.ok(button,label);
+      assert.equal(button.disabled,false);
+      await act(async()=>button.click());
+    };
+    await render(former,"ancien");
+    await click("Reprendre la session");
+    assert.equal(typeof finishResume,"function");
+    await render(current,"nouveau");
+    await click("Choisir la racine FileForge");
+    assert.deepEqual(reads,[["nouveau","root-9002"]]);
+    await act(async()=>finishResume(copy(workspace)));
+    assert.deepEqual(closes,[["ancien",ID]]);
+    assert.deepEqual(reads,[["nouveau","root-9002"]]);
+    assert.doesNotMatch(document.body.textContent,/Session reprise/);
+    await click("Fermer la racine FileForge");
+    assert.deepEqual(closes,[["ancien",ID],["nouveau","root-9002"]]);
+  }finally{
+    await act(async()=>root.unmount());
+    await server.close();
+    dom.window.close();
+  }
+});

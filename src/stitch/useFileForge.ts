@@ -14,6 +14,11 @@ export function useFileForge(api:FileForgeNativeApi|null,editApi:FileForgeEditAp
   const [error,setError]=useState("");
   const [operationMessage,setOperationMessage]=useState("");
   const lock=useRef(false);
+  const mounted=useRef(false);
+  useLayoutEffect(()=>{
+    mounted.current=true;
+    return()=>{mounted.current=false;};
+  },[]);
   const adapterToken=useMemo(()=>({}),[api,editApi,hostToken]);
   const committed=useRef(adapterToken);
   const currentAdapter=()=>committed.current===adapterToken;
@@ -24,12 +29,16 @@ export function useFileForge(api:FileForgeNativeApi|null,editApi:FileForgeEditAp
     // Do not release an in-flight edit/picker lock until its own result arrives.
   },[adapterToken]);
   const chooseInternal=async(origin:AnalysisOrigin|null,layout:FileForgeLayout|null)=>{
-    if(!api||!currentAdapter()||lock.current||(layout!==null&&(selection!==null||origin!==null)))return false;
+    if(!api||!mounted.current||!currentAdapter()||lock.current||(layout!==null&&(selection!==null||origin!==null)))return false;
     lock.current=true;setBusy(true);setError("");setOperationMessage("");
     try{
       const answer=await api.choose(origin);
-      if(answer===null||!currentAdapter())return false;
+      if(answer===null)return false;
       const next=checkSelection(answer);
+      if(!mounted.current||!currentAdapter()){
+        await api.close(next.root_id).catch(()=>{});
+        return false;
+      }
       // A loaded layout is applied only to the independently selected fresh
       // root; it cannot suggest a path, root id or parent to the native picker.
       if(layout!==null&&next.initial_parent!==null){
@@ -42,9 +51,9 @@ export function useFileForge(api:FileForgeNativeApi|null,editApi:FileForgeEditAp
       if(origin!==null)window.location.hash="#/explorateur";
       return true;
     }catch{
-      if(currentAdapter())setError(origin?"Sélection refusée. Choisissez à nouveau exactement la racine du scan complet et actuel.":"Dossier FileForge refusé ou indisponible.");
+      if(mounted.current&&currentAdapter())setError(origin?"Sélection refusée. Choisissez à nouveau exactement la racine du scan complet et actuel.":"Dossier FileForge refusé ou indisponible.");
       return false;
-    }finally{lock.current=false;setBusy(false);}
+    }finally{lock.current=false;if(mounted.current)setBusy(false);}
   };
   const choose=(origin:AnalysisOrigin|null=null)=>chooseInternal(origin,null);
   const chooseRestoredLayout=async(value:FileForgeLayout)=>{
@@ -54,16 +63,16 @@ export function useFileForge(api:FileForgeNativeApi|null,editApi:FileForgeEditAp
   // No restore is attempted on mount, startup, layout load, route change,
   // or when a root is already open. The candidate API must be explicit.
   const resume=async()=>{
-    if(!api?.resume||!currentAdapter()||selection!==null||lock.current)return false;
+    if(!api?.resume||!mounted.current||!currentAdapter()||selection!==null||lock.current)return false;
     lock.current=true;setBusy(true);setError("");setOperationMessage("");
     try{
       const answer=await api.resume.choose();
       if(answer===null){
-        if(currentAdapter())setOperationMessage("Aucune session enregistrée ou reprise annulée. Aucun accès n’a été accordé.");
+        if(mounted.current&&currentAdapter())setOperationMessage("Aucune session enregistrée ou reprise annulée. Aucun accès n’a été accordé.");
         return false;
       }
       const next=checkResumeResult(answer);
-      if(!currentAdapter()){
+      if(!mounted.current||!currentAdapter()){
         // An obsolete, freshly selected generation must not be published.
         await api.close(next.root_id).catch(()=>{});
         return false;
@@ -73,9 +82,9 @@ export function useFileForge(api:FileForgeNativeApi|null,editApi:FileForgeEditAp
       setOperationMessage("Session reprise après sélection native. Toutes les références ont été renouvelées.");
       return true;
     }catch{
-      if(currentAdapter())setError("Reprise indisponible : disque absent, dossier déplacé, remplacé ou sélection refusée. La session enregistrée est conservée. Reconnectez le disque ou choisissez une nouvelle racine.");
+      if(mounted.current&&currentAdapter())setError("Reprise indisponible : disque absent, dossier déplacé, remplacé ou sélection refusée. La session enregistrée est conservée. Reconnectez le disque ou choisissez une nouvelle racine.");
       return false;
-    }finally{lock.current=false;setBusy(false);}
+    }finally{lock.current=false;if(mounted.current)setBusy(false);}
   };
   const saveWorkspace=async(value:FileForgeResumeInput)=>{
     if(!api?.resume||!currentAdapter()||!selection||value.root_id!==selection.root_id||lock.current)return false;
