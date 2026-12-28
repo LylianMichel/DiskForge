@@ -650,7 +650,8 @@ mod tests {
         // comparison and cancellation use the production implementation.
         let result = reconcile(
             WatchLimits {
-                duration: Duration::from_secs(2),
+                // Exercise three real SQLite captures, not a short wall-clock deadline.
+                duration: WatchLimits::default().duration,
                 periodic: Duration::from_millis(50),
                 debounce: Duration::from_millis(5),
                 max_observations: 3,
