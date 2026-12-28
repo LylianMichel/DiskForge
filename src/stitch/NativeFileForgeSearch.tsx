@@ -127,7 +127,9 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
     // Hide old pages immediately; no automatic query after changing scope.
     setResult(null);setApplied(null);
     const next=await api.setExclusion(current,index,excluded);
-    if(!validScope(next,rootId,scanId)||next.revision<current.revision)throw Error("Révision incohérente.");
+    // The Rust no-op returns the same scope only if the requested flag is
+    // already set. This explicit toggle must confirm a newer revision.
+    if(!validScope(next,rootId,scanId)||next.revision<=current.revision)throw Error("Révision incohérente.");
     activate(next);
     if(alive.current){setDirectories(previous=>previous&&sameScope(previous.scope,current)?{...previous,scope:next,items:previous.items.map(row=>row.index===index?{...row,excluded}:row)}:null);}
   },"Exclusion refusée. Rafraîchissez les dossiers du scan.");
