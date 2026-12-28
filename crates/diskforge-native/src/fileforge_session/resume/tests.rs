@@ -1148,12 +1148,37 @@ fn full_history_and_favorites_roundtrip_in_independent_process() {
         let root = fixture.join("private-root-witness");
         let app = fixture.join("app");
         let store = ResumeStore::default();
-        let preview = store.preview_workspace(&app).unwrap().unwrap();
-        assert_eq!(preview.history_entries, vec![4, 1, 1, 2]);
-        assert_eq!(preview.favorite_entries, vec![2, 0, 0, 1]);
-        let fresh = NativeCatalog::from_selected_root(&root).unwrap();
-        let restored = store
-            .restore_workspace(&app, fresh, &preview.revision)
+        let owner = NativeFileForgeState::default();
+        let resume_file = app.join(RESUME_FILE);
+        let saved_bytes = fs::read(&resume_file).unwrap();
+        let confirm = |summary: &SessionPreview| {
+            assert_eq!(summary.history_entries, vec![4, 1, 1, 2]);
+            assert_eq!(summary.favorite_entries, vec![2, 0, 0, 1]);
+            true
+        };
+
+        // Only the synthetic directory moves. The restart still has the
+        // saved workspace, but its previously selected root is unavailable.
+        let parked = fixture.join("temporarily-unavailable-fixture");
+        fs::rename(&root, &parked).unwrap();
+        let failed = owner.resume_with_confirmation(&store, &app, confirm, || {
+            assert!(!root.exists());
+            Ok(Some(root.clone()))
+        });
+        assert!(failed.is_err());
+        assert_eq!(fs::read(&resume_file).unwrap(), saved_bytes);
+        assert!(
+            owner
+                .preview_workspace_session(&store, &app)
+                .unwrap()
+                .is_some(),
+            "failed resume must release the selection and leave no open catalogue"
+        );
+        println!("DF_FULL_SESSION_CHILD_ABSENT_REFUSED");
+
+        fs::rename(&parked, &root).unwrap();
+        let restored = owner
+            .resume_with_confirmation(&store, &app, confirm, || Ok(Some(root.clone())))
             .unwrap()
             .unwrap();
         let first = &restored.tab_sessions[0];
@@ -1166,15 +1191,24 @@ fn full_history_and_favorites_roundtrip_in_independent_process() {
         );
         assert_eq!(first.favorites, vec![b.clone(), a.clone()]);
         assert_eq!(restored.tabs[0], Some(a.clone()));
-        assert_eq!(
-            restored.right_session,
-            Some(pane(vec![Some(b.clone()), None], 0, vec![a.clone()]))
-        );
-        assert_eq!(get(&restored.catalog, Some(a), "inner-private"), b);
-        assert_eq!(
-            get(&restored.catalog, Some(b), "sentinel-private.txt").root_id,
-            restored.catalog.root_id().clone()
-        );
+        let right = restored.right_session.as_ref().unwrap();
+        assert_eq!(right.history, vec![Some(b.clone()), None]);
+        assert_eq!(right.cursor, 0);
+        assert_eq!(right.favorites, vec![a]);
+        assert_eq!(owner.inspect(b.clone()).unwrap().label, "inner-private");
+        let page = owner
+            .list(PageRequest {
+                root_id: restored.root_id.clone(),
+                parent: Some(b),
+                offset: 0,
+                limit: 10,
+            })
+            .unwrap();
+        assert_eq!(page.total, 1);
+        assert!(page.items[0].display_path.ends_with("sentinel-private.txt"));
+        assert_eq!(page.items[0].entry_ref.root_id, restored.root_id);
+        assert_eq!(fs::read(&resume_file).unwrap(), saved_bytes);
+        owner.close(restored.root_id).unwrap();
         println!("DF_FULL_SESSION_CHILD_VERIFIED");
         return;
     }
@@ -1213,7 +1247,10 @@ fn full_history_and_favorites_roundtrip_in_independent_process() {
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(String::from_utf8_lossy(&result.stdout).contains("DF_FULL_SESSION_CHILD_VERIFIED"));
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(stdout.contains("DF_FULL_SESSION_CHILD_ABSENT_REFUSED"));
+    assert!(stdout.contains("DF_FULL_SESSION_CHILD_VERIFIED"));
+    print!("{stdout}");
     assert_eq!(fs::read(app.join(RESUME_FILE)).unwrap(), bytes);
 }
 
