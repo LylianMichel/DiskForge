@@ -4,7 +4,10 @@
 use super::*;
 mod association_candidate;
 use crate::fileforge_edits::{EditPreview, NativeEditRequest};
-pub(crate) use association_candidate::{owner_thread_is_current, run_from_desktop};
+pub(crate) use association_candidate::{
+    invite_txt_choice_on_owner_thread, owner_thread_is_current, pick_txt_index_on_owner_thread,
+    run_from_desktop,
+};
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{
     ambient_authority,
