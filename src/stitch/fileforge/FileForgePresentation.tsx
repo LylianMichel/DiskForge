@@ -94,8 +94,8 @@ export function FileForgePresentation({state,mode,onModeChange,showModePicker=tr
             </span>
           </button>
           {(onEnter||onInspect||renderActions)&&<div className="flex flex-wrap gap-gutter-xs">
-            {entry.kind==="directory"&&onEnter&&<button type="button" className={button+" text-accent"} data-fileforge-enter={entry.entry_ref.id} aria-label={"Naviguer dans "+entry.display_path} onClick={()=>onEnter(entry.entry_ref)}>Ouvrir le dossier</button>}
-            <button type="button" className={button+" "+muted+" disabled:opacity-40"} data-fileforge-details={entry.entry_ref.id} aria-label={"Métadonnées de l’entrée "+entry.entry_ref.id} disabled={!onInspect} onClick={()=>onInspect?.(entry.entry_ref)}>Détails</button>
+            {entry.kind==="directory"&&onEnter&&<button type="button" className={button+" text-accent"} data-fileforge-enter={entry.entry_ref.id} aria-label={"Ouvrir le dossier "+entry.display_path} onClick={()=>onEnter(entry.entry_ref)}>Ouvrir le dossier</button>}
+            <button type="button" className={button+" "+muted+" disabled:opacity-40"} data-fileforge-details={entry.entry_ref.id} aria-label={"Détails de l’entrée "+entry.display_path} disabled={!onInspect} onClick={()=>onInspect?.(entry.entry_ref)}>Détails</button>
             {renderActions?.(entry)}
           </div>}
         </li>;

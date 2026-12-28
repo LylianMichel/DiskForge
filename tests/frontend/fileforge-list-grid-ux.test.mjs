@@ -41,7 +41,14 @@ test("list and grid prioritize basenames, retain exact identity, then reveal too
         const name=choices()[index];assert.equal(name.textContent,basename);
         assert.equal(name.closest("[title]").title,path);
         assert.ok(name.closest("button").getAttribute("aria-label").includes(path));
-        assert.ok(document.querySelector(`[data-fileforge-details="${id}"]`));
+        const detailsButton=document.querySelector(`[data-fileforge-details="${id}"]`);
+        assert.equal(detailsButton?.textContent,"Détails");
+        assert.equal(detailsButton.getAttribute("aria-label"),"Détails de l’entrée "+path);
+        if(mode==="Grille"&&id==="folder"){
+          const enterButton=document.querySelector(`[data-fileforge-enter="${id}"]`);
+          assert.equal(enterButton?.textContent,"Ouvrir le dossier");
+          assert.equal(enterButton.getAttribute("aria-label"),enterButton.textContent+" "+path);
+        }
       }
       const entriesContainer=mode==="Liste"?document.querySelector("table"):document.querySelector('[data-fileforge-mode="grid"]');
       before(document.querySelector('nav[aria-label="Fil d’Ariane FileForge"]'),entriesContainer);
