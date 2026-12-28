@@ -195,6 +195,65 @@ fn monotonic_receipts_survive_reopen_and_are_consumed_once() {
 }
 
 #[test]
+fn concurrent_review_consumption_and_revocation_have_one_terminal_winner() {
+    let fixture = Fixture::new();
+    let original = first(&fixture);
+    let mut expected_record = read_record(&original.0).unwrap().unwrap();
+    drop(original);
+
+    let data = bytes();
+    let plan = plan(&data);
+    let root = fixture.root();
+    let mut source = fixture.source();
+    let cancel = CancellationToken::default();
+    let mut consumer = fixture.db(false);
+    let mut revoker = fixture.db(false);
+    let start = std::sync::Barrier::new(2);
+    let (review, revoke) = std::thread::scope(|scope| {
+        let revoker_start = &start;
+        let revocation = scope.spawn(move || {
+            revoker_start.wait();
+            revoker.revoke(1)
+        });
+        start.wait();
+        let review = consumer.consume_for_review(&plan, &root, &mut source, 1, &cancel);
+        (review, revocation.join().unwrap())
+    });
+    drop(consumer);
+
+    expected_record.state = match (review, revoke) {
+        (Ok(proof), Err(Failure::State)) => {
+            assert_eq!(
+                proof,
+                HistoricalPrefix {
+                    offset: BLOCK,
+                    digest: Sha256::digest(&data[..BLOCK_BYTES]).into(),
+                }
+            );
+            1
+        }
+        (Err(Failure::State), Ok(())) => 2,
+        unexpected => {
+            panic!("expected one terminal transition and one stale receipt: {unexpected:?}")
+        }
+    };
+
+    let journal_before_replay = fs::read(fixture.0.join(DB)).unwrap();
+    let mut reopened = fixture.db(false);
+    assert_eq!(read_record(&reopened.0).unwrap(), Some(expected_record));
+    assert_eq!(
+        reopened.consume_for_review(&plan, &root, &mut source, 1, &cancel),
+        Err(Failure::State)
+    );
+    assert_eq!(reopened.revoke(1), Err(Failure::State));
+    drop(reopened);
+    assert_eq!(fs::read(fixture.0.join(DB)).unwrap(), journal_before_replay);
+    assert_eq!(fixture.part_bytes(), data[..BLOCK_BYTES]);
+    assert_eq!(fs::read(fixture.0.join(SOURCE)).unwrap(), data);
+    assert!(!fixture.0.join("published.fixture").exists());
+}
+
+#[test]
 fn extra_truncated_corrupt_partial_and_changed_source_are_refused() {
     let original = bytes();
     for variant in 0..4 {
