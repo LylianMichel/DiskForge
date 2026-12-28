@@ -1,13 +1,14 @@
 //! Dedicated, dormant consent for a bounded TXT read. No runtime caller.
 use super::*;
-use crate::fileforge_live::{NativeFileForgeState, NativeTxtSelection};
+use crate::fileforge_live::{NativeFileForgeState, NativeTxtChoices, NativeTxtSelection};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, RECT},
     System::Threading::{GetCurrentProcessId, GetCurrentThreadId},
     UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible, MessageBoxW, IDYES,
-        MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO,
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetForegroundWindow, GetWindowRect,
+        GetWindowThreadProcessId, IsWindowVisible, MessageBoxW, TrackPopupMenuEx, HMENU, IDYES,
+        MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MF_STRING, TPM_NONOTIFY, TPM_RETURNCMD,
     },
 };
 
@@ -54,6 +55,99 @@ fn native_owner_stamp(hwnd: HWND, generation: u64) -> Option<OwnerStamp> {
 // consent or authority; the existing checks are repeated for the modal.
 pub(crate) fn owner_thread_is_current(handle: usize) -> bool {
     native_owner_stamp(handle as HWND, 1).is_some()
+}
+
+// No source or catalogue is involved in this neutral invitation. The
+// native gate stays closed until an independently approved interactive QA.
+pub(crate) fn invite_txt_choice_on_owner_thread(handle: usize) -> bool {
+    if !TXT_CONSENT_RUNTIME_ALLOWED || !owner_thread_is_current(handle) {
+        return false;
+    }
+    let message: Vec<u16> =
+        "Commencer une sélection de texte FileForge ? Aucun fichier ne sera lu à cette étape."
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+    let title: Vec<u16> = "FileForge — Invitation"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: checked owner thread/foreground HWND and synchronous NUL strings.
+    let answer = unsafe {
+        MessageBoxW(
+            handle as HWND,
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        )
+    };
+    answer == IDYES && owner_thread_is_current(handle)
+}
+
+struct PrivateMenu(HMENU);
+impl Drop for PrivateMenu {
+    fn drop(&mut self) {
+        // SAFETY: the handle was created by this call, never attached to a window.
+        unsafe {
+            DestroyMenu(self.0);
+        }
+    }
+}
+
+// Choice IDs are private return values of this synchronous call, never
+// global menu messages or renderer data. The caller must consume the
+// same NativeTxtChoices and re-check its independent owner lease afterward.
+pub(crate) fn pick_txt_index_on_owner_thread(
+    handle: usize,
+    choices: &NativeTxtChoices,
+) -> Option<usize> {
+    if !TXT_CONSENT_RUNTIME_ALLOWED || !owner_thread_is_current(handle) {
+        return None;
+    }
+    let count = choices.labels().count();
+    if !(1..=64).contains(&count) {
+        return None;
+    }
+    // SAFETY: private menu; every item uses bounded, already validated labels
+    // and a private numeric ID. No global command notification is requested.
+    let raw = unsafe { CreatePopupMenu() };
+    if raw.is_null() {
+        return None;
+    }
+    let menu = PrivateMenu(raw);
+    const FIRST_ID: usize = 101;
+    for (index, (label, size)) in choices.labels().enumerate() {
+        let id = FIRST_ID.checked_add(index)?;
+        let text: Vec<u16> = format!("{label} ({size} octets)")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        if unsafe { AppendMenuW(menu.0, MF_STRING, id, text.as_ptr()) } == 0 {
+            return None;
+        }
+    }
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(handle as HWND, &mut rect) } == 0 || !owner_thread_is_current(handle)
+    {
+        return None;
+    }
+    // SAFETY: owner and menu were just checked. No parent-command dispatch;
+    // a zero return is either cancellation or failure, both refuse.
+    let selected = unsafe {
+        TrackPopupMenuEx(
+            menu.0,
+            TPM_RETURNCMD | TPM_NONOTIFY,
+            rect.left.checked_add(16)?,
+            rect.top.checked_add(48)?,
+            handle as HWND,
+            std::ptr::null_mut(),
+        )
+    };
+    if !owner_thread_is_current(handle) {
+        return None;
+    }
+    let index = usize::try_from(selected).ok()?.checked_sub(FIRST_ID)?;
+    (index < count).then_some(index)
 }
 
 // No caller supplies this callback today. A future native host must obtain
@@ -341,6 +435,19 @@ mod tests {
             dialogue: || drop(state.begin_selection().unwrap()),
         };
         assert_eq!(service(&state, &source, &owner), Err("entry unavailable"));
+        READ_ATTEMPTS.with(|count| assert_eq!(count.get(), 0));
+    }
+
+    #[test]
+    fn txt_invitation_and_private_menu_are_dormant() {
+        assert!(!TXT_CONSENT_RUNTIME_ALLOWED);
+        let fixture = Fixture::new();
+        let state = NativeFileForgeState::default();
+        let _source = fixture.select(&state);
+        let choices = state.observed_txt_choices().unwrap();
+        assert_eq!(choices.labels().count(), 2);
+        assert!(!invite_txt_choice_on_owner_thread(0));
+        assert!(pick_txt_index_on_owner_thread(0, &choices).is_none());
         READ_ATTEMPTS.with(|count| assert_eq!(count.get(), 0));
     }
 
