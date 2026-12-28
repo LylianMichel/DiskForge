@@ -100,3 +100,79 @@ test("reports: explicit selection, cancellable export, recovery gate and honest 
     await server.close(); dom.window.close();
   }
 });
+
+test("reports: the native route hides raw failures and only displays its expected export name", async t => {
+  const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "http://localhost/#/rapports" });
+  for (const name of ["window", "document", "location", "localStorage", "HTMLElement", "Event", "MouseEvent"]) {
+    Object.defineProperty(globalThis, name, { value: dom.window[name], configurable: true });
+  }
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const server = await createServer({ server: { middlewareMode: true, ws: false }, appType: "custom" });
+  let root;
+  const sentinel = String.raw`C:\QA-fiction\secret-token.fixture`;
+  const row = { id: 8, status: "published", total_bytes: 65, copied_bytes: 65, updated_at: 1700000000, restore_candidate: true };
+  const click = async label => {
+    const button = [...document.querySelectorAll("button")].find(el => el.textContent.includes(label));
+    assert.ok(button && !button.disabled, "Contrôle indisponible : " + label);
+    await act(async () => button.click());
+  };
+  const cases = [
+    {
+      name: "list failure", api: { listReports: async () => { throw new Error(sentinel); } },
+      alert: /Lecture du journal des rapports indisponible/,
+    },
+    {
+      name: "export failure", api: { exportReport: async () => { throw sentinel; } },
+      run: () => click("Exporter JSON"), alert: /Export du rapport non confirmé/,
+    },
+    {
+      name: "unexpected export filename",
+      api: { exportReport: async () => sentinel },
+      run: () => click("Exporter JSON"), alert: /Export du rapport non confirmé/,
+    },
+    {
+      name: "unexpected report id or format", api: { exportReport: async () => "diskforge-rapport-7.csv" },
+      run: () => click("Exporter JSON"), alert: /Export du rapport non confirmé/,
+    },
+    {
+      name: "restore failure", api: { restoreReport: async () => { throw { message: sentinel }; } },
+      run: async () => {
+        await act(async () => document.querySelector('input[type="checkbox"]').click());
+        await click("Vérifier et restaurer");
+      },
+      alert: /Restauration non confirmée/,
+    },
+    {
+      name: "valid export filename", api: { exportReport: async () => "diskforge-rapport-8.csv" },
+      run: () => click("Exporter CSV"),
+    },
+  ];
+  try {
+    const { default: App } = await server.ssrLoadModule("/src/App.tsx");
+    root = createRoot(document.getElementById("root"));
+    for (const scenario of cases) {
+      await t.test(scenario.name, async () => {
+        const reportsApi = { listReports: async () => [row], ...scenario.api };
+        const adapter = { listVolumes: async () => [], reportsApi };
+        await act(async () => root.render(React.createElement(App, { key: scenario.name, adapter })));
+        assert.match(document.querySelector("h1").textContent, /Rapports et restauration/);
+        if (scenario.run) {
+          await click("RPT-0008");
+          await scenario.run();
+        }
+        assert.ok(!document.body.textContent.includes(sentinel), "Le texte natif brut ne doit pas être affiché");
+        const alerts = [...document.querySelectorAll('[role="alert"]')].map(el => el.textContent).join(" ");
+        if (scenario.alert) {
+          assert.match(alerts, scenario.alert);
+          assert.doesNotMatch(document.body.textContent, /Rapport sans chemins ni empreinte exporté/);
+        } else {
+          assert.equal(alerts, "");
+          assert.match(document.body.textContent, /Rapport sans chemins ni empreinte exporté : diskforge-rapport-8\.csv/);
+        }
+      });
+    }
+  } finally {
+    if (root) await act(async () => root.unmount());
+    await server.close(); dom.window.close();
+  }
+});

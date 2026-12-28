@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { FileJson, FileSpreadsheet, FlaskConical, RefreshCw, RotateCcw, Sun } from "lucide-react";
-import { bytes, errorText } from "./nativeApi";
+import { bytes } from "./nativeApi";
 import type { ReportRow, ReportStatus, ReportsApi } from "./reportsApi";
 import { useView } from "./viewState";
 
@@ -50,7 +50,7 @@ export function NativeReports({ api, demo = false }: { api: ReportsApi | null; d
     let cancelled = false;
     setRows(null); setSelectedId(null); setPermission(false); setListError("");
     api.listReports().then(value => { if (!cancelled) setRows(value); })
-      .catch(e => { if (!cancelled) setListError(errorText(e)); });
+      .catch(() => { if (!cancelled) setListError("Lecture du journal des rapports indisponible. Réessayez avec Actualiser."); });
     return () => { cancelled = true; };
   }, [api, demo, retry]);
   const filtered = (rows ?? []).filter(row =>
@@ -78,10 +78,22 @@ export function NativeReports({ api, demo = false }: { api: ReportsApi | null; d
         }
       } else {
         const filename = await api.exportReport(selected.id, kind);
-        if (alive.current) setResult(filename ? "Rapport sans chemins ni empreinte exporté : " + filename : "Export annulé avant confirmation.");
+        if (!alive.current) return;
+        const expectedFilename = "diskforge-rapport-" + selected.id + "." + kind;
+        if (filename === null) setResult("Export annulé avant confirmation.");
+        else if (filename === expectedFilename) setResult("Rapport sans chemins ni empreinte exporté : " + expectedFilename);
+        else throw new Error("Nom de rapport inattendu.");
       }
-    } catch (e) { if (alive.current) setError(errorText(e)); }
-    finally { lock.current = false; if (alive.current) setBusy(false); }
+    } catch {
+      if (alive.current) {
+        setError(kind === "restore"
+          ? "Restauration non confirmée. Vérifiez le journal avant un nouvel essai."
+          : "Export du rapport non confirmé. Vérifiez l’accès au dossier et la présence d’un fichier cible.");
+      }
+    } finally {
+      lock.current = false;
+      if (alive.current) setBusy(false);
+    }
   }
 
   return <section aria-label="Rapports et restauration" className="flex flex-col gap-gutter-lg">
