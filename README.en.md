@@ -1,0 +1,47 @@
+# DiskForge
+
+[Version française](README.md) · [Source code](https://github.com/LylianMichel/DiskForge) · [License](LICENSE)
+
+DiskForge is an open-source desktop application for storage analysis and local file browsing, built with Rust, Tauri 2, React/TypeScript and SQLite.
+
+## Planned public V1
+
+**DiskForge + FileForge, local only.** Intended scope, subject to acceptance testing:
+
+- Analyze authorized folders and visualize disk usage.
+- Browse and search local files.
+- Identify duplicate candidates.
+- Perform verified copies without overwriting existing files.
+
+SyncForge and HomeCloud are deferred to later releases. LAN and remote sharing are not announced for V1. Verified copying is not the same as a fully verified move; automatic deletion, arbitrary game migration and the trusted external reader are not approved features for public use at this stage.
+
+## Current status
+
+**Technical version: 0.1.0. The current candidate is not approved for distribution.** The planned target is Windows 11, x64 and ARM64. Successful CI runs and synthetic test fixtures are not a clean installation, a complete native user journey or a signed public release. See the [release checklist and historical evidence (French)](docs/versioning-release-v1.md) and [technical details (French)](README.md#état-de-développement-et-preuves-historiques).
+
+## Installation and manual updates
+
+These instructions apply **only after an approved installer is published**; no current public download or final installer is recommended here.
+
+1. Consult official publications in the [GitHub repository](https://github.com/LylianMichel/DiskForge).
+2. Select the installer for the matching Windows architecture.
+3. Verify its origin, SHA-256 checksum and signature according to the release instructions. A checksum alone is not proof of trust.
+4. Follow the validated installation or manual update procedure, backing up required settings and data. Never disable Windows protections.
+
+WebView2 Runtime is required for the Windows desktop application; its installation mode depends on the validated package. No automatic update mechanism, final signed installer or validated current download is attested here.
+
+## Development
+
+Use the existing repository. The development stack requires Git, compatible Node.js and npm, Rust stable and Cargo. Windows native builds also require WebView2, appropriate MSVC build tools and Windows SDK. See the [official Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and [development setup and verification history (French)](README.md#développement).
+
+The web development preview uses fictional data only and cannot perform native operations. Do not test experimental builds on personal files; use dedicated fictional fixtures and preserve existing permissions. Reports, logs and local SQLite data may contain sensitive metadata; do not share them without review.
+
+## License and project information
+
+DiskForge's own contributions are made available under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). Third-party components retain their respective licenses and attribution requirements. See [licensing and provenance (French)](docs/licensing.md). The source license is not an approval to distribute an installer, nor a security certification.
+
+- [Project repository](https://github.com/LylianMichel/DiskForge)
+- [Issue tracker](https://github.com/LylianMichel/DiskForge/issues)
+- [Changelog (French)](CHANGELOG.md)
+- [Release and versioning checklist (French)](docs/versioning-release-v1.md)
+- [Detailed technical and historical documentation (French)](README.md#état-de-développement-et-preuves-historiques)
