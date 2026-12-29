@@ -141,6 +141,7 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
   };
   const page=result?.page;
   const visible=page?displayedEntries(page.items,query,library,sort):[];
+  const filteredEmpty=!!page&&page.items.length>0&&visible.length===0;
   const recommendations=mode==="native"&&page?pageRecommendations(page.items):[];
   // Both projections use exactly the same validated page and capabilities.
   const grid=presentationMode==="grid";
@@ -180,8 +181,8 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
     {result?.error&&<div role="alert" className="p-gutter-md rounded border border-light-error dark:border-dark-error"><p>{result.error}</p><button className={button} type="button" onClick={()=>{heading.current?.focus();renew();}}>Réessayer</button>{hasValidatedVisit&&history&&<button className={button} type="button" onClick={returnToLastVisit}>Revenir au dernier dossier validé</button>}</div>}
     {page&&<>
       <FileForgeMetadata catalog={activeDetails} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={selectedEntry?.entry_ref??null} onNavigate={enter} revision={detailRevision} observedPath={selectedEntry?.display_path}>
-      {!grid&&visible.length===0&&<p role="status">Aucune entrée disponible sur cette page.</p>}
-      {grid?<FileForgePresentation state={{kind:"ready",items:visible}} mode="grid" onModeChange={setPresentationMode} showModePicker={false} selectedRef={selected} onSelect={inspect} onEnter={enter} onInspect={activeDetails?inspect:undefined} provenance={mode} renderActions={secondaryActions}/>:<div className="min-w-0 overflow-auto"><table className="fileforge-list-table w-full table-fixed text-left text-body-sm">
+      {!grid&&visible.length===0&&<p role="status">{filteredEmpty?"Aucune entrée ne correspond aux filtres de cette page.":"Aucune entrée disponible sur cette page."}</p>}
+      {grid?<FileForgePresentation state={{kind:"ready",items:visible}} filteredEmpty={filteredEmpty} mode="grid" onModeChange={setPresentationMode} showModePicker={false} selectedRef={selected} onSelect={inspect} onEnter={enter} onInspect={activeDetails?inspect:undefined} provenance={mode} renderActions={secondaryActions}/>:<div className="min-w-0 overflow-auto"><table className="fileforge-list-table w-full table-fixed text-left text-body-sm">
         <thead className={muted+" text-label-sm"}><tr><th scope="col" className="p-gutter-sm">Nom affiché</th><th scope="col" className="fileforge-list-wide-meta p-gutter-sm">Type</th><th scope="col" className="fileforge-list-wide-meta p-gutter-sm">Taille logique</th><th scope="col" className="p-gutter-sm">Métadonnées</th></tr></thead>
         <tbody>{visible.map((item,index)=>{
           const isSelected=selected?.root_id===item.entry_ref.root_id&&selected?.id===item.entry_ref.id;
