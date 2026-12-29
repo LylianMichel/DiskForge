@@ -231,7 +231,7 @@ export function Dashboard() {
 <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{"Libère 142,4 Go sur le SSD système C:\\"}</p>
 </div>
 </div>
-<a className="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high hover:bg-accent hover:text-dark-on-primary text-label-lg font-label transition-colors duration-state-change" href="#/transfert">{"Prévisualiser"}</a>
+<a className="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high hover:bg-accent hover:text-light-on-primary dark:hover:text-dark-on-primary text-label-lg font-label transition-colors duration-state-change" href="#/transfert">{"Prévisualiser"}</a>
 </div>
 <div className="px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-lg">
 <div className="flex items-center gap-gutter-md">
@@ -241,7 +241,7 @@ export function Dashboard() {
 <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{"118,2 Go récupérables sans perte de données"}</p>
 </div>
 </div>
-<a className="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high hover:bg-accent hover:text-dark-on-primary text-label-lg font-label transition-colors duration-state-change" href="#/doublons">{"Inspecter"}</a>
+<a className="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high hover:bg-accent hover:text-light-on-primary dark:hover:text-dark-on-primary text-label-lg font-label transition-colors duration-state-change" href="#/doublons">{"Inspecter"}</a>
 </div>
 </div>
 </section>

@@ -52,7 +52,7 @@ function VolumeCard({volume,simulateRefresh}:{volume:Volume;simulateRefresh:()=>
 <footer className="flex items-center justify-between pt-gutter-md border-t border-light-outline-variant dark:border-dark-outline-variant">
 <span className={"text-label-sm flex items-center gap-gutter-xs "+(volume.smart==="healthy"?"text-light-success dark:text-dark-success":"text-light-warning dark:text-dark-warning")}>{volume.smart==="healthy"?<><ShieldCheck className="w-4 h-4" aria-hidden="true"/>SMART Sain</>:<><AlertTriangle className="w-4 h-4" aria-hidden="true"/>4 secteurs réalloués</>}</span>
 <div className="flex items-center gap-gutter-sm">
-<a className="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-label-lg font-label hover:bg-accent hover:text-dark-on-primary transition-colors duration-state-change" href="#/treemap" title="Ouvrir la maquette Treemap (pas de scan du volume)">{"Treemap"}</a>
+<a className="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-label-lg font-label hover:bg-accent hover:text-light-on-primary dark:hover:text-dark-on-primary transition-colors duration-state-change" href="#/treemap" title="Ouvrir la maquette Treemap (pas de scan du volume)">{"Treemap"}</a>
 <a className="px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-lg font-label" href="#/explorateur" title="Ouvrir la maquette Explorateur (pas de scan du volume)">{"Explorer"}</a>
 </div>
 </footer>
