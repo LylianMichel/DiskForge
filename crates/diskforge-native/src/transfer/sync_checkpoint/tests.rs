@@ -866,3 +866,153 @@ fn commit_busy_after_consume_update_returns_no_historical_evidence() {
 fn commit_busy_after_revoke_update_does_not_report_durable_revocation() {
     failed_commit_busy_preserves_receipt(BusyOperation::Revoke);
 }
+
+#[test]
+fn preexisting_temp_shadow_cannot_consume_main_checkpoint() {
+    // Reuse the exclusive, non-recursively-cleaned fixed-name fixture.
+    let fixture = CommitBusyFixture::new();
+    let data = bytes();
+    let plan = plan(&data);
+    let cancel = CancellationToken::default();
+    let root = root(&fixture.0);
+    let mut source = source(&root);
+    let mut journal = Checkpoint::open(connect(&fixture.0, true), true).unwrap();
+    assert_eq!(
+        journal.checkpoint(&plan, &root, &mut source, 0, BLOCK, &cancel),
+        Ok(1)
+    );
+    let old = read_record(&journal.0).unwrap();
+    drop(journal);
+    let before = fs::read(fixture.0.join(DB)).unwrap();
+
+    // Simulate an inadmissible connection with an identical TEMP table:
+    // unqualified checkpoint resolves here, although sqlite_schema, the
+    // main user_version, and its durable row are all correct.
+    let conn = connect(&fixture.0, false);
+    conn.execute_batch(&SCHEMA.replacen("CREATE TABLE", "CREATE TEMP TABLE", 1))
+        .unwrap();
+    assert_eq!(
+        conn.execute(
+            "INSERT INTO temp.checkpoint SELECT * FROM main.checkpoint",
+            [],
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(read_record(&conn).unwrap(), old);
+    assert_eq!(
+        conn.query_row("SELECT sql FROM sqlite_schema", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        SCHEMA
+    );
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM temp.sqlite_schema", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+
+    match Checkpoint::open(conn, false) {
+        Err(Failure::Database) => {} // expected admission refusal
+        Ok(mut shadowed) => {
+            // RED diagnostic on the old implementation: demonstrate real
+            // false one-use historical evidence before failing this test.
+            assert_eq!(
+                shadowed.consume_for_review(&plan, &root, &mut source, 1, &cancel),
+                Ok(HistoricalPrefix {
+                    offset: BLOCK,
+                    digest: Sha256::digest(&data[..BLOCK_BYTES]).into(),
+                })
+            );
+            assert_eq!(
+                shadowed
+                    .0
+                    .query_row("SELECT state FROM temp.checkpoint", [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                shadowed
+                    .0
+                    .query_row("SELECT state FROM main.checkpoint", [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+            drop(shadowed);
+            let reopened = Checkpoint::open(connect(&fixture.0, false), false).unwrap();
+            assert_eq!(read_record(&reopened.0).unwrap(), old);
+            panic!("TEMP shadow yielded historical evidence without durable consumption");
+        }
+        Err(other) => panic!("unexpected admission refusal: {other:?}"),
+    }
+
+    assert_eq!(fs::read(fixture.0.join(DB)).unwrap(), before);
+    fixture.assert_parts(&data[..BLOCK_BYTES], &data);
+    let mut journal = Checkpoint::open(connect(&fixture.0, false), false).unwrap();
+    assert_eq!(read_record(&journal.0).unwrap(), old);
+    assert_eq!(
+        journal.consume_for_review(&plan, &root, &mut source, 1, &cancel),
+        Ok(HistoricalPrefix {
+            offset: BLOCK,
+            digest: Sha256::digest(&data[..BLOCK_BYTES]).into(),
+        })
+    );
+    drop(journal);
+    let mut journal = Checkpoint::open(connect(&fixture.0, false), false).unwrap();
+    assert_eq!(read_record(&journal.0).unwrap().unwrap().state, 1);
+    assert_eq!(
+        journal.consume_for_review(&plan, &root, &mut source, 1, &cancel),
+        Err(Failure::State)
+    );
+    fixture.assert_parts(&data[..BLOCK_BYTES], &data);
+}
+
+#[test]
+fn preexisting_temp_object_refused_before_main_checkpoint_initialization() {
+    let fixture = CommitBusyFixture::new();
+    let data = bytes();
+    let conn = connect(&fixture.0, true);
+    conn.execute_batch("CREATE TEMP TABLE unrelated_fixture (id INTEGER);")
+        .unwrap();
+    assert_eq!(
+        conn.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert!(matches!(
+        Checkpoint::open(conn, true),
+        Err(Failure::Database)
+    ));
+    let conn = connect(&fixture.0, false);
+    assert_eq!(
+        conn.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM main.sqlite_schema", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    fixture.assert_parts(&data[..BLOCK_BYTES], &data);
+
+    // Normal empty dedicated connection remains admissible.
+    let mut journal = Checkpoint::open(conn, true).unwrap();
+    let root = root(&fixture.0);
+    assert_eq!(
+        journal.checkpoint(
+            &plan(&data),
+            &root,
+            &mut source(&root),
+            0,
+            BLOCK,
+            &CancellationToken::default(),
+        ),
+        Ok(1)
+    );
+    fixture.assert_parts(&data[..BLOCK_BYTES], &data);
+}

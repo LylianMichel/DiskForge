@@ -332,6 +332,15 @@ struct Checkpoint(Connection);
 
 impl Checkpoint {
     fn open(mut conn: Connection, create: bool) -> Result<Self, Failure> {
+        // A preexisting TEMP table can shadow the main checkpoint, and a
+        // TEMP trigger may change its behavior. This connection is owned
+        // exclusively by Checkpoint after admission; never accept those
+        // objects or initialize a main DB through such a connection.
+        let temp_objects: i64 =
+            conn.query_row("SELECT count(*) FROM temp.sqlite_schema", [], |r| r.get(0))?;
+        if temp_objects != 0 {
+            return Err(Failure::Database);
+        }
         conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=1000;")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
