@@ -6,7 +6,7 @@ import { checkDirectories, checkSearchPage, sameScope, validScope, type Director
 const surface="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container dark:bg-dark-surface-container";
 const button="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-md border border-light-outline-variant dark:border-dark-outline-variant disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
-const input="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm py-gutter-xs";
+const input="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm py-gutter-xs placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant";
 type Applied={filters:FileFilters;sort:FileSort};
 type PendingQuery={scope:SearchScope;id:number;cancelRequested:boolean;ack:Promise<boolean>|null};
 const apiKeys=new WeakMap<FileForgeSearchApi,number>();

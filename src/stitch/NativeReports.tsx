@@ -105,7 +105,7 @@ export function NativeReports({ api, demo = false }: { api: ReportsApi | null; d
       </div>
       <div className="flex flex-wrap gap-gutter-sm">
         <label className="sr-only" htmlFor="report-search">ID ou statut du rapport</label>
-        <input id="report-search" type="search" value={query} disabled={busy} placeholder="ID ou statut…" className={surface + " px-gutter-sm py-gutter-xs text-body-sm"}
+        <input id="report-search" type="search" value={query} disabled={busy} placeholder="ID ou statut…" className={surface + " px-gutter-sm py-gutter-xs text-body-sm placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant"}
           onChange={event => { setQuery(event.target.value); setSelectedId(null); setPermission(false); }}/>
         <button type="button" className={secondary} disabled={disabled} onClick={() => void execute("json")}><FileJson className="w-4 h-4 text-accent"/>Exporter JSON</button>
         <button type="button" className={secondary} disabled={disabled} onClick={() => void execute("csv")}><FileSpreadsheet className="w-4 h-4 text-accent"/>Exporter CSV</button>

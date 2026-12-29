@@ -8,7 +8,7 @@ import type { NativeState } from "./useNative";
 const surface = "rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant";
 const muted = "text-light-on-surface-variant dark:text-dark-on-surface-variant";
 const secondary = "px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-label-lg disabled:opacity-40";
-const fieldClass = "rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-body-sm px-gutter-sm py-gutter-xs w-full";
+const fieldClass = "rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-body-sm px-gutter-sm py-gutter-xs w-full placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant";
 const primary = "px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-lg";
 type Rectangle = { block: VisualBlock; index: number; x: number; y: number; w: number; h: number };
 
