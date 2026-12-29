@@ -13,6 +13,29 @@ Source de vérité : [roadmap §§6–8 et 10](07-diskforge.md), [issues GitHub]
 [README](../README.md), [CHANGELOG](../CHANGELOG.md) et
 [descripteur provisoire](release-candidate.json).
 
+## Mise à jour du 29/12/2026 — preuve de développement, pas une release
+
+Sur `dev` `a84bc20136214f50030fe42303d1c44c98ff0e3b`, la [CI
+52500732578](https://github.com/LylianMichel/DiskForge/actions/runs/52500732578)
+a réussi 2/2. Le job [Linux 162421685579](https://github.com/LylianMichel/DiskForge/actions/runs/52500732578/job/162421685579)
+a validé les tests frontend, la garde IPC/confidentialité et les deux tests TCP de reprise #649. Le job [Windows
+ARM64 162421685036](https://github.com/LylianMichel/DiskForge/actions/runs/52500732578/job/162421685036)
+a validé les tests scanner/natifs, le contrôle ACL de fixture et les 15 tests
+FileForge TXT (0 échec, 0 ignoré). La compilation native est sans installateur ;
+les recettes NTFS opt-in DFU-011, DFU-037 et #108 sont ignorées. Aucune preuve d'installation
+sur compte standard ni de nouveau contrôle d'index des dépendances n'en découle.
+
+| Porte | État au 29/12/2026 |
+| --- | --- |
+| [#100](https://github.com/LylianMichel/DiskForge/issues/100) | Clos pour le développement après intégration de #650 et [CI 52487032741](https://github.com/LylianMichel/DiskForge/actions/runs/52487032741). Recette graphique isolée : refus secondaire, Non, choix A/B fictifs et absence de choix/sink après rechargement réel pendant le dialogue. Fermeture demandée pendant le dialogue différée ; pas de preuve native Close+Oui en cours de dialogue. |
+| [#623](https://github.com/LylianMichel/DiskForge/issues/623) | Ouvert : signature Authenticode réelle, vérification des exécutables finaux et recette positive du lecteur signé/approuvé ; garde TXT fermée jusque-là. Aucun lecteur externe lancé. |
+| #106, #162/#163, #351/#355 | Restent ouverts pour leurs propres preuves. #649 a ajouté reprise TLS sur TCP localhost et refus d'un pair étranger ; aucun transfert inter-PC ou accès LAN natif n'est attesté. |
+| #39, #41–44, #86, #198 | Restent ouverts ; déplacement réel, audit final, installation propre, décision release et autres critères P0 ne sont pas satisfaits par ces résultats. |
+
+Le relevé JSON du 27/12 dans `release-candidate.json` et les constats ci-dessous
+restent historiques. Aucun champ de décision de release, numéro de version,
+artefact attesté, tag ou publication n'est modifié par cette mise à jour.
+
 ## Mise à jour du 28/12/2026 — licence du code source
 
 Le propriétaire choisit GPL-3.0 (version 3 uniquement) pour ses contributions.

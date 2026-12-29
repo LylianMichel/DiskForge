@@ -111,7 +111,9 @@ l'affichage sur la machine cible restent à compiler et vérifier.
   approbations de signature. [Conditions](https://signpath.org/terms).
   Un candidat limité doit d'abord être autorisé et validé ; pas de
   candidature, signature, tag ou publication automatique. La signature
-  du setup ne remplace pas celle du lecteur dédié (#100).
+  du setup ne remplace pas celle du lecteur dédié : les preuves de signature
+  et d'ouverture réelle relèvent de [#623](https://github.com/LylianMichel/DiskForge/issues/623),
+  distinct de #100 clos pour son périmètre de développement.
 
 ## Contrat documentaire d’un futur artefact distribué (#41, #43)
 
