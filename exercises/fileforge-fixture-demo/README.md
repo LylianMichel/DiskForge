@@ -1,6 +1,6 @@
 # P11-004 (#90) — Mini-exercice FileForge
 
-**Brouillon pédagogique** : aucun nouveau dépôt, paquet npm, crate ou runtime. Référence [P07-004](https://github.com/LylianMichel/DiskForge/issues/4) et exercice [size-demo](../size-demo/README.md). La porte #86 et les tickets #87–89 restent à valider avant clôture. Ce fichier Rust est autonome, il ne réalise aucune véritable opération sur le système de fichiers.
+**Brouillon pédagogique** : aucun nouveau dépôt, paquet npm, crate ou runtime. Référence [P07-004](https://github.com/LylianMichel/DiskForge/issues/4) et exercice [size-demo](../size-demo/README.md). Les tickets #87 et #89 sont clôturés ; #88 et la porte #86 restent ouverts. Le ticket #90 reste ouvert. Ce fichier Rust est autonome, il ne réalise aucune véritable opération sur le système de fichiers.
 
 ## Comprendre l'architecture
 
@@ -59,7 +59,7 @@ Le test `overflow_refused` vérifie le refus de taille dépassant u64 ; `invalid
 
 ## Validation du développeur
 
-- [ ] Exécuter le mini-exercice localement.
+- [ ] Exécuter le mini-exercice localement (suite de tests attestée ; exécution distincte de la démonstration non attestée).
 - [ ] Expliquer la différence entre taille et contenu ; entre `Result` et valeur directe.
 - [ ] Expliquer l'erreur et prédire les trois requêtes proposées.
 - [ ] Confirmer que le programme n'accède à aucun fichier réel.
@@ -69,4 +69,8 @@ DEV doit faire l'exercice et l'expliquer. La preuve cloud ne vaut pas accompliss
 
 ## Preuve cloud de l'exemple
 
-Compilation et exécution effectives sous Linux x86_64 avec rustc stable 1.100.1 : sortie exacte ci-dessus ; `rustc --test` puis exécution : **5 tests réussis, 0 échec, 0 ignoré** (0,01 s). Testés : filtre/total, casse et tri, résultat vide, entrée invalide, dépassement numérique. Les binaires temporaires ne font pas partie des fichiers du ticket. Aucun test sur PC Windows ni validation pédagogique DEV à ce stade.
+Compilation et exécution effectives sous Linux x86_64 avec rustc stable 1.100.1 : sortie exacte ci-dessus ; `rustc --test` puis exécution : **5 tests réussis, 0 échec, 0 ignoré** (0,01 s). Testés : filtre/total, casse et tri, résultat vide, entrée invalide, dépassement numérique. Les binaires temporaires ne font pas partie des fichiers du ticket. Cette preuve est historique et ne constitue pas un nouveau test sur Windows.
+
+## Preuve DEV partielle — 26 décembre 2026
+
+Le [commentaire de preuve du ticket #90](https://github.com/LylianMichel/DiskForge/issues/90#issuecomment-8103814234) consigne l'exécution par le développeur sous Windows ARM64 dans la copie QA de `c58e95892660a4cbad037032872aa85d609ad185` : **5 tests réussis, 0 échec, 0 ignoré**. Le développeur a expliqué le refus d'une extension invalide et le contrôle de dépassement numérique ; les entrées sont des métadonnées fictives, les sorties un filtre et un total. Aucun scan ni copie réel. Le blob de `main.rs` (`d71cf0e6ccfb9df673241fef6bd0c92a133f213d`) est identique sur ce candidat et sur `dev` au commit `efbb54c58db14fdeeeb12aa4018ff9defa57f6b1` (vérification documentaire du 29/12/2026, sans réexécution). L'exécution distincte de la démonstration Windows et le reste de la compréhension DEV ne sont pas attestés par ce relevé ; #86 reste ouvert. Aucune clôture.
