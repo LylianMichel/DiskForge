@@ -14,11 +14,17 @@ test("FileForge file candidate : explicit add/dispatch/cancel, exact observation
   globalThis.IS_REACT_ACT_ENVIRONMENT=true;
   const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
   let root,revision=1,requests=[],rows=[],refuse=false,cancelTooLate=false,duplicate=false,actions=0;
+  let holdSnapshot=false,resolveSnapshot;
   const view=()=>({epoch:3,revision,rows:[...rows]});
   const waiting=id=>({id,phase:"waiting_for_confirmation",total_bytes:3,copied_bytes:0});
   const expectFence=(e,r)=>{assert.equal(e,3);assert.equal(r,revision);revision++;};
   const api={
-    snapshot:async(...a)=>{assert.deepEqual(a,[]);requests.push(["snapshot"]);if(duplicate)return {epoch:3,revision:++revision,rows:[waiting(6),waiting(6)]};return view();},
+    snapshot:async(...a)=>{
+      assert.deepEqual(a,[]);requests.push(["snapshot"]);
+      if(holdSnapshot)return new Promise(resolve=>{resolveSnapshot=resolve;});
+      if(duplicate)return {epoch:3,revision:++revision,rows:[waiting(6),waiting(6)]};
+      return view();
+    },
     pick:async(e,r,...a)=>{assert.deepEqual(a,[]);expectFence(e,r);requests.push(["pick",e,r]);rows.push(waiting(rows.length?9:7));return view();},
     dispatch:async(e,r,id,...a)=>{assert.deepEqual(a,[]);expectFence(e,r);requests.push(["dispatch",e,r,id]);assert.equal(id,7);if(refuse)throw "Sélection native refusée";rows=[{...rows[0],phase:"copy_published",copied_bytes:3},...rows.slice(1)];return view();},
     cancel:async(e,r,id,...a)=>{assert.deepEqual(a,[]);expectFence(e,r);requests.push(["cancel",e,r,id]);if(cancelTooLate){
@@ -42,8 +48,28 @@ test("FileForge file candidate : explicit add/dispatch/cancel, exact observation
     assert.deepEqual(requests,[]);assert.equal(document.querySelector('[aria-label="File native de copies"]'),null);
     await act(async()=>root.render(React.createElement(Harness,{enabled:true})));
     assert.deepEqual(requests,[["snapshot"]]);
+    const observation=()=>document.querySelector('article[aria-label="File native de copies"] > p[role="status"]');
+    const status=observation();
+    assert.ok(status);
+    assert.equal(status.textContent,"Aucune sélection ni opération observée.");
+    holdSnapshot=true;
+    await click("Actualiser la file");
+    assert.equal(observation(),status);
+    assert.equal(status.textContent,"Observation ou dialogue natif en cours…");
+    assert.doesNotMatch(document.body.textContent,/Aucune sélection ni opération observée/);
+    assert.equal(find("Actualiser la file").disabled,true);
+    assert.equal(typeof resolveSnapshot,"function");
+    holdSnapshot=false;
+    await act(async()=>resolveSnapshot(view()));
+    assert.equal(observation(),status);
+    assert.equal(status.textContent,"Aucune sélection ni opération observée.");
+    assert.deepEqual(requests,[["snapshot"],["snapshot"]]);
+    assert.equal(actions,0);
     assert.equal(find("Confirmer et démarrer").disabled,true);
     await click("Ajouter une copie");await click("Ajouter une copie");
+    assert.equal(observation(),status);
+    assert.equal(status.textContent,"");
+    assert.ok(status.classList.contains("sr-only"));
     assert.equal(requests.filter(r=>r[0]==="dispatch").length,0,"no auto-dispatch on selection");
     assert.match(document.body.textContent,/#7.*En attente de confirmation native/);
     await click("Confirmer et démarrer");
@@ -75,6 +101,8 @@ test("FileForge file candidate : explicit add/dispatch/cancel, exact observation
     assert.equal(document.querySelector('button[aria-label="Demander annulation de la copie #11"]'),null);
     duplicate=true;await click("Actualiser la file");
     assert.match(document.body.textContent,/incohérente/);
+    assert.equal(observation(),status);
+    assert.equal(status.textContent,"File non observée ; actualisez avant une commande.");
     assert.equal(find("Ajouter une copie").disabled,true);
   }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
 });
