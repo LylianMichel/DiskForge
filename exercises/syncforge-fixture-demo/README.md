@@ -1,6 +1,6 @@
 # P14-004 (#139) — Apprentissage SyncForge : comparaison fictive
 
-**Exercice pur et isolé, DEV PENDING.** Référence [P07-004](https://github.com/LylianMichel/DiskForge/issues/4) et objectif #136. Aucun nouveau dépôt, paquet, crate, runtime ou réseau. Les gates #135/#145 restent fermés. L'exercice ne constitue pas un moteur de synchronisation, un contrat IPC, un partage de fichiers ou une preuve de version/hash réelle.
+**Exercice pur et isolé, preuve DEV partielle.** Référence [P07-004](https://github.com/LylianMichel/DiskForge/issues/4) et objectif #136. Aucun nouveau dépôt, paquet, crate, runtime ou réseau. #138 et #145 sont clôturés ; la porte #135 et le ticket #139 restent ouverts. L'exercice ne constitue pas un moteur de synchronisation, un contrat IPC, un partage de fichiers ou une preuve de version/hash réelle.
 
 ## Concepts à comprendre
 
@@ -53,9 +53,9 @@ rustc --edition 2021 --test exercises/syncforge-fixture-demo/main.rs -o "$out/te
 "$out/tests"
 ```
 
-## Validation DEV (non accomplie)
+## Validation DEV (partielle, à compléter)
 
-- [ ] Réaliser le mini-exercice ; expliquer entrées, sorties et une erreur.
+- [ ] Réaliser le mini-exercice ; expliquer entrées, sorties et une erreur (suite de tests attestée ; validation pédagogique complète non attestée).
 - [ ] Comprendre que le résultat ne permet jamais de lancer une sync ou un accès au fichier.
 - [ ] Confirmer que seuls des jeux de données fictifs sont utilisés.
 - [ ] Comprendre conflits/unknown/absence et pourquoi la future base de référence doit être corroborée.
@@ -65,3 +65,7 @@ La validation pédagogique reste DEV ; aucune intégration réelle ni accès ré
 ## Preuve cloud effective
 
 Rust stable 1.100.1, Linux x86_64 : compilation `rustc --edition 2021` et exécution ont produit exactement les quatre lignes annoncées. Compilation `rustc --test` puis exécution : **8/8 tests réussis, 0 échec, 0 ignoré** (0,01 s). Cas : fixture attendue, manifestes identiques, absence sans suppression, base inconnue, incomplet, doublon d'identifiant, stamp contradictoire et ordre stable. Aucun accès aux données, réseau, synchronisation, IPC ou opération réelle. Les binaires temporaires ne sont pas inclus dans le ticket ni dans sa sauvegarde.
+
+## Preuve DEV partielle — 26 décembre 2026
+
+Le [commentaire de preuve du ticket #139](https://github.com/LylianMichel/DiskForge/issues/139#issuecomment-8103814933) consigne l'exécution par le développeur sous Windows ARM64 dans la copie QA de `c58e95892660a4cbad037032872aa85d609ad185` : **8 tests réussis, 0 échec, 0 ignoré**. Le développeur a expliqué pourquoi conserver les deux versions en cas de modifications des deux côtés depuis la base commune évite la perte de données. Les métadonnées sont fictives ; aucune décision réelle d'accès, de transfert ou de synchronisation. Le blob de `main.rs` (`b7b12c61250e25d406ff1d5384f7193c843a3857`) est identique sur ce candidat et sur `dev` au commit `efbb54c58db14fdeeeb12aa4018ff9defa57f6b1` (vérification documentaire du 29/12/2026, sans réexécution). La validation DEV complète, notamment l'explication d'une erreur et la porte #135, restent en attente. Aucune clôture.
