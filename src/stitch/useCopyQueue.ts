@@ -61,7 +61,20 @@ export function useCopyQueue(api:FileForgeQueueApi|undefined,onAction:()=>void){
       if(next.epoch!==old.epoch||next.revision<=old.revision)throw new Error("Observation de la file expirée.");
       if(scope.current===current){current.view=next;setProjection({owner:current,view:next,busy:false,error:""});}
     }catch(e){
-      if(scope.current===current)setProjection({owner:current,view:null,busy:false,error:errorText(e)});
+      if(scope.current!==current)return;
+      let observed:QueueView|null=null;
+      if(kind==="cancel"&&old.rows.some(row=>row.id===id&&row.phase==="running")){
+        // The shared worker may have crossed its publication barrier while
+        // cancellation was in flight. Reobserve once; never retry the command.
+        try{
+          const next=decodeQueue(await current.api.snapshot());
+          if(next.epoch===old.epoch&&next.revision>old.revision)observed=next;
+        }catch{/* no actionable observation */}
+      }
+      if(scope.current===current){
+        current.view=observed;
+        setProjection({owner:current,view:observed,busy:false,error:errorText(e)});
+      }
     }finally{
       current.locked=false;
       if(scope.current===current)onAction();

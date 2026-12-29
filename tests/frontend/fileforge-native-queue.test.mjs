@@ -13,7 +13,7 @@ test("FileForge file candidate : explicit add/dispatch/cancel, exact observation
     Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
   globalThis.IS_REACT_ACT_ENVIRONMENT=true;
   const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
-  let root,revision=1,requests=[],rows=[],refuse=false,duplicate=false,actions=0;
+  let root,revision=1,requests=[],rows=[],refuse=false,cancelTooLate=false,duplicate=false,actions=0;
   const view=()=>({epoch:3,revision,rows:[...rows]});
   const waiting=id=>({id,phase:"waiting_for_confirmation",total_bytes:3,copied_bytes:0});
   const expectFence=(e,r)=>{assert.equal(e,3);assert.equal(r,revision);revision++;};
@@ -21,7 +21,12 @@ test("FileForge file candidate : explicit add/dispatch/cancel, exact observation
     snapshot:async(...a)=>{assert.deepEqual(a,[]);requests.push(["snapshot"]);if(duplicate)return {epoch:3,revision:++revision,rows:[waiting(6),waiting(6)]};return view();},
     pick:async(e,r,...a)=>{assert.deepEqual(a,[]);expectFence(e,r);requests.push(["pick",e,r]);rows.push(waiting(rows.length?9:7));return view();},
     dispatch:async(e,r,id,...a)=>{assert.deepEqual(a,[]);expectFence(e,r);requests.push(["dispatch",e,r,id]);assert.equal(id,7);if(refuse)throw "Sélection native refusée";rows=[{...rows[0],phase:"copy_published",copied_bytes:3},...rows.slice(1)];return view();},
-    cancel:async(e,r,id,...a)=>{assert.deepEqual(a,[]);expectFence(e,r);requests.push(["cancel",e,r,id]);assert.equal(id,9);rows=[rows[0],{...rows[1],phase:"cancelled_before_start"}];return view();},
+    cancel:async(e,r,id,...a)=>{assert.deepEqual(a,[]);expectFence(e,r);requests.push(["cancel",e,r,id]);if(cancelTooLate){
+      assert.equal(id,11);
+      rows=[{...rows[0],phase:"copy_published",copied_bytes:3}];
+      throw Error("Publication déjà engagée");
+    }
+    assert.equal(id,9);rows=[rows[0],{...rows[1],phase:"cancelled_before_start"}];return view();},
   };
   const find=name=>{const b=[...document.querySelectorAll("button")].find(x=>x.textContent.includes(name));assert.ok(b,name);return b;};
   const click=async name=>{const b=find(name);assert.equal(b.disabled,false,name);await act(async()=>b.click());};
@@ -55,6 +60,19 @@ test("FileForge file candidate : explicit add/dispatch/cancel, exact observation
     assert.match(document.body.textContent,/Sélection native refusée/);
     assert.equal(find("Confirmer et démarrer").disabled,true);
     assert.ok(!document.body.textContent.includes("#7"),"stale actionable view removed");
+    rows=[{...waiting(11),phase:"running",copied_bytes:2}];revision++;
+    await click("Actualiser la file");
+    assert.match(document.body.textContent,/#11.*Copie en cours/);
+    cancelTooLate=true;
+    const beforeLateCancel=requests.length;
+    const cancelActive=document.querySelector('button[aria-label="Demander annulation de la copie #11"]');
+    assert.ok(cancelActive&&!cancelActive.disabled);
+    await act(async()=>cancelActive.click());
+    assert.deepEqual(requests.slice(beforeLateCancel).map(request=>request[0]),["cancel","snapshot"],
+      "a late cancellation refusal must trigger a read, never a mutation retry");
+    assert.match(document.body.textContent,/#11.*Copie v.rifi.e et publi.e/);
+    assert.doesNotMatch(document.body.textContent,/#11.*Annulation demand.e/);
+    assert.equal(document.querySelector('button[aria-label="Demander annulation de la copie #11"]'),null);
     duplicate=true;await click("Actualiser la file");
     assert.match(document.body.textContent,/incohérente/);
     assert.equal(find("Ajouter une copie").disabled,true);
@@ -141,4 +159,94 @@ test("FileForge queue capability : refuse missing, callable, malformed and acces
     assert.equal(fileForgeQueueApiFor(refusing),undefined);
     assert.equal(reads,0,"no accessor or fallback get invoked");assert.equal(calls,0,"no IPC invoked");
   }finally{await server.close();}
+});
+
+test("FileForge queue: late cancel recovery keeps the exact scope and lock",async()=>{
+  const dom=new JSDOM("<!doctype html><div id='root'></div>",{url:"http://localhost/"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])
+    Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  const {useCopyQueue}=await server.ssrLoadModule("/src/stitch/useCopyQueue.ts");
+  const {NativeCopyQueue}=await server.ssrLoadModule("/src/stitch/NativeCopyQueue.tsx");
+  const row={id:11,phase:"running",total_bytes:3,copied_bytes:2};
+  const view=(epoch=3,revision=5,rows=[row])=>({epoch,revision,rows});
+  const deferred=()=>{let resolve,reject;const promise=new Promise((ok,err)=>{resolve=ok;reject=err;});return {promise,resolve,reject};};
+  const control=name=>[...document.querySelectorAll("button")].find(button=>button.textContent.includes(name));
+  let root;
+  try{
+    for(const recovery of ["foreign","equal","older","rejected","malformed","fresh","swap-before","unmount-before","swap-after","unmount-after"]){
+      const cancel=deferred(),snapshot=deferred();
+      const calls=[];
+      let actions=0,queue;
+      const api={
+        snapshot:()=>{calls.push("snapshot");return calls.length===1?Promise.resolve(view()):snapshot.promise;},
+        cancel:(...args)=>{calls.push("cancel");assert.deepEqual(args,[3,5,11]);return cancel.promise;},
+        pick:async()=>{calls.push("pick");throw Error("unexpected pick");},
+        dispatch:async()=>{calls.push("dispatch");throw Error("unexpected dispatch");},
+      };
+      const updated={...api,snapshot:async()=>view(8,1,[{...row,id:22,phase:"waiting_for_confirmation",copied_bytes:0}])};
+      const changed=()=>actions++;
+      function Harness({adapter}){
+        queue=useCopyQueue(adapter,changed);
+        return React.createElement(NativeCopyQueue,{queue,blocked:false,sharedActive:false});
+      }
+      root=createRoot(document.getElementById("root"));
+      const render=adapter=>act(async()=>root.render(React.createElement(Harness,{adapter})));
+      const unmount=async()=>{await act(async()=>root.unmount());root=null;};
+      await render(api);
+      await act(async()=>control("Demander annulation").click());
+      assert.deepEqual(calls,["snapshot","cancel"],recovery);
+
+      if(recovery==="swap-before")await render(updated);
+      if(recovery==="unmount-before")await unmount();
+      await act(async()=>cancel.reject(Error("Publication already engaged")));
+      if(recovery.endsWith("-before")){
+        assert.deepEqual(calls,["snapshot","cancel"],recovery);
+      }else{
+        assert.deepEqual(calls,["snapshot","cancel","snapshot"],recovery);
+        if(recovery==="fresh"){
+          assert.equal(control("Actualiser la file").disabled,true);
+          assert.equal(control("Demander annulation").disabled,true);
+          const inFlight=queue;
+          await act(async()=>{await Promise.all([inFlight.cancel(11),inFlight.refresh()]);});
+          assert.deepEqual(calls,["snapshot","cancel","snapshot"],"recovery holds both command and refresh locks");
+          assert.equal(actions,0,"observer notification follows completion");
+        }
+        if(recovery==="swap-after")await render(updated);
+        if(recovery==="unmount-after")await unmount();
+        await act(async()=>{
+          switch(recovery){
+            case "foreign":snapshot.resolve(view(7,6));break;
+            case "equal":snapshot.resolve(view(3,5));break;
+            case "older":snapshot.resolve(view(3,4));break;
+            case "rejected":snapshot.reject(Error("Read refused"));break;
+            case "malformed":snapshot.resolve(view(3,6,[{...row,copied_bytes:4}]));break;
+            default:snapshot.resolve(view(3,6,[{...row,phase:"copy_published",copied_bytes:3}]));
+          }
+        });
+      }
+
+      if(recovery.startsWith("swap")){
+        assert.match(document.body.textContent,/#22.*En attente/,recovery);
+        assert.doesNotMatch(document.body.textContent,/#11/,recovery);
+        assert.equal(actions,0,recovery);
+      }else if(recovery.startsWith("unmount")){
+        assert.equal(document.body.textContent,"",recovery);
+        assert.equal(actions,0,recovery);
+      }else if(recovery==="fresh"){
+        assert.match(document.body.textContent,/#11.*Copie v.rifi.e et publi.e/);
+        assert.equal(actions,1);
+      }else{
+        assert.equal(queue.view,null,recovery);
+        assert.equal(control("Ajouter une copie").disabled,true,recovery);
+        assert.equal(control("Confirmer et d").disabled,true,recovery);
+        assert.equal(control("Demander annulation"),undefined,recovery);
+        assert.equal(control("Actualiser la file").disabled,false,recovery);
+        assert.match(document.body.textContent,/Publication already engaged/,recovery);
+        assert.equal(actions,1,recovery);
+      }
+      if(root)await unmount();
+    }
+  }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
 });
