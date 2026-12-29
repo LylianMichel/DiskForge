@@ -5,6 +5,19 @@ import { createServer } from "vite";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 
+function metadata(button,name,expected){
+  assert.equal(button.getAttribute("aria-label"),"Sélectionner "+name);
+  const id=button.getAttribute("aria-describedby");
+  assert.ok(id);
+  const span=document.getElementById(id);
+  assert.ok(span);
+  assert.ok(button.contains(span));
+  assert.equal(span.tagName,"SPAN");
+  assert.equal(span.textContent,expected);
+  assert.equal([...document.querySelectorAll("[id]")].filter(el=>el.id===id).length,1);
+  return id;
+}
+
 test("FileForge fixture liste/grille : métadonnées, Unicode, clavier, refus",async()=>{
   const dom=new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>",{url:"http://localhost/"});
   for(const name of ["window","document","location","HTMLElement","Event","MouseEvent","KeyboardEvent"])
@@ -30,6 +43,13 @@ test("FileForge fixture liste/grille : métadonnées, Unicode, clavier, refus",a
     assert.equal(rows().length,2);
     assert.match(rows()[0].textContent,/épreuve.txt.*0 octets/);
     assert.match(rows()[1].textContent,/Taille indisponible.*Date indisponible/);
+    const known="Fichier • 0 octets • "+new Date(1700000000*1000).toLocaleString("fr-FR",{timeZone:"UTC"})+" UTC";
+    const absent="Fichier • Taille indisponible • Date indisponible";
+    const checkFixture=()=>{
+      metadata(rows()[0],items[0].display_path,known);
+      metadata(rows()[1],items[1].display_path,absent);
+    };
+    checkFixture();
     await act(async()=>rows()[0].focus());
     await act(async()=>rows()[0].dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true})));
     assert.equal(document.activeElement,rows()[1]);
@@ -41,6 +61,7 @@ test("FileForge fixture liste/grille : métadonnées, Unicode, clavier, refus",a
     assert.equal(rows().length,2);
     assert.equal(rows()[1].getAttribute("aria-pressed"),"true");
     assert.match(rows()[0].textContent,/épreuve.txt.*0 octets/);
+    checkFixture();
     await render({kind:"ready",items:[]});
     assert.match(document.body.textContent,/fictif est vide/);
     assert.equal(rows().length,0);
@@ -51,6 +72,19 @@ test("FileForge fixture liste/grille : métadonnées, Unicode, clavier, refus",a
     assert.equal(rows().length,0);
     await render({kind:"loading"});
     assert.equal(document.querySelector("[aria-busy=true]").getAttribute("aria-busy"),"true");
+    const parallel=async(first)=>await act(async()=>root.render(React.createElement(React.Fragment,null,
+      React.createElement(FileForgePresentation,{key:"a",state:first,mode:"list",onModeChange:()=>{}}),
+      React.createElement(FileForgePresentation,{key:"b",state:ready,mode:"grid",onModeChange:()=>{}})
+    )));
+    await parallel(ready);
+    assert.equal(rows().length,4);
+    const ids=rows().map((row,i)=>metadata(row,items[i%2].display_path,i%2===0?known:absent));
+    assert.equal(new Set(ids).size,4);
+    await parallel({kind:"ready",items:[{...items[0],size_bytes:42,modified_unix_seconds:null}]});
+    assert.equal(rows().length,3);
+    metadata(rows()[0],items[0].display_path,"Fichier • 42 octets • Date indisponible");
+    metadata(rows()[1],items[0].display_path,known);
+    metadata(rows()[2],items[1].display_path,absent);
   } finally{
     if(root)await act(async()=>root.unmount());
     await server.close();dom.window.close();
@@ -148,6 +182,9 @@ test("grille native partage page, sélection, actions sûres et refus avec la li
     const selected=card("épreuve.txt");
     assert.equal(selected.getAttribute("aria-pressed"),"true");
     assert.match(selected.textContent,/0 octets/);
+    metadata(selected,entries[1].display_path,"Fichier • 0 octets • Date indisponible");
+    metadata(card("/dossier"),entries[0].display_path,"Dossier • Taille indisponible • Date indisponible");
+    metadata(card("/lien"),entries[2].display_path,"Lien non suivi • Taille indisponible • Date indisponible");
     const link=card("/lien").closest("li");
     assert.equal(link.querySelector("[data-copy-intent-source]"),null);
     assert.equal(link.querySelector("[data-fileforge-enter]"),null);
@@ -169,6 +206,7 @@ test("grille native partage page, sélection, actions sûres et refus avec la li
     await mode("Grille");
     await mode("Suivant");
     assert.equal(lists,2);assert.equal(document.querySelectorAll("[data-fileforge-item]").length,1);
+    metadata(card("/later-47"),entries[50].display_path,"Fichier • Taille indisponible • Date indisponible");
     fail=true;
     await mode("Précédent");
     assert.equal(document.querySelectorAll("[data-fileforge-item]").length,0);

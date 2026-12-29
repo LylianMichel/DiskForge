@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import { File, Folder, LayoutGrid, List, Link2, FlaskConical } from "lucide-react";
 import type { EntryRef, FileItem } from "../fileForgeCatalog";
 import { entryName } from "../fileForgeIntelligence";
@@ -58,6 +58,7 @@ export function FileForgePresentation({state,mode,onModeChange,showModePicker=tr
   renderActions?:(entry:FileForgePresentationEntry)=>ReactNode;
 }){
   const native=provenance==="native";
+  const metadataId=useId();
   const [picked,setPicked]=useState<string|null>(null);
   const items=state.kind==="ready"?state.items:[];
   const controlled=selectedRef!==undefined;
@@ -83,14 +84,15 @@ export function FileForgePresentation({state,mode,onModeChange,showModePicker=tr
       {items.map((entry,index)=>{
         const Icon=entry.kind==="directory"?Folder:entry.kind==="symlink"?Link2:File;
         const isSelected=selected===entry;
+        const descriptionId=metadataId+"-"+index;
         return <li key={key(entry)} className="min-w-0 flex flex-col gap-gutter-xs">
           <button type="button" data-fileforge-item="" tabIndex={index===selectedIndex?0:-1} aria-pressed={isSelected}
-            title={entry.display_path} aria-label={"Sélectionner "+entry.display_path} onKeyDown={event=>navigateFileForgeEntries(event,index,items,"ul","[data-fileforge-item]",select)} onClick={()=>select(entry)}
+            title={entry.display_path} aria-label={"Sélectionner "+entry.display_path} aria-describedby={descriptionId} onKeyDown={event=>navigateFileForgeEntries(event,index,items,"ul","[data-fileforge-item]",select)} onClick={()=>select(entry)}
             className={surface+" w-full h-full min-w-0 text-left p-gutter-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent flex gap-gutter-sm "+(mode==="grid"?"items-start":"items-center")+(isSelected?active:"")}>
             <Icon className={(mode==="grid"?"w-6 h-6":"w-5 h-5")+" shrink-0 "+(isSelected?"":"text-accent")} aria-hidden="true"/>
             <span className="min-w-0 flex-1">
               <span data-fileforge-name="" className="font-title text-body-md font-semibold block [overflow-wrap:anywhere]">{entryName(entry)}</span>
-              <span className={(isSelected?"":muted)+" text-body-sm block [overflow-wrap:anywhere]"}>{label[entry.kind]} • {size(entry.size_bytes)} • {modified(entry.modified_unix_seconds)}</span>
+              <span id={descriptionId} className={(isSelected?"":muted)+" text-body-sm block [overflow-wrap:anywhere]"}>{label[entry.kind]} • {size(entry.size_bytes)} • {modified(entry.modified_unix_seconds)}</span>
             </span>
           </button>
           {(onEnter||onInspect||renderActions)&&<div className="flex flex-wrap gap-gutter-xs">
