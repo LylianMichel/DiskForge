@@ -336,3 +336,300 @@ fn observe_cross_parent_target_share_compatibility() {
     // Deliberately separate synthetic control, NEVER a production policy.
     probe_case(FILE_SHARE_READ | FILE_SHARE_WRITE, "experimental control");
 }
+
+// The nonempty-target hypothesis is tested only on this hosted branch.
+// No production sharing policy, command, or path authority is changed.
+const PINNED_BRANCH: &str = "test/P07-039-pinned-target-ntfs";
+const PIN_BYTES: &[u8] = b"synthetic immutable directory witness";
+const OUTSIDE_BYTES: &[u8] = b"synthetic outside selected root witness";
+
+fn require_hosted_pinned_fixture() {
+    for (name, value) in [
+        ("GITHUB_ACTIONS", "true"),
+        ("RUNNER_OS", "Windows"),
+        ("RUNNER_ENVIRONMENT", "github-hosted"),
+        ("GITHUB_HEAD_REF", PINNED_BRANCH),
+        ("GITHUB_EVENT_NAME", "pull_request"),
+    ] {
+        assert_eq!(std::env::var(name).as_deref(), Ok(value));
+    }
+}
+
+fn open_pinned_witness(path: &Path) -> File {
+    use windows_sys::Win32::Storage::FileSystem::FILE_READ_DATA;
+
+    let handle = OpenOptions::new()
+        .access_mode(FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .unwrap();
+    let metadata = info(&handle).unwrap();
+    assert_eq!(
+        metadata.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT),
+        0
+    );
+    assert_eq!(metadata.nNumberOfLinks, 1);
+    handle
+}
+
+fn assert_named_ordinary_directory(path: &Path, retained: &File, expected: (u32, u64)) {
+    let named = directory(path, FILE_READ_ATTRIBUTES, ALL_SHARE).unwrap();
+    for handle in [retained, &named] {
+        let metadata = info(handle).unwrap();
+        assert_eq!(identity(&metadata), expected);
+        assert_ne!(metadata.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, 0);
+        assert_eq!(
+            metadata.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT,
+            0
+        );
+    }
+}
+
+fn assert_pinned_witness(path: &Path, retained: &File, expected: (u32, u64)) {
+    let named = open_pinned_witness(path);
+    for handle in [retained, &named] {
+        let metadata = info(handle).unwrap();
+        assert_eq!(identity(&metadata), expected);
+        assert_eq!(metadata.nNumberOfLinks, 1);
+        assert_eq!(
+            metadata.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT),
+            0
+        );
+    }
+    assert_eq!(fs::read(path).unwrap(), PIN_BYTES);
+}
+
+fn junction_buffer(f: &Fixture, outside: &Path) -> Vec<u8> {
+    // The only allowed substitute target is a known sibling of the selected
+    // root, created by this fixture. It is not outside the disposable fixture.
+    assert_eq!(outside, f.root.join("outside").as_path());
+    f.verify_root();
+    let text = outside.to_str().expect("synthetic paths are Unicode");
+    let dos = text.strip_prefix(r"\\?\").unwrap_or(text);
+    let bytes = dos.as_bytes();
+    assert!(bytes.len() > 3 && bytes[0].is_ascii_alphabetic());
+    assert_eq!(&bytes[1..3], b":\\");
+    assert!(!dos.contains('\0'));
+    let substitute: Vec<u16> = format!(r"\??\{dos}").encode_utf16().collect();
+    let print: Vec<u16> = dos.encode_utf16().collect();
+    let substitute_len = u16::try_from(substitute.len() * 2).unwrap();
+    let print_len = u16::try_from(print.len() * 2).unwrap();
+    let print_offset = substitute_len.checked_add(2).unwrap();
+    let data_len =
+        u16::try_from(8 + usize::from(print_offset) + usize::from(print_len) + 2).unwrap();
+    assert!(usize::from(data_len) + 8 <= 16_384);
+    let mut buffer = Vec::new();
+    buffer.extend_from_slice(&0xa0000003u32.to_le_bytes()); // IO_REPARSE_TAG_MOUNT_POINT
+    buffer.extend_from_slice(&data_len.to_le_bytes());
+    buffer.extend_from_slice(&0u16.to_le_bytes());
+    buffer.extend_from_slice(&0u16.to_le_bytes()); // substitute offset
+    buffer.extend_from_slice(&substitute_len.to_le_bytes());
+    buffer.extend_from_slice(&print_offset.to_le_bytes());
+    buffer.extend_from_slice(&print_len.to_le_bytes());
+    for units in [&substitute, &print] {
+        for unit in units {
+            buffer.extend_from_slice(&unit.to_le_bytes());
+        }
+        buffer.extend_from_slice(&0u16.to_le_bytes());
+    }
+    assert_eq!(buffer.len(), usize::from(data_len) + 8);
+    buffer
+}
+
+fn set_fixture_junction(handle: &File, buffer: &[u8]) -> io::Result<()> {
+    use windows_sys::Win32::System::{Ioctl::FSCTL_SET_REPARSE_POINT, IO::DeviceIoControl};
+
+    let mut returned = 0u32;
+    // SAFETY: the retained directory handle and bounded buffer belong to the
+    // exclusively generated synthetic fixture. This is a synchronous request.
+    if unsafe {
+        DeviceIoControl(
+            handle.as_raw_handle(),
+            FSCTL_SET_REPARSE_POINT,
+            buffer.as_ptr().cast(),
+            u32::try_from(buffer.len()).unwrap(),
+            null_mut(),
+            0,
+            &mut returned,
+            null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Hosted Windows only; synthetic pin experiment, not a feature or security proof"]
+fn observe_pinned_nonempty_target_and_atomic_move() {
+    use std::{os::windows::ffi::OsStrExt, sync::Barrier};
+    use windows_sys::Win32::Storage::FileSystem::{
+        SetFileAttributesW, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+        WRITE_DAC,
+    };
+
+    require_hosted_pinned_fixture();
+    let f = Fixture::new();
+    let selected = f.root.join("selected");
+    let origin = selected.join("origin");
+    let target = selected.join("target");
+    let outside = f.root.join("outside");
+    let empty_control = f.root.join("empty-control");
+    fs::create_dir(&selected).unwrap();
+    for path in [&origin, &target, &outside, &empty_control] {
+        fs::create_dir(path).unwrap();
+    }
+    let from = origin.join("source.bin");
+    let moved = target.join("moved.bin");
+    let occupied = target.join("occupied.bin");
+    let witness = target.join("directory-witness.bin");
+    let external = outside.join("outside-witness.bin");
+    new_file(&from, SOURCE_BYTES);
+    new_file(&occupied, OCCUPIED_BYTES);
+    new_file(&witness, PIN_BYTES);
+    new_file(&external, OUTSIDE_BYTES);
+
+    let selected_handle = directory(&selected, DIRECTORY_ACCESS, FILE_SHARE_READ).unwrap();
+    let origin_handle = directory(&origin, DIRECTORY_ACCESS, FILE_SHARE_READ).unwrap();
+    // Only the synthetic target permits compatible WRITE opens. This does
+    // NOT authorize applying the change to FileForge or user directories.
+    let target_handle = directory(
+        &target,
+        DIRECTORY_ACCESS,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+    )
+    .unwrap();
+    let selected_id = identity(&info(&selected_handle).unwrap());
+    let origin_id = identity(&info(&origin_handle).unwrap());
+    let target_id = identity(&info(&target_handle).unwrap());
+    assert_eq!(selected_id.0, f.root_id.0);
+    assert_eq!(origin_id.0, selected_id.0);
+    assert_eq!(target_id.0, selected_id.0);
+    let pin = open_pinned_witness(&witness);
+    let pin_id = identity(&info(&pin).unwrap());
+    assert_eq!(pin_id.0, target_id.0);
+    let source = open_source(&from);
+    let source_id = identity(&info(&source).unwrap());
+    assert_eq!(source_id.0, origin_id.0);
+    assert_eq!(info(&source).unwrap().nNumberOfLinks, 1);
+
+    // Empty control proves the FSCTL actually has authority and valid data.
+    // It points at a sibling only; it is retained untouched on the disposable
+    // runner. Never recurse into it, and never perform destructive cleanup.
+    let junction = junction_buffer(&f, &outside);
+    let mutation_access = FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE;
+    let control = directory(
+        &empty_control,
+        mutation_access,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+    )
+    .unwrap();
+    assert_eq!(fs::read_dir(&empty_control).unwrap().count(), 0);
+    set_fixture_junction(&control, &junction).expect("empty control must accept junction");
+    assert_ne!(
+        info(&control).unwrap().dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT,
+        0
+    );
+    drop(control);
+
+    let mutator = directory(&target, mutation_access, ALL_SHARE).unwrap();
+    assert_eq!(identity(&info(&mutator).unwrap()), target_id);
+    let refusal = set_fixture_junction(&mutator, &junction).unwrap_err();
+    assert_eq!(refusal.raw_os_error(), Some(145)); // ERROR_DIR_NOT_EMPTY
+    assert_pinned_witness(&witness, &pin, pin_id);
+    // Real rename/delete attempts on the synthetic witness only.
+    let witness_other = target.join("directory-witness-other.bin");
+    let rename_refusal = fs::rename(&witness, &witness_other).unwrap_err();
+    let delete_refusal = fs::remove_file(&witness).unwrap_err();
+    assert_eq!(rename_refusal.raw_os_error(), Some(32));
+    assert_eq!(delete_refusal.raw_os_error(), Some(32));
+    assert!(!witness_other.exists());
+    assert_pinned_witness(&witness, &pin, pin_id);
+    let target_other = selected.join("target-other");
+    assert!(fs::rename(&target, &target_other).is_err());
+    assert!(!target_other.exists());
+    assert_named_ordinary_directory(&target, &target_handle, target_id);
+
+    // A pin does NOT seal attributes or ACLs. Exercise a real attribute
+    // mutation on this synthetic target, then restore it before the rename.
+    // WRITE_DAC is only observed by opening a handle; no ACL is changed.
+    let writable_acl = access_probe(&target, WRITE_DAC);
+    let wide: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    let original_attrs = info(&target_handle).unwrap().dwFileAttributes;
+    assert_eq!(
+        original_attrs
+            & !(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NORMAL),
+        0
+    );
+    let old_mutable = original_attrs & FILE_ATTRIBUTE_ARCHIVE;
+    let restore_attrs = if old_mutable == 0 {
+        FILE_ATTRIBUTE_NORMAL
+    } else {
+        old_mutable
+    };
+    // SAFETY: the generated exact synthetic directory path is NUL-terminated.
+    assert_ne!(
+        unsafe { SetFileAttributesW(wide.as_ptr(), old_mutable | FILE_ATTRIBUTE_HIDDEN) },
+        0
+    );
+    assert_ne!(
+        info(&target_handle).unwrap().dwFileAttributes & FILE_ATTRIBUTE_HIDDEN,
+        0
+    );
+    assert_ne!(
+        unsafe { SetFileAttributesW(wide.as_ptr(), restore_attrs) },
+        0
+    );
+    assert_eq!(
+        info(&target_handle).unwrap().dwFileAttributes,
+        original_attrs
+    );
+    println!("PINNED_TARGET_METADATA_MUTABLE; WRITE_DAC observation: {writable_acl}");
+
+    // Collision refusal must not replace a single byte or change source ID.
+    assert!(rename_probe(&source, &target_handle, "occupied.bin").is_err());
+    assert_eq!(identity(&info(&source).unwrap()), source_id);
+    assert_eq!(fs::read(&occupied).unwrap(), OCCUPIED_BYTES);
+    assert_named_ordinary_directory(&selected, &selected_handle, selected_id);
+    assert_named_ordinary_directory(&origin, &origin_handle, origin_id);
+    assert_named_ordinary_directory(&target, &target_handle, target_id);
+    assert_pinned_witness(&witness, &pin, pin_id);
+
+    // Both threads start from the same barrier; the mutator makes 64 real
+    // FSCTL attempts and all must fail specifically because the directory is
+    // nonempty. This is a bounded concurrent experiment, not a proof of
+    // exact scheduling of any particular kernel instruction.
+    let barrier = Barrier::new(2);
+    std::thread::scope(|scope| {
+        let competing = scope.spawn(|| {
+            barrier.wait();
+            for _ in 0..64 {
+                let error = set_fixture_junction(&mutator, &junction).unwrap_err();
+                assert_eq!(error.raw_os_error(), Some(145));
+            }
+        });
+        barrier.wait();
+        let publication = rename_probe(&source, &target_handle, "moved.bin");
+        competing.join().unwrap();
+        publication.expect("synthetic pinned target must support atomic rename");
+    });
+
+    assert_eq!(identity(&info(&source).unwrap()), source_id);
+    drop(source);
+    assert!(!from.exists());
+    assert_eq!(fs::read(&moved).unwrap(), SOURCE_BYTES);
+    let checked = File::open(&moved).unwrap();
+    assert_eq!(identity(&info(&checked).unwrap()), source_id);
+    assert_eq!(info(&checked).unwrap().nNumberOfLinks, 1);
+    assert_eq!(fs::read(&occupied).unwrap(), OCCUPIED_BYTES);
+    assert_eq!(fs::read(&external).unwrap(), OUTSIDE_BYTES);
+    assert!(!outside.join("moved.bin").exists());
+    f.verify_root();
+    assert_named_ordinary_directory(&selected, &selected_handle, selected_id);
+    assert_named_ordinary_directory(&origin, &origin_handle, origin_id);
+    assert_named_ordinary_directory(&target, &target_handle, target_id);
+    assert_pinned_witness(&witness, &pin, pin_id);
+    println!("PINNED_TARGET_FIXTURE_VERIFIED; no cleanup, runtime remains disabled");
+}
