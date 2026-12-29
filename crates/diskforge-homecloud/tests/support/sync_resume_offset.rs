@@ -373,36 +373,40 @@ async fn attempt_with_transport(
     tx: &mut SegmentAudit,
 ) -> Result<(), Failure> {
     match transport {
-        SegmentTransport::Duplex => attempt_on(
-            fixture,
-            plan,
-            source,
-            observed_identity,
-            current_scope,
-            owner_confirmed,
-            checkpoint,
-            policy,
-            fault,
-            rx,
-            tx,
-            || async { duplex(8192) },
-        )
-        .await,
-        SegmentTransport::TcpLoopback => attempt_on(
-            fixture,
-            plan,
-            source,
-            observed_identity,
-            current_scope,
-            owner_confirmed,
-            checkpoint,
-            policy,
-            fault,
-            rx,
-            tx,
-            super::super::isolated_tcp_pair,
-        )
-        .await,
+        SegmentTransport::Duplex => {
+            attempt_on(
+                fixture,
+                plan,
+                source,
+                observed_identity,
+                current_scope,
+                owner_confirmed,
+                checkpoint,
+                policy,
+                fault,
+                rx,
+                tx,
+                || async { duplex(8192) },
+            )
+            .await
+        }
+        SegmentTransport::TcpLoopback => {
+            attempt_on(
+                fixture,
+                plan,
+                source,
+                observed_identity,
+                current_scope,
+                owner_confirmed,
+                checkpoint,
+                policy,
+                fault,
+                rx,
+                tx,
+                super::super::isolated_tcp_pair,
+            )
+            .await
+        }
     }
 }
 
