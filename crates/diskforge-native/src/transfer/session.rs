@@ -7,6 +7,33 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[cfg(any(windows, test))]
+pub(super) fn worker_error_observation(
+    journal: &Journal,
+    fallback: TransferRecord,
+    error: String,
+) -> TransferRecord {
+    let mut known = match journal.get(fallback.id) {
+        Ok(mut durable) => match durable.status.as_str() {
+            // Verification was persisted, but completion is not established.
+            "verified" => {
+                durable.error = Some(error);
+                return durable;
+            }
+            "published" | "verified_unpublished" | "interrupted" | "failed" => return durable,
+            "planned" | "copying" => durable,
+            _ => fallback,
+        },
+        Err(_) => fallback,
+    };
+    // The worker exited without a durable terminal outcome. Report the
+    // observation as incomplete, without claiming verification or failure.
+    known.status = "planned".into();
+    known.phase = None;
+    known.error = Some(error);
+    known
+}
+
 /// Explicit, finite logical byte budget for one native backup. Not a
 /// persistent quota, reservation, retained bytes counter or volume limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -484,7 +511,13 @@ impl SelectionPermit {
                         Ok(())
                     },windows::publish)
                 }));
-                let terminal=match result {Ok(Ok(record))=>record,other=>{let mut known=journal.get(id).unwrap_or(fallback);known.status="failed".into();known.error=Some(match other{Ok(Err(e))=>e,_=>"Transfert interrompu : résultat incertain, consulter le journal.".into()});known}};
+                let terminal=match result {
+                    Ok(Ok(record))=>record,
+                    other=>worker_error_observation(&journal, fallback, match other {
+                        Ok(Err(error))=>error,
+                        _=>"Transfert interrompu : résultat incertain, consulter le journal.".into(),
+                    }),
+                };
                 if let Ok(mut inner)=state.0.lock(){inner.current=Some(terminal);inner.active=None;}
             });
             if job.is_err() {

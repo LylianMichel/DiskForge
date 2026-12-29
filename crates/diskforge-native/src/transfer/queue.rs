@@ -400,6 +400,20 @@ impl NativeCopyQueue {
 }
 
 #[cfg(test)]
+pub(super) fn fixture_live_phase(snapshot: OperationSnapshot) -> QueuePhase {
+    let mut binding = Binding {
+        operation_id: snapshot.journal_id,
+        view: QueueSnapshot {
+            id: QueueId(1),
+            phase: QueuePhase::Running,
+            total_bytes: snapshot.total_bytes,
+            copied_bytes: Some(0),
+        },
+    };
+    binding.observe(Some(snapshot))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]

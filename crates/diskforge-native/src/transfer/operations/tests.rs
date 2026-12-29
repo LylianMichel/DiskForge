@@ -548,3 +548,227 @@ mod capacity_faults;
 
 #[cfg(windows)]
 mod vhd_cloud;
+
+#[test]
+fn worker_preserves_verified_on_final_receipt_refusal() {
+    use crate::transfer::{
+        queue::{fixture_live_phase, QueuePhase},
+        session::worker_error_observation,
+    };
+
+    let mut f = Fixture::new();
+    let journal = f.journal();
+    journal.fixture_refuse_publication_record();
+    let plan = f.planned(&journal);
+    let fallback = plan.clone();
+    let mut publish_calls = 0;
+    let error = execute_with_publisher(
+        &journal,
+        plan,
+        &mut f.source,
+        &f.dest,
+        "source.bin",
+        SPACE,
+        &CancellationToken::default(),
+        |_| {},
+        |_, _, _| {
+            publish_calls += 1;
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(publish_calls, 1);
+    assert!(error.contains("Résultat final incertain"));
+    assert_eq!(journal.get(fallback.id).unwrap().status, "verified");
+    let names = f.names();
+    let terminal = worker_error_observation(&journal, fallback, error.clone());
+    drop(journal);
+    let historical = f.recovered();
+    assert_eq!(historical[0].status, OperationStatus::NeedsReview);
+    assert!(historical[0].manual_review_required);
+
+    let live = snapshot_from_record(&terminal, Observation::Live).unwrap();
+    let phase = fixture_live_phase(live.clone());
+    assert_eq!(
+        (live.status, phase),
+        (OperationStatus::NeedsReview, QueuePhase::Uncertain)
+    );
+    assert!(live.manual_review_required);
+    assert_eq!(terminal.error.as_deref(), Some(error.as_str()));
+    assert!(
+        !crate::transfer::reports::ReportRow::try_from(&terminal)
+            .unwrap()
+            .restore_candidate
+    );
+    assert_eq!(f.names(), names);
+    assert_eq!(names.len(), 1);
+    assert!(f.dest.read("source.bin").is_err());
+    assert_eq!(f.dest.read(&names[0]).unwrap(), f.data);
+    f.assert_original();
+}
+
+#[test]
+fn worker_attested_failure_stays_failed_and_missing_receipt_is_unconfirmed() {
+    use crate::transfer::{
+        queue::{fixture_live_phase, QueuePhase},
+        session::worker_error_observation,
+    };
+
+    let mut f = Fixture::new();
+    let journal = f.journal();
+    let plan = f.planned(&journal);
+    let mut fallback = plan.clone();
+    let failed = execute_with_publisher(
+        &journal,
+        plan,
+        &mut f.source,
+        &f.dest,
+        "source.bin",
+        0,
+        &CancellationToken::default(),
+        |_| {},
+        never_publish,
+    )
+    .unwrap();
+    assert_eq!(failed.status, "failed");
+    assert!(failed.sha256.is_none());
+    let error = "fixture worker error".to_string();
+    let terminal = worker_error_observation(&journal, fallback.clone(), error.clone());
+    let live = snapshot_from_record(&terminal, Observation::Live).unwrap();
+    assert_eq!(live.status, OperationStatus::Failed);
+    assert_eq!(fixture_live_phase(live), QueuePhase::Failed);
+
+    fallback.id += 1;
+    fallback.status = "verified".into();
+    let terminal = worker_error_observation(&journal, fallback, error);
+    assert_eq!(terminal.status, "planned");
+    assert!(terminal.phase.is_none());
+    assert!(f.names().is_empty());
+    f.assert_original();
+}
+
+#[test]
+fn worker_error_after_durable_publication_keeps_the_receipt() {
+    use crate::transfer::{
+        queue::{fixture_live_phase, QueuePhase},
+        session::worker_error_observation,
+    };
+
+    let mut f = Fixture::new();
+    let journal = f.journal();
+    let plan = f.planned(&journal);
+    let fallback = plan.clone();
+    let published = execute_with_publisher(
+        &journal,
+        plan,
+        &mut f.source,
+        &f.dest,
+        "source.bin",
+        SPACE,
+        &CancellationToken::default(),
+        |_| {},
+        |_, _, _| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(published.status, "published");
+    let terminal = worker_error_observation(&journal, fallback, "fixture late error".into());
+    assert_eq!(terminal.status, "published");
+    assert!(terminal.error.is_none());
+    let live = snapshot_from_record(&terminal, Observation::Live).unwrap();
+    assert_eq!(fixture_live_phase(live), QueuePhase::CopyPublished);
+    assert!(f.dest.read("source.bin").is_err());
+    f.assert_original();
+}
+
+#[test]
+fn worker_unreadable_final_receipt_needs_review() {
+    use crate::transfer::{
+        queue::{fixture_live_phase, QueuePhase},
+        session::worker_error_observation,
+    };
+
+    let mut f = Fixture::new();
+    let journal = f.journal();
+    journal.fixture_refuse_publication_record();
+    let plan = f.planned(&journal);
+    let fallback = plan.clone();
+    let mut publish_calls = 0;
+    let error = execute_with_publisher(
+        &journal,
+        plan,
+        &mut f.source,
+        &f.dest,
+        "source.bin",
+        SPACE,
+        &CancellationToken::default(),
+        |_| {},
+        |_, _, _| {
+            publish_calls += 1;
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert!(error.contains("Résultat final incertain"));
+    assert_eq!(journal.get(fallback.id).unwrap().status, "verified");
+    let names = f.names();
+
+    // Hold a real SQLite lock only during the worker's post-failure read.
+    let blocker = rusqlite::Connection::open(f.root.join("journal.sqlite3")).unwrap();
+    blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert!(journal.get(fallback.id).is_err());
+    let terminal = worker_error_observation(&journal, fallback, error.clone());
+    blocker.execute_batch("ROLLBACK").unwrap();
+    drop(blocker);
+    drop(journal);
+
+    let rows = f.recovered();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, OperationStatus::NeedsReview);
+    let live = snapshot_from_record(&terminal, Observation::Live).unwrap();
+    let phase = fixture_live_phase(live.clone());
+    assert_eq!(
+        (live.status, phase),
+        (OperationStatus::NeedsReview, QueuePhase::Uncertain)
+    );
+    assert!(live.manual_review_required);
+    assert_eq!(terminal.status, "planned");
+    assert_eq!(terminal.phase, None);
+    assert_eq!(terminal.error.as_deref(), Some(error.as_str()));
+    assert!(terminal.sha256.is_none());
+    assert!(terminal.partial_name.is_none());
+    assert!(
+        !crate::transfer::reports::ReportRow::try_from(&terminal)
+            .unwrap()
+            .restore_candidate
+    );
+    assert_eq!(publish_calls, 1);
+    assert_eq!(f.names(), names);
+    assert_eq!(names.len(), 1);
+    assert!(f.dest.read("source.bin").is_err());
+    assert_eq!(f.dest.read(&names[0]).unwrap(), f.data);
+    f.assert_original();
+}
+
+#[test]
+fn worker_live_nonterminal_error_is_not_running() {
+    use crate::transfer::queue::{fixture_live_phase, QueuePhase};
+
+    let f = Fixture::new();
+    let journal = f.journal();
+    let mut row = f.planned(&journal);
+    for status in ["planned", "copying"] {
+        row.status = status.into();
+        row.error = None;
+        let live = snapshot_from_record(&row, Observation::Live).unwrap();
+        assert_eq!(live.status, OperationStatus::Running);
+        assert_eq!(fixture_live_phase(live), QueuePhase::Running);
+        row.error = Some("Résultat non confirmé".into());
+        let live = snapshot_from_record(&row, Observation::Live).unwrap();
+        let phase = fixture_live_phase(live.clone());
+        assert_eq!(
+            (live.status, phase),
+            (OperationStatus::NeedsReview, QueuePhase::Uncertain)
+        );
+        assert!(live.manual_review_required);
+    }
+}
