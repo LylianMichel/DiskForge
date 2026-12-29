@@ -46,7 +46,13 @@ test("#121 fixture DOM: UTF-8, empty file, byte and line boundaries are visible 
     assert.equal(container.querySelector("pre").textContent,"épreuve 🧪");
     assert.equal(container.querySelector("pre").tabIndex,0);
     await render(previewFixture({...good,bytes:new Uint8Array()}));
+    assert.equal(container.querySelector("pre"),null);
+    assert.equal(container.querySelector('[role="status"]').textContent,"Fichier de test vide.");
+    // Distinguish the UI message from real fixture content with the same spelling.
+    await render(previewFixture({...good,bytes:enc.encode("Fichier de test vide.")}));
     assert.equal(container.querySelector("pre").textContent,"Fichier de test vide.");
+    assert.equal(container.querySelector("pre").tabIndex,0);
+    assert.equal(container.querySelector('[role="status"]'),null);
     const exactBytes=enc.encode("x".repeat(MAX_BYTES));
     const exact=previewFixture({...good,bytes:exactBytes});
     assert.equal(exact.kind,"text");assert.equal(exact.truncated,false);
