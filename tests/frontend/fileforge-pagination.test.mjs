@@ -78,3 +78,45 @@ test("FileForge : retrait d’un favori conserve un focus utilisable",async()=>{
     assert.equal(lists,1);
   }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
 });
+
+test("FileForge : page filtrée vide distincte d’un dossier vide en liste et grille",async()=>{
+  const dom=new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>",{url:"http://localhost/"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"]) Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  let root,lists=0;
+  try{
+    const {FileForgePagination}=await server.ssrLoadModule("/src/stitch/FileForgePagination.tsx");
+    const {fixtureCatalog,FIXTURE_ROOT}=await server.ssrLoadModule("/src/stitch/fileForgeCatalog.ts");
+    const fixture=fixtureCatalog();
+    const catalog={...fixture,list:async request=>{lists++;return fixture.list(request);}};
+    root=createRoot(document.getElementById("root"));
+    await act(async()=>root.render(React.createElement(FileForgePagination,{catalog,rootId:FIXTURE_ROOT,mode:"fixture"})));
+    const filter=document.querySelector('select option[value="large"]').parentElement;
+    const message="Aucune entrée ne correspond aux filtres de cette page.";
+    const button=text=>[...document.querySelectorAll("button")].find(b=>b.textContent===text);
+    const change=async(value)=>{filter.value=value;await act(async()=>filter.dispatchEvent(new Event("change",{bubbles:true})));};
+    assert.equal(document.querySelectorAll("[data-fileforge-row]").length,50);
+    assert.equal(lists,1);
+    await change("large");
+    assert.equal(document.querySelectorAll("[data-fileforge-row]").length,0);
+    assert.ok(document.body.textContent.includes(message));
+    assert.match(document.body.textContent,/0 résultat\(s\) sur 50 entrées/);
+    await act(async()=>button("Grille").click());
+    assert.equal(document.querySelectorAll("[data-fileforge-item]").length,0);
+    assert.ok(document.body.textContent.includes(message));
+    assert.ok(!document.body.textContent.includes("Ce dossier fictif est vide."));
+    assert.equal(lists,1);
+    await change("all");
+    assert.equal(document.querySelectorAll("[data-fileforge-item]").length,50);
+    assert.ok(!document.body.textContent.includes(message));
+    assert.equal(lists,1);
+    await act(async()=>document.querySelector('[data-fileforge-enter="empty-folder"]').click());
+    assert.ok(document.body.textContent.includes("Ce dossier fictif est vide."));
+    assert.ok(!document.body.textContent.includes(message));
+    await act(async()=>button("Liste").click());
+    assert.ok(document.body.textContent.includes("Aucune entrée disponible sur cette page."));
+    assert.ok(!document.body.textContent.includes(message));
+    assert.equal(lists,2);
+  }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
+});
