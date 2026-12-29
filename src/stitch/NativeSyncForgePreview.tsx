@@ -5,7 +5,7 @@ import {NativeSyncJournal} from "./NativeSyncJournal";
 import {FolderSync,Loader2} from "lucide-react";
 import {NativeSyncConflictReport} from "./NativeSyncConflictReport";
 import {checkedConflictReport,type ConflictReport} from "./localSyncConflictApi";
-import {bytes,errorText} from "./nativeApi";
+import {bytes} from "./nativeApi";
 import {checkedLocalSyncPreview,checkedWatchReport,type WatchReport,type LocalSyncPreview,type LocalSyncPreviewApi} from "./localSyncPreviewApi";
 
 const surface="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant";
@@ -25,16 +25,19 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
     if(!api||disabled||lock.current||(persist&&!api.chooseAndRecordLocalSync))return;
     lock.current=true;cancelAck.current=null;currentApi.current=api;
     setBusy(true);onBusyChange(true);setError("");setMessage("");setReport(null);setWatchReport(null);setConflicts(null);setCancelling(false);
+    let replyReceived=false;
     try{
-      const answer=checkedLocalSyncPreview(await (persist?api.chooseAndRecordLocalSync!():api.chooseLocalSyncPreview()));
+      const reply=await (persist?api.chooseAndRecordLocalSync!():api.chooseLocalSyncPreview());
+      replyReceived=true;
+      const answer=checkedLocalSyncPreview(reply);
       const cancelled=await pendingCancellation();
       if(!alive.current)return;
-      if(persist&&answer&&!answer.history)throw Error("Historique local non confirmé.");
+      if(persist&&answer&&!answer.history){setError("Historique local non confirmé.");return;}
       if(answer?.history){setReport(answer);if(cancelled)setMessage("L’observation était déjà enregistrée lors de la demande d’annulation.");}
       else if(cancelled)setMessage("Demande d’annulation acceptée, aucun aperçu confirmé.");
       else if(answer)setReport(answer);
       else setMessage("Sélection ou confirmation annulée.");
-    }catch(e){if(alive.current)setError(errorText(e));}
+    }catch{if(alive.current)setError(replyReceived?"Aperçu natif invalide ; aucun résultat confirmé.":persist?"Enregistrement des versions non confirmé.":"Aperçu local indisponible.");}
     finally{if(cancelAck.current)await cancelAck.current;lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setCancelling(false);}}
   };
   const watch=async()=>{
@@ -45,7 +48,7 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
       const answer=checkedWatchReport(await api.chooseAndWatchLocalSync());
       if(!alive.current)return;
       if(answer)setWatchReport(answer);else setMessage("Surveillance non démarrée : sélection ou confirmation annulée.");
-    }catch(e){if(alive.current)setError(errorText(e));}
+    }catch{if(alive.current)setError("Surveillance locale non confirmée.");}
     finally{if(cancelAck.current)await cancelAck.current;lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setWatching(false);setCancelling(false);}}
   };
   const inspectConflicts=async()=>{
@@ -58,14 +61,14 @@ export function NativeSyncForgePreview({api,disabled,onBusyChange}:{api:LocalSyn
       if(!alive.current)return;
       if(cancelled)setMessage("Demande d’annulation acceptée. Aucun résultat affiché.");
       else if(answer)setConflicts(answer);else setMessage("Analyse non démarrée : sélection ou confirmation annulée.");
-    }catch(e){if(alive.current)setError(errorText(e));}
+    }catch{if(alive.current)setError("Analyse des conflits non confirmée.");}
     finally{if(cancelAck.current)await cancelAck.current;lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setCheckingConflicts(false);setCancelling(false);}}
   };
   const purge=async()=>{
     if(!api?.clearLocalSyncHistory||disabled||lock.current)return;
     lock.current=true;setBusy(true);setPurging(true);onBusyChange(true);setError("");setMessage("");
     try{const ok=await api.clearLocalSyncHistory();if(alive.current&&ok===true){setReport(null);setWatchReport(null);setConflicts(null);setMessage("Historique local effacé.");}}
-    catch(e){if(alive.current)setError(errorText(e));}
+    catch{if(alive.current)setError("Effacement de l’historique non confirmé.");}
     finally{lock.current=false;onBusyChange(false);if(alive.current){setBusy(false);setPurging(false);}}
   };
   const cancel=()=>{
