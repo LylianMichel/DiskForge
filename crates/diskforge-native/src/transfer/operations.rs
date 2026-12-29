@@ -143,7 +143,9 @@ fn snapshot_from_record(
     let verified = complete && valid_digest(record.sha256.as_deref());
     let partial = record.partial_name.is_some();
     let status = match record.status.as_str() {
-        "planned" | "copying" if observation == Observation::Live => OperationStatus::Running,
+        "planned" | "copying" if observation == Observation::Live && record.error.is_none() => {
+            OperationStatus::Running
+        }
         "published" if verified && !partial && record.error.is_none() => {
             OperationStatus::CopyPublished
         }

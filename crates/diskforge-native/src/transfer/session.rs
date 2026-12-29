@@ -21,11 +21,15 @@ pub(super) fn worker_error_observation(
                 return durable;
             }
             "published" | "verified_unpublished" | "interrupted" | "failed" => return durable,
-            _ => durable,
+            "planned" | "copying" => durable,
+            _ => fallback,
         },
         Err(_) => fallback,
     };
-    known.status = "failed".into();
+    // The worker exited without a durable terminal outcome. Report the
+    // observation as incomplete, without claiming verification or failure.
+    known.status = "planned".into();
+    known.phase = None;
     known.error = Some(error);
     known
 }
