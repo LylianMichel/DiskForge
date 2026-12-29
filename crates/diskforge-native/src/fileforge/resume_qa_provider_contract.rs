@@ -1,8 +1,10 @@
 //! Test-only contract for the next private #106 inherited parent transport.
 //! This is NOT a hosted provider or authentication protocol by itself.
-//! It has no process launcher, no environment/path authority, no VHD, no
-//! volume opens, no renderer routing. The sealed admission has no constructor.
-//! Real launch supervision must be independently reviewed before activation.
+//! It has no real hosted-provider or production launcher, no environment/path
+//! authority, no VHD, no volume opens, and no renderer routing. The separate
+//! Windows launch module exercises only the exact synthetic witness child.
+//! The sealed admission has no constructor; real launch supervision must be
+//! independently reviewed before activation.
 
 use std::io::{self, Read};
 
@@ -153,7 +155,10 @@ mod native {
     // The child checks the *inherited live parent handle* only. No path is
     // opened, and no drive-letter mapping is consulted. Root identity in the
     // envelope is controller evidence, not independently remeasured here.
-    fn validate_parent_handle(parent: &Dir, expected: &ExpectedFacts) -> Result<(), Refusal> {
+    pub(super) fn validate_parent_handle(
+        parent: &Dir,
+        expected: &ExpectedFacts,
+    ) -> Result<(), Refusal> {
         let raw = parent.as_raw_handle();
         // SAFETY: held Dir owns a live native handle for the duration.
         if unsafe { GetFileType(raw) } != FILE_TYPE_DISK
@@ -361,3 +366,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(windows)]
+#[path = "resume_qa_two_handle_launch.rs"]
+mod launch;
