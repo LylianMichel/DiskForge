@@ -122,8 +122,10 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
     const response=checkDirectories(await api.directories(current,page),current,page);
     if(alive.current&&sameScope(scopeRef.current,current))setDirectories(response);
   },"Dossiers indisponibles pour ce scan.");
-  const toggleExclusion=(index:number,excluded:boolean)=>run(async()=>{
+  const toggleExclusion=(index:number,excluded:boolean,trigger:HTMLButtonElement)=>run(async()=>{
     const current=scopeRef.current;if(!current)return;
+    // Keep focus available while the clicked exclusion button is disabled.
+    if(document.activeElement===trigger)directoryControls.current?.focus();
     // Hide old pages immediately; no automatic query after changing scope.
     setResult(null);setApplied(null);
     const next=await api.setExclusion(current,index,excluded);
@@ -159,7 +161,7 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
         {directories&&sameScope(directories.scope,scope)&&<div className="border rounded-md mt-gutter-sm p-gutter-md">
           <p className={muted+" text-body-sm"}>Exclusions temporaires, jusqu’à 64 dossiers. Un dossier exclu retire aussi ses descendants des résultats FileForge.</p>
           <ul>{directories.items.map(row=><li key={row.index} className="flex items-center justify-between gap-gutter-sm py-gutter-xs">
-            <span className="break-all font-mono text-mono-sm">{row.display_path}</span><button type="button" className={button} aria-pressed={row.excluded} disabled={busy} onClick={()=>void toggleExclusion(row.index,!row.excluded)}>{row.excluded?"Inclure":"Exclure"}</button>
+            <span className="break-all font-mono text-mono-sm">{row.display_path}</span><button type="button" className={button} aria-pressed={row.excluded} disabled={busy} onClick={event=>void toggleExclusion(row.index,!row.excluded,event.currentTarget)}>{row.excluded?"Inclure":"Exclure"}</button>
           </li>)}</ul>
           {!directories.items.length&&<p>Aucun dossier observé sur cette page.</p>}
           <div className="flex gap-gutter-xs items-center"><button type="button" className={button} disabled={busy||directories.page===0} onClick={event=>void loadDirectories(directories.page-1,event.currentTarget)}>Dossiers précédents</button><span>Page {directories.page+1}</span><button type="button" className={button} disabled={busy||(directories.page+1)*directories.page_size>=directories.total} onClick={event=>void loadDirectories(directories.page+1,event.currentTarget)}>Dossiers suivants</button></div>

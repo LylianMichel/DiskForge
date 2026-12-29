@@ -21,7 +21,7 @@ test("Recherche FileForge native : opt-in, même scan, exclusions révisent le s
   installInputFocusShim(dom);
   globalThis.IS_REACT_ACT_ENVIRONMENT=true;
   const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
-  let reactRoot, revision=1, excluded=false, enableCalls=0, queryCalls=[], jobIds=[], directoryCalls=0, cleared=0, exclusionCalls=0;
+  let reactRoot, revision=1, excluded=false, enableCalls=0, queryCalls=[], jobIds=[], directoryCalls=0, cleared=0, exclusionCalls=0, finishExclusion;
   const scan={scan_id:7,root:"X:/chosen",status:"completed",complete:true,file_count:2,entry_count:3,logical_bytes:10,allocated_bytes:null,issue_count:0,issues:[],entries:[],visualization:{folders:[],types:[]},cached:false};
   const item={path:"X:/chosen/docs/épreuve.txt",size:5,mtime:null};
   const token=()=>({root_id:"root-12",scan_id:7,revision});
@@ -42,7 +42,7 @@ test("Recherche FileForge native : opt-in, même scan, exclusions révisent le s
       async query(request,jobId){assert.deepEqual(request.scope,token());queryCalls.push(request);jobIds.push(jobId);return {scope:token(),page:{scan_id:7,total:excluded?0:1,page:request.page,page_size:100,files:excluded?[]:[item]}};},
       async cancel(){throw Error("Unexpected cancel");},
       async directories(scope,page){directoryCalls++;assert.deepEqual(scope,token());return {scope:token(),page,page_size:50,total:1,items:[{index:4,display_path:"X:/chosen/docs",excluded}]};},
-      async setExclusion(scope,index,flag){assert.deepEqual(scope,token());assert.equal(index,4);assert.equal(flag,true);if(++exclusionCalls===1)return token();excluded=flag;revision++;return token();},
+      async setExclusion(scope,index,flag){assert.deepEqual(scope,token());assert.equal(index,4);assert.equal(flag,true);if(++exclusionCalls===1)return token();await new Promise(resolve=>{finishExclusion=resolve;});excluded=flag;revision++;return token();},
       async clear(scope){assert.deepEqual(scope,token());cleared++;},
     }
   };
@@ -70,7 +70,12 @@ test("Recherche FileForge native : opt-in, même scan, exclusions révisent le s
     assert.ok(panel().textContent.includes("épreuve.txt"));
     await click("Afficher les dossiers à exclure",panel());
     assert.equal(directoryCalls,1);
+    const exclusion=button("Exclure",panel());
+    const group=exclusion.closest('[role="group"]');
+    assert.ok(group);
+    exclusion.focus();
     await click("Exclure",panel());
+    assert.ok(document.activeElement===group,"focus stays in the exclusions group on refusal");
     // An explicit toggle requires a new revision. A response with the old
     // scope cannot attest the change (the backend's idempotent no-op).
     assert.equal(revision,1);
@@ -82,7 +87,14 @@ test("Recherche FileForge native : opt-in, même scan, exclusions révisent le s
     assert.match(refusal.textContent,/Exclusion refusée/);
     assert.equal(button("Exclure",panel()).getAttribute("aria-pressed"),"false");
     assert.equal(button("Exclure",panel()).disabled,false);
+    exclusion.focus();
     await click("Exclure",panel());
+    assert.equal(exclusion.disabled,true);
+    assert.ok(document.activeElement===group,"focus remains usable while the exclusion button is disabled");
+    const sort=form.elements.sort;
+    sort.focus();
+    await act(async()=>finishExclusion());
+    assert.equal(document.activeElement,sort,"the response must not steal focus");
     assert.equal(revision,2);
     assert.equal(exclusionCalls,2);
     assert.equal(queryCalls.length,1);
