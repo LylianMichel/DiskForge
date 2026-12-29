@@ -12,8 +12,8 @@ export const ACCENTS = Object.freeze({
 export type Accent = keyof typeof ACCENTS;
 export const DEFAULT_ACCENT:Accent="forge";
 export const LIGHT_SURFACES=Object.freeze({
-  background:"#F2EEE7",lowest:"#FCF9F3",sidebar:"#EDE8DF",card:"#F8F5EF",
-  elevated:"#E9E3D8",highest:"#DED7CC",text:"#24211F",muted:"#514C45",
+  background:"#E9E4DA",lowest:"#F2EEE6",sidebar:"#E5DFD5",card:"#EFEAE1",
+  elevated:"#E2DACF",highest:"#DDD4C8",text:"#24211F",muted:"#514C45",
 });
 export const DARK_SURFACES=Object.freeze({
   background:"#0C0E12",lowest:"#090B0E",sidebar:"#101318",card:"#15191F",

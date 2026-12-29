@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {JSDOM} from "jsdom";
 import {createServer} from "vite";
@@ -9,6 +10,33 @@ function luminance(hex){
   return [1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4).reduce((s,c,i)=>s+c*[0.2126,0.7152,0.0722][i],0);
 }
 function ratio(a,b){const x=luminance(a),y=luminance(b);return (Math.max(x,y)+0.05)/(Math.min(x,y)+0.05);}
+test("Forge V2 : fonds clairs plus doux, tokens synchronisés et contrastes préservés",()=>{
+  const read=path=>readFileSync(new URL("../../"+path,import.meta.url),"utf8");
+  const appearance=read("src/stitch/appearance.ts");
+  const tailwind=read("tailwind.config.cjs");
+  const tokens=Object.fromEntries([...tailwind.matchAll(/'([^']+)':\s*'(#[0-9A-Fa-f]{6})'/g)].map(([,name,value])=>[name,value]));
+  const fields={background:"surface",lowest:"surface-container-lowest",sidebar:"surface-container-low",card:"surface-container",elevated:"surface-container-high",highest:"surface-container-highest",text:"on-surface",muted:"on-surface-variant"};
+  const expected={light:["#E9E4DA","#F2EEE6","#E5DFD5","#EFEAE1","#E2DACF","#DDD4C8","#24211F","#514C45"],dark:["#0C0E12","#090B0E","#101318","#15191F","#1C2129","#292F38","#F1F5F9","#A0AAB8"]};
+  for(const [theme,palette] of Object.entries(expected)){
+    const source=appearance.match(new RegExp(theme.toUpperCase()+"_SURFACES=Object\\.freeze\\(\\{([\\s\\S]*?)\\}\\)"));
+    assert.ok(source,theme);
+    const values=Object.fromEntries([...source[1].matchAll(/(\w+):"(#[0-9A-Fa-f]{6})"/g)].map(([,name,value])=>[name,value]));
+    assert.deepEqual(Object.keys(values),Object.keys(fields));
+    assert.deepEqual(Object.values(values),palette);
+    for(const [field,token] of Object.entries(fields))assert.equal(tokens[theme+"-"+token],values[field]);
+  }
+  assert.equal(tokens["light-secondary-container"],"#E2DACF");
+  assert.equal(tokens["light-outline"],"#7D7367");
+  const accents=[...appearance.matchAll(/\blight:"(#[0-9A-Fa-f]{6})"/g)].map(([,hex])=>hex);
+  assert.equal(accents.length,5);
+  const foregrounds=[...accents,...["on-surface","on-surface-variant","success","warning","danger","info","error"].map(name=>tokens["light-"+name])];
+  for(const background of expected.light.slice(0,6)){
+    for(const foreground of foregrounds)assert.ok(ratio(foreground,background)>=4.5,[foreground,background].join(" "));
+    assert.ok(ratio(tokens["light-outline"],background)>=3,background);
+  }
+  assert.ok(appearance.includes('"light-on-primary":"#FCF9F3"'));
+  assert.ok(appearance.includes('"dark-on-primary":"#0C0E12"'));
+});
 test("Forge V2 : accents allowlistés, contrastes 4,5:1 et apparence seule sans IPC",async()=>{
   const dom=new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>",{url:"http://localhost/#/homecloud"});
   for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
