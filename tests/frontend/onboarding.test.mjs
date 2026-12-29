@@ -46,15 +46,22 @@ test("Aide intégrée : première ouverture, navigation et préférence seulemen
     await click("Aide et tutoriel");assert.ok(pane());assert.equal(document.activeElement.id,"diskforge-tour-step");
     await click("Étape suivante du tutoriel");await click("Étape suivante du tutoriel");
     assert.match(pane().textContent,/HomeCloud/);assert.match(pane().textContent,/aucun serveur/i);
+    assert.doesNotMatch(pane().textContent,/Mode démonstration : aucun moteur natif/);
     await act(async()=>pane().dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})));
     assert.equal(pane(),null);assert.equal(document.activeElement,button("Aide et tutoriel"));
     assert.deepEqual(calls,[]);
     await act(async()=>root.unmount());root=null;
     localStorage.removeItem("diskforge-help-dismissed");
+    window.location.hash="#/dashboard";
     await mount(null);
     assert.match(pane().querySelector('[data-help-module="diskforge"]').textContent,/Démonstration/);
     assert.match(pane().querySelector('[data-help-module="syncforge"]').textContent,/Indisponible/);
-    await click("Étape suivante du tutoriel");await click("Étape suivante du tutoriel");await click("Terminer le tutoriel");
+    await click("Étape suivante du tutoriel");await click("Étape suivante du tutoriel");
+    assert.match(pane().textContent,/Tableau de bord/);
+    assert.match(pane().textContent,/Mode démonstration : aucun moteur natif n’est connecté/);
+    assert.match(pane().textContent,/Les conseils ci-dessous décrivent le parcours natif/);
+    assert.deepEqual(calls,[]);
+    await click("Terminer le tutoriel");
     assert.equal(pane(),null);assert.equal(localStorage.getItem("diskforge-help-dismissed"),"1");
     assert.deepEqual(Object.keys(localStorage).sort(),["diskforge-accent","diskforge-help-dismissed","diskforge-theme"]);
   }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
