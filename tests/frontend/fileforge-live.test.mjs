@@ -158,3 +158,40 @@ test("Selection received after FileForge unmount closes only its root",async()=>
     dom.window.close();
   }
 });
+
+test("Treemap requires a fresh block selection after scan replacement",async()=>{
+  const dom=new JSDOM("<div id='root'></div>",{url:"http://localhost/#/treemap"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])
+    Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  const root=createRoot(document.getElementById("root"));
+  const report=(scan_id,label)=>({
+    scan_id,root:"X:/fixture",status:"completed",complete:true,cached:false,
+    visualization:{folders:[{label,path:"X:/fixture/"+label,logical_bytes:1,file_count:1}],types:[]},
+  });
+  const first=report(7,"first"),second=report(8,"replacement");
+  const chosen=[];
+  const fileForge={api:{},busy:false,choose:async origin=>{chosen.push(origin);return false;}};
+  const action=()=>[...document.querySelectorAll("button")].find(button=>button.textContent.includes("Ouvrir dans FileForge"));
+  const select=()=>act(async()=>document.querySelector("[data-native-block='0']").click());
+  try{
+    const {NativeTreemap}=await server.ssrLoadModule("/src/stitch/NativeVisualization.tsx");
+    const render=report=>act(async()=>root.render(React.createElement(NativeTreemap,{report,fileForge})));
+    await render(first);
+    await select();
+    assert.ok(action());
+    await render(second);
+    assert.ok(!action(),"a replacement report must not inherit the old block index");
+    assert.equal(document.querySelector("[data-native-block='0']").getAttribute("aria-pressed"),"false");
+    assert.deepEqual(chosen,[]);
+    await select();
+    await act(async()=>action().click());
+    assert.deepEqual(chosen,[{kind:"treemap",scan_id:8,block_index:0}]);
+    await render(first);
+    assert.ok(!action(),"returning to the first report does not restore a stale selection");
+    await select();
+    await render(report(7,"refresh-same-id"));
+    assert.ok(!action(),"a new observation with a reused ID must also require a new selection");
+  }finally{await act(async()=>root.unmount());await server.close();dom.window.close();}
+});

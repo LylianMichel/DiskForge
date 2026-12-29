@@ -49,7 +49,10 @@ function TerminalNotice({report}: {report:ScanSnapshot}) {
 
 export function NativeTreemap({report,fileForge}: {report:ScanSnapshot|null;fileForge?:NativeFileForge}) {
   const [mode,setMode]=useState<"folders"|"types">("folders");
-  const [selected,setSelected]=useState<number|null>(null);
+  const [selection,setSelection]=useState<{report:ScanSnapshot;index:number}|null>(null);
+  // An index identifies a block only within the exact observed report.
+  const selected=selection?.report===report?selection.index:null;
+  if(selection!==null&&selection.report!==report)setSelection(null);
   const blocks=report?.visualization?.[mode]??[];
   const rectangles=useMemo(()=>layoutTreemap(blocks),[blocks]);
   const total=rectangles.reduce((sum,r)=>sum+(r.block.logical_bytes??0),0);
@@ -61,13 +64,13 @@ export function NativeTreemap({report,fileForge}: {report:ScanSnapshot|null;file
     <div className={surface+" flex items-center justify-between flex-wrap gap-gutter-md px-gutter-lg py-gutter-sm"}>
       <span className="font-mono break-all text-accent">{report.root}</span>
       <div role="group" aria-label="Regrouper la cartographie" className="flex gap-gutter-sm">
-        {([["folders","Dossiers"],["types","Types"]] as const).map(([id,label])=><button type="button" key={id} aria-pressed={mode===id} className={mode===id?primary:secondary} onClick={()=>{setMode(id);setSelected(null);}}>{label}</button>)}
+        {([["folders","Dossiers"],["types","Types"]] as const).map(([id,label])=><button type="button" key={id} aria-pressed={mode===id} className={mode===id?primary:secondary} onClick={()=>{setMode(id);setSelection(null);}}>{label}</button>)}
       </div>
     </div>
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg">
       <div className={surface+" lg:col-span-8 p-gutter-md flex flex-col gap-gutter-sm"}>
         <div className="relative min-h-80 h-96 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low overflow-hidden" aria-label="Treemap des tailles connues">
-          {rectangles.map(({block,index,x,y,w,h})=><button key={index} type="button" data-native-block={index} aria-pressed={selected===index} aria-label={block.label+" : "+bytes(block.logical_bytes)} className={"absolute border rounded-sm overflow-hidden p-gutter-sm text-left flex flex-col justify-between hover:border-accent focus-visible:ring-2 focus-visible:ring-accent "+storageTone(index)+" "+(selected===index?"border-accent ring-2 ring-accent":"border-light-outline-variant dark:border-dark-outline-variant")} style={{left:x+"%",top:y+"%",width:w+"%",height:h+"%"}} onClick={()=>setSelected(index)}>
+          {rectangles.map(({block,index,x,y,w,h})=><button key={index} type="button" data-native-block={index} aria-pressed={selected===index} aria-label={block.label+" : "+bytes(block.logical_bytes)} className={"absolute border rounded-sm overflow-hidden p-gutter-sm text-left flex flex-col justify-between hover:border-accent focus-visible:ring-2 focus-visible:ring-accent "+storageTone(index)+" "+(selected===index?"border-accent ring-2 ring-accent":"border-light-outline-variant dark:border-dark-outline-variant")} style={{left:x+"%",top:y+"%",width:w+"%",height:h+"%"}} onClick={()=>setSelection({report,index})}>
             <span className="font-title text-title-md truncate w-full">{block.label}</span><span className="font-mono text-mono-sm whitespace-nowrap">{bytes(block.logical_bytes)}</span>
           </button>)}
           {rectangles.length===0&&<p className={muted+" p-gutter-lg"}>Cartographie indisponible : aucune surface positive représentable.</p>}
@@ -84,7 +87,7 @@ export function NativeTreemap({report,fileForge}: {report:ScanSnapshot|null;file
       </aside>
     </div>
     <div className={surface+" overflow-auto"}><table className="w-full text-left text-body-sm"><thead><tr><th className="p-gutter-md">Groupe</th><th className="p-gutter-md">Fichiers</th><th className="p-gutter-md">Taille logique</th></tr></thead><tbody>
-      {blocks.map((b,index)=><tr key={index} className="border-t border-light-outline-variant dark:border-dark-outline-variant"><td className="p-gutter-md"><button type="button" className="text-accent hover:underline text-left" onClick={()=>setSelected(index)}>{b.label}</button></td><td className="p-gutter-md font-mono">{b.file_count}</td><td className="p-gutter-md font-mono">{bytes(b.logical_bytes)}</td></tr>)}
+      {blocks.map((b,index)=><tr key={index} className="border-t border-light-outline-variant dark:border-dark-outline-variant"><td className="p-gutter-md"><button type="button" className="text-accent hover:underline text-left" onClick={()=>setSelection({report,index})}>{b.label}</button></td><td className="p-gutter-md font-mono">{b.file_count}</td><td className="p-gutter-md font-mono">{bytes(b.logical_bytes)}</td></tr>)}
     </tbody></table>{blocks.length===0&&<p className={muted+" p-gutter-md"}>Aucun groupe observé.</p>}</div>
   </section>;
 }
