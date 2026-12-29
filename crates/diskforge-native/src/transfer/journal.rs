@@ -669,6 +669,20 @@ impl RemoteRestoreAttempt<'_> {
 }
 
 #[cfg(any(windows, test))]
+#[derive(Debug)]
+pub(super) struct PublicationOutcomeUnknown;
+
+#[cfg(any(windows, test))]
+impl std::fmt::Display for PublicationOutcomeUnknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Publication incertaine : attente du noyau impossible")
+    }
+}
+
+#[cfg(any(windows, test))]
+impl std::error::Error for PublicationOutcomeUnknown {}
+
+#[cfg(any(windows, test))]
 fn describe(error: &io::Error) -> String {
     format!("{:?} : {}", error.kind(), error)
         .chars()
@@ -875,7 +889,13 @@ pub(super) fn execute_with_pause(
             record.partial_name = None;
         }
         Err(e) => {
-            record.status = if cancel.is_cancelled() {
+            record.status = if e
+                .get_ref()
+                .is_some_and(|cause| cause.is::<PublicationOutcomeUnknown>())
+            {
+                // Verification is durable, but no publication result is known.
+                "verified"
+            } else if cancel.is_cancelled() {
                 "interrupted"
             } else {
                 "verified_unpublished"
