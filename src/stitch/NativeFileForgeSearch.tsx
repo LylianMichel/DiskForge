@@ -160,9 +160,12 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
         <button type="button" className={button} disabled={busy} onClick={event=>void loadDirectories(0,event.currentTarget)}>Afficher les dossiers à exclure</button>
         {directories&&sameScope(directories.scope,scope)&&<div className="border rounded-md mt-gutter-sm p-gutter-md">
           <p className={muted+" text-body-sm"}>Exclusions temporaires, jusqu’à 64 dossiers. Un dossier exclu retire aussi ses descendants des résultats FileForge.</p>
-          <ul>{directories.items.map(row=><li key={row.index} className="flex items-center justify-between gap-gutter-sm py-gutter-xs">
-            <span className="break-all font-mono text-mono-sm">{row.display_path}</span><button type="button" className={button} aria-pressed={row.excluded} disabled={busy} onClick={event=>void toggleExclusion(row.index,!row.excluded,event.currentTarget)}>{row.excluded?"Inclure":"Exclure"}</button>
-          </li>)}</ul>
+          <ul>{directories.items.map(row=>{
+            const action=row.excluded?"Inclure":"Exclure";
+            return <li key={row.index} className="flex items-center justify-between gap-gutter-sm py-gutter-xs">
+              <span className="break-all font-mono text-mono-sm">{row.display_path}</span><button type="button" className={button} aria-label={action+" "+row.display_path} aria-pressed={row.excluded} disabled={busy} onClick={event=>void toggleExclusion(row.index,!row.excluded,event.currentTarget)}>{action}</button>
+            </li>;
+          })}</ul>
           {!directories.items.length&&<p>Aucun dossier observé sur cette page.</p>}
           <div className="flex gap-gutter-xs items-center"><button type="button" className={button} disabled={busy||directories.page===0} onClick={event=>void loadDirectories(directories.page-1,event.currentTarget)}>Dossiers précédents</button><span>Page {directories.page+1}</span><button type="button" className={button} disabled={busy||(directories.page+1)*directories.page_size>=directories.total} onClick={event=>void loadDirectories(directories.page+1,event.currentTarget)}>Dossiers suivants</button></div>
         </div>}
