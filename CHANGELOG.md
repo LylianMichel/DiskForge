@@ -3,6 +3,24 @@
 Les entrées ci-dessous décrivent les jalons de la roadmap, pas des tags Git,
 ni des releases publiées. La version technique du socle reste `0.1.0`.
 
+## Non publié — preuves de développement du 29/12/2026 (0.1.0)
+
+- #650 : invalidation du propriétaire FileForge TXT au début d'une navigation
+  native. Le ticket #100 est clos pour le développement : 15/15 tests ciblés,
+  recette Windows isolée avec refus secondaire, réponse Non, sélections A/B
+  fictives et refus après rechargement réel pendant le dialogue. La demande de
+  fermeture pendant ce dialogue a été différée ; l'interruption immédiate par
+  fermeture n'a pas été observée et n'est pas déclarée réussie. La garde de
+  production reste fermée ; aucun lecteur externe lancé. Signature et recette
+  positive du lecteur de confiance : #623, ouvert.
+- #649 : preuve de reprise sur sockets TCP localhost, avec préfixe et suffixe
+  vérifiés et refus de l'empreinte d'un pair TLS étranger. Pas de transfert
+  entre appareils ni de preuve d'activation de l'autorité native ; #162 reste ouvert.
+- CI exacte de dev `a84bc20136214f50030fe42303d1c44c98ff0e3b` : [run
+  52500732578](https://github.com/LylianMichel/DiskForge/actions/runs/52500732578)
+  Linux/Windows ARM64 2/2 ; compilation sans installateur. Le candidat demeure
+  non publiable. #39, #41–44, #86, #106, #162/#163 et #351/#355 restent ouverts.
+
 ## Non publié — transition de licence du 28/12/2026 (0.1.0)
 
 - Choix GPL-3.0-only pour les contributions propres à DiskForge ; texte complet

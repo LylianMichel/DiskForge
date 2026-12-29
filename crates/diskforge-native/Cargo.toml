@@ -24,7 +24,7 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32
 
 # Adaptateurs santé et registre : bindings supplémentaires uniquement pour les fixtures.
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Ioctl", "Wdk_System_Registry", "Win32_Security_WinTrust", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Ioctl", "Win32_System_Pipes", "Wdk_System_Registry", "Win32_Security_WinTrust", "Win32_Security_Cryptography"] }
 
 [target.'cfg(not(windows))'.dependencies]
 sysinfo = { version = "0.40", default-features = false, features = ["disk"] }
