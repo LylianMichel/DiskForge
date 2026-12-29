@@ -95,7 +95,7 @@ function GameContent({games,clients,complete,demo,observations}: {games:GameEntr
       <div className="flex flex-wrap gap-gutter-sm">
         <div role="group" aria-label="Présentation de la bibliothèque de jeux" className="flex gap-gutter-xs"><button className={layout==="grid"?primary:secondary} type="button" aria-pressed={layout==="grid"} onClick={()=>setLayout("grid")}>Grille</button><button className={layout==="table"?primary:secondary} type="button" aria-pressed={layout==="table"} onClick={()=>setLayout("table")}>Tableau</button></div>
         <select className={secondary} aria-label="Filtrer par disque" value={drive} onChange={e=>{setDrive(e.target.value);setPage(0);}}><option value="all">Tous les disques</option>{drives.map(d=><option key={d}>{d}</option>)}</select>
-        <input className={secondary} aria-label="Filtrer un titre" placeholder="Filtrer un titre…" value={query} onChange={e=>{setQuery(e.target.value);setPage(0);}}/>
+        <input className={secondary+" placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant"} aria-label="Filtrer un titre" placeholder="Filtrer un titre…" value={query} onChange={e=>{setQuery(e.target.value);setPage(0);}}/>
       </div>
     </div>
     <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-gutter-lg items-start">
