@@ -1,6 +1,6 @@
 import {storageTone} from "./storageVisuals";
 import type { NativeFileForge } from "./useFileForge";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ArrowDownUp, ChevronLeft, ChevronRight, Crosshair, FolderTree } from "lucide-react";
 import { bytes, errorText, type FilePage, type FileSort, type FileFilters, type ScanSnapshot, type VisualBlock } from "./nativeApi";
 import type { NativeState } from "./useNative";
@@ -103,6 +103,12 @@ export function NativeFileTable({state,largeOnly=false}: {state:NativeState;larg
   const [response,setResponse]=useState<{key:string;value:FilePage}|null>(null);
   const [error,setError]=useState("");
   const [retry,setRetry]=useState(0);
+  const resultsHeading=useRef<HTMLHeadingElement>(null);
+  // Sort, pagination and retry controls unmount during a new observation.
+  // Move only the focused trigger, before the request, never on reply.
+  const preserveResultFocus=(trigger:HTMLButtonElement)=>{
+    if(document.activeElement===trigger)resultsHeading.current?.focus();
+  };
   const scanId=report?.scan_id;
   const ready=!!report&&report.status!=="running"&&report.status!=="failed";
   const requestKey=JSON.stringify([scanId,ready,sort,page,largeOnly,applied,retry]);
@@ -118,7 +124,8 @@ export function NativeFileTable({state,largeOnly=false}: {state:NativeState;larg
     }).catch(e=>{if(!cancelled)setError(errorText(e));});
     return()=>{cancelled=true;};
   },[state.files,scanId,ready,sort,page,largeOnly,applied,retry,requestKey]);
-  const changeSort=(field:"size"|"path"|"date")=>{
+  const changeSort=(field:"size"|"path"|"date",trigger:HTMLButtonElement)=>{
+    preserveResultFocus(trigger);
     const current=sort.startsWith(field);
     setSort((field+"-"+(current&&sort.endsWith("desc")?"asc":field==="size"||field==="date"?"desc":current?"desc":"asc")) as FileSort);
     setPage(0);
@@ -158,20 +165,20 @@ export function NativeFileTable({state,largeOnly=false}: {state:NativeState;larg
       <p className={muted+" text-body-sm"}>Filtres combinés sur tout l’inventaire. Les dates inconnues sont exclues uniquement quand une période est renseignée.</p>
     </form>
     <div className={surface+" overflow-auto"}>
-      <div className="p-gutter-md flex flex-wrap items-center justify-between gap-gutter-md"><h2 className="font-title text-title-md">{largeOnly?"Fichiers > 1 Go":"Tous les fichiers observés"} {result&&"("+result.total.toLocaleString("fr-FR")+")"}</h2><p className={muted+" text-body-sm"}>{largeOnly?"Seuil strict de 1 000 000 000 octets, tailles inconnues exclues.":"Inventaire paginé du rapport, pas l’échantillon du tableau de bord."}</p></div>
-      {error?<div role="alert" className="p-gutter-md text-light-warning dark:text-dark-warning">{error} <button type="button" className={secondary} onClick={()=>setRetry(r=>r+1)}>Réessayer</button></div>:!result?<p role="status" className={muted+" p-gutter-md"}>Chargement des fichiers…</p>:<>
+      <div className="p-gutter-md flex flex-wrap items-center justify-between gap-gutter-md"><h2 ref={resultsHeading} tabIndex={-1} className="font-title text-title-md focus-visible:ring-2 focus-visible:ring-accent">{largeOnly?"Fichiers > 1 Go":"Tous les fichiers observés"} {result&&"("+result.total.toLocaleString("fr-FR")+")"}</h2><p className={muted+" text-body-sm"}>{largeOnly?"Seuil strict de 1 000 000 000 octets, tailles inconnues exclues.":"Inventaire paginé du rapport, pas l’échantillon du tableau de bord."}</p></div>
+      {error?<div role="alert" className="p-gutter-md text-light-warning dark:text-dark-warning">{error} <button type="button" className={secondary} onClick={event=>{preserveResultFocus(event.currentTarget);setRetry(r=>r+1);}}>Réessayer</button></div>:!result?<p role="status" className={muted+" p-gutter-md"}>Chargement des fichiers…</p>:<>
       <table className="w-full text-left"><thead className="bg-light-surface-container-low dark:bg-dark-surface-container-low"><tr>
-        <th className="p-gutter-md" aria-sort={sort==="path-asc"?"ascending":sort==="path-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs" onClick={()=>changeSort("path")}>Fichier & chemin <ArrowDownUp className="w-4 h-4"/></button></th>
-        <th className="p-gutter-md" aria-sort={sort==="date-asc"?"ascending":sort==="date-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs" onClick={()=>changeSort("date")}>Modifié (UTC) <ArrowDownUp className="w-4 h-4"/></button></th>
-        <th className="p-gutter-md text-right" aria-sort={sort==="size-asc"?"ascending":sort==="size-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs text-accent" onClick={()=>changeSort("size")}>Taille <ArrowDownUp className="w-4 h-4"/></button></th>
+        <th className="p-gutter-md" aria-sort={sort==="path-asc"?"ascending":sort==="path-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs" onClick={event=>changeSort("path",event.currentTarget)}>Fichier & chemin <ArrowDownUp className="w-4 h-4"/></button></th>
+        <th className="p-gutter-md" aria-sort={sort==="date-asc"?"ascending":sort==="date-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs" onClick={event=>changeSort("date",event.currentTarget)}>Modifié (UTC) <ArrowDownUp className="w-4 h-4"/></button></th>
+        <th className="p-gutter-md text-right" aria-sort={sort==="size-asc"?"ascending":sort==="size-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs text-accent" onClick={event=>changeSort("size",event.currentTarget)}>Taille <ArrowDownUp className="w-4 h-4"/></button></th>
       </tr></thead><tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
         {result.files.map((file,rowIndex)=><tr key={file.path} className="hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high"><td className="p-gutter-md"><span className="text-body-md font-medium break-all">{file.path.split(/[\\/]/).pop()}</span><p className={"font-mono text-mono-sm break-all "+muted}>{file.path}</p>{state.fileForge.api&&report.complete&&!report.cached&&report.status==="completed"&&<button className={secondary} type="button" disabled={state.fileForge.busy} onClick={()=>void state.fileForge.choose({kind:"file_result",scan_id:report.scan_id,sort,page,large_only:largeOnly,filters:applied,row_index:rowIndex})}>Dossier dans FileForge</button>}</td><td className="p-gutter-md whitespace-nowrap font-mono text-mono-sm">{dateLabel(file.mtime)}</td><td className="p-gutter-md text-right whitespace-nowrap font-mono text-accent">{bytes(file.size)}</td></tr>)}
       </tbody></table>
       {result.files.length===0&&<p className={muted+" p-gutter-lg"}>Aucun fichier correspondant.</p>}
       <footer className="flex items-center justify-between p-gutter-md gap-gutter-md">
-        <button type="button" className={secondary} disabled={page===0} onClick={()=>setPage(p=>p-1)} aria-label="Page précédente"><ChevronLeft className="w-4 h-4"/></button>
+        <button type="button" className={secondary} disabled={page===0} onClick={event=>{preserveResultFocus(event.currentTarget);setPage(p=>p-1);}} aria-label="Page précédente"><ChevronLeft className="w-4 h-4"/></button>
         <span className={muted+" font-mono"}>Page {page+1} / {Math.max(1,Math.ceil(result.total/result.page_size))}</span>
-        <button type="button" className={secondary} disabled={(page+1)*result.page_size>=result.total} onClick={()=>setPage(p=>p+1)} aria-label="Page suivante"><ChevronRight className="w-4 h-4"/></button>
+        <button type="button" className={secondary} disabled={(page+1)*result.page_size>=result.total} onClick={event=>{preserveResultFocus(event.currentTarget);setPage(p=>p+1);}} aria-label="Page suivante"><ChevronRight className="w-4 h-4"/></button>
       </footer></>}
     </div>
   </section>;
