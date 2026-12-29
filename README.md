@@ -6,11 +6,11 @@ Rust, Tauri 2, React/TypeScript et SQLite.
 
 > **Candidat de validation non publiable (version technique 0.1.0).**
 > Les travaux S5–S7 historiques sont intégrés (PR #212 puis #214 vers main).
-> Relevé du 27/12/2026 : `dev` `5319f834e84bf55f1e1484209cdf8223e7daaa87` ; sa
-> [CI 52179503921](https://github.com/LylianMichel/DiskForge/actions/runs/52179503921)
-> est en cours au relevé. La CI verte 2/2
-> [52169958809](https://github.com/LylianMichel/DiskForge/actions/runs/52169958809)
-> concerne l'arbre précédent `cf40fedc46f7c7c318a10fc1cb1ff11a9363f6d6`, sans installateur final attesté.
+> Relevé du 29/12/2026 : `dev` `a84bc20136214f50030fe42303d1c44c98ff0e3b` ; la
+> [CI 52500732578](https://github.com/LylianMichel/DiskForge/actions/runs/52500732578)
+> est verte sur Linux et Windows ARM64 (2/2). Elle couvre les tests automatisés
+> et la compilation Tauri sans installateur, pas une installation propre ni une
+> validation de diffusion. Les preuves datées antérieures restent historiques.
 > #39 et #41–44 restent ouverts ; #42 est un préalable de #43. Les preuves
 > antérieures et les fixtures natives ne constituent pas une validation
 > de release. Le choix de licence source GPL-3.0 du 28/12/2026 est distinct
@@ -46,8 +46,11 @@ preuve de parcours utilisateur réel.
 FileForge, SyncForge et HomeCloud ont du code et des fixtures intégrés, mais
 ne sont pas des fonctionnalités validées pour une release. Les preuves de
 catalogue/navigation FileForge sont distinctes d'une recette complète de
-fenêtre, de disque absent et d'ouverture d'un lecteur fiable signé (#100,
-#106). Le transfert reste conservatoire ; copie vérifiée n'est pas déplacement
+fenêtre et de disque absent (#106). Le ticket [#100](https://github.com/LylianMichel/DiskForge/issues/100)
+est clos pour son périmètre de développement après recette native isolée et
+CI. Le chemin TXT reste toutefois désactivé : signature et recette positive
+du lecteur réellement approuvé restent à faire dans [#623](https://github.com/LylianMichel/DiskForge/issues/623).
+Le transfert reste conservatoire ; copie vérifiée n'est pas déplacement
 réel (#39). Les preuves SyncForge de reprise et de publication (#162, #163)
 portent sur des fixtures synthétiques locales et n'établissent ni une
 autorité native en production ni un transfert entre appareils. HomeCloud
