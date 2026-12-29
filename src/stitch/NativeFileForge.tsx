@@ -3,7 +3,7 @@ import { checkLayout, MAX_LAYOUT_TABS, type FileForgeLayout, type FileForgeLayou
 import { checkResumeInput,checkResumeResult,type FileForgePaneSession,type FileForgeResumeInput,type FileForgeResumeResult } from "./fileForgeResumeApi";
 import type { FileForgeViewMode } from "./fileforge/FileForgePresentation";
 import type { EditControls } from "./FileForgeEditControls";
-import { useEffect, useRef, useState, type PointerEvent, type MouseEvent, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type MouseEvent, type KeyboardEvent } from "react";
 import { useCopyIntentPointer, type CopyPane } from "./fileForgeCopyIntent";
 import { FolderOpen, PanelLeft, Plus, X } from "lucide-react";
 import { FileForgePagination, fileForgeScopeKey } from "./FileForgePagination";
@@ -60,6 +60,12 @@ function ScopedWorkspace({api,selection,edits,copyIntentAvailable=false,layoutAp
     finally{saveLock.current=false;}
   };
   const tabGroup=useRef<HTMLDivElement>(null);
+  const focusCreatedTab=useRef<number|null>(null);
+  useLayoutEffect(()=>{
+    if(focusCreatedTab.current!==active)return;
+    focusCreatedTab.current=null;
+    tabGroup.current?.querySelector<HTMLButtonElement>(`[data-fileforge-tab="${active}"]`)?.focus();
+  },[active]);
   const [intention,setIntention]=useState(false);
   const [keyboardSource,setKeyboardSource]=useState<CopyPane|null>(null);
   const keyboardSourceButton=useRef<HTMLButtonElement|null>(null);
@@ -101,6 +107,8 @@ function ScopedWorkspace({api,selection,edits,copyIntentAvailable=false,layoutAp
   const create=(parent:EntryRef|null)=>{
     if(tabs.length>=MAX_LAYOUT_TABS)return;
     clear();
+    // At the limit the add control is disabled, so retain focus on the new tab.
+    if(tabs.length+1===MAX_LAYOUT_TABS)focusCreatedTab.current=next;
     setTabs(v=>[...v,{id:next,parent,view:"list"}]);setActive(next);setNext(v=>v+1);
   };
   const remove=(id:number)=>{
