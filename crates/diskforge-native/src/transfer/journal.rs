@@ -2,7 +2,7 @@
 use super::*;
 #[cfg(any(windows, test))]
 use rusqlite::params;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde::Serialize;
 use std::path::Path;
 
@@ -13,6 +13,12 @@ const LEGACY_SQL: &str = "CREATE TABLE transfers (id INTEGER PRIMARY KEY AUTOINC
                   total_bytes INTEGER NOT NULL CHECK(total_bytes>=0), copied_bytes INTEGER NOT NULL CHECK(copied_bytes>=0 AND copied_bytes<=total_bytes),
                   status TEXT NOT NULL CHECK(status IN ('planned','copying','verified','published','interrupted','failed','verified_unpublished')),
                   partial_name TEXT, sha256 TEXT, error TEXT, updated_at INTEGER NOT NULL);";
+const CURRENT_SQL: &str = "CREATE TABLE transfers (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, destination TEXT NOT NULL,
+                  total_bytes INTEGER NOT NULL CHECK(total_bytes>=0), copied_bytes INTEGER NOT NULL CHECK(copied_bytes>=0 AND copied_bytes<=total_bytes),
+                  status TEXT NOT NULL CHECK(status IN ('planned','copying','verified','published','interrupted','failed','verified_unpublished')),
+                  partial_name TEXT, sha256 TEXT, error TEXT, updated_at INTEGER NOT NULL,
+                  origin TEXT NOT NULL DEFAULT 'unknown' CHECK(origin IN ('unknown','syncforge_distinct')));";
+const MIGRATE_SQL: &str = "ALTER TABLE transfers ADD COLUMN origin TEXT NOT NULL DEFAULT 'unknown' CHECK(origin IN ('unknown','syncforge_distinct'));";
 const ERR: &str = "Journal local indisponible ou invalide.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -86,89 +92,155 @@ fn row_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<TransferRecord> {
     })
 }
 
+// Only main and an empty TEMP namespace are permitted on a journal
+// connection. Unqualified SQL in existing journal methods must not resolve
+// to an attached or shadow table.
+type SchemaObject = (String, String, String, Option<String>);
+
+fn require_namespaces(conn: &Connection) -> Result<(), String> {
+    let mut databases = conn.prepare("PRAGMA database_list").map_err(|_| ERR)?;
+    let names = databases
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|_| ERR)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ERR)?;
+    if !names.iter().any(|name| name == "main")
+        || names.iter().any(|name| name != "main" && name != "temp")
+    {
+        return Err(ERR.into());
+    }
+    let temp_count: i64 = conn
+        .query_row("SELECT count(*) FROM temp.sqlite_schema", [], |row| {
+            row.get(0)
+        })
+        .map_err(|_| ERR)?;
+    if temp_count != 0 {
+        return Err(ERR.into());
+    }
+    Ok(())
+}
+
+fn schema_objects(conn: &Connection) -> Result<Vec<SchemaObject>, String> {
+    require_namespaces(conn)?;
+    let count: i64 = conn
+        .query_row("SELECT count(*) FROM main.sqlite_schema", [], |row| {
+            row.get(0)
+        })
+        .map_err(|_| ERR)?;
+    if !(0..=2).contains(&count) {
+        return Err(ERR.into());
+    }
+    let oversized: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema \
+             WHERE length(CAST(type AS BLOB)) > 32 \
+             OR length(CAST(name AS BLOB)) > 256 \
+             OR length(CAST(tbl_name AS BLOB)) > 256 \
+             OR length(CAST(sql AS BLOB)) > 8192)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| ERR)?;
+    if oversized {
+        return Err(ERR.into());
+    }
+    let mut statement = conn
+        .prepare(
+            "SELECT type,name,tbl_name,sql FROM main.sqlite_schema ORDER BY type,name,tbl_name,sql",
+        )
+        .map_err(|_| ERR)?;
+    let rows = statement
+        .query_map([], |row| {
+            let sql: Option<String> = row.get(3)?;
+            // Preserve the historical legacy whitespace-insensitive comparison.
+            // These fixed DDL literals contain no whitespace within quoted values.
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                sql.map(|value| value.split_whitespace().collect::<Vec<_>>().join(" ")),
+            ))
+        })
+        .map_err(|_| ERR)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|_| ERR.into())
+}
+
+fn schema_version(conn: &Connection) -> Result<i64, String> {
+    conn.query_row("PRAGMA main.user_version", [], |row| row.get(0))
+        .map_err(|_| ERR.into())
+}
+
+fn require_schema(conn: &Connection, version: i64) -> Result<(), String> {
+    if schema_version(conn)? != version {
+        return Err(ERR.into());
+    }
+    let actual = schema_objects(conn)?;
+    if version == 0 {
+        return if actual.is_empty() {
+            Ok(())
+        } else {
+            Err(ERR.into())
+        };
+    }
+    let expected = Connection::open_in_memory().map_err(|_| ERR)?;
+    match version {
+        1 => expected.execute_batch(LEGACY_SQL).map_err(|_| ERR)?,
+        2 => expected.execute_batch(CURRENT_SQL).map_err(|_| ERR)?,
+        _ => return Err(ERR.into()),
+    }
+    if actual == schema_objects(&expected)? {
+        return Ok(());
+    }
+    if version == 2 {
+        // The ALTER migration produces a different canonical SQL string.
+        // Generate the exact second supported layout independently.
+        let migrated = Connection::open_in_memory().map_err(|_| ERR)?;
+        migrated.execute_batch(LEGACY_SQL).map_err(|_| ERR)?;
+        migrated.execute_batch(MIGRATE_SQL).map_err(|_| ERR)?;
+        if actual == schema_objects(&migrated)? {
+            return Ok(());
+        }
+    }
+    Err(ERR.into())
+}
+
 pub(crate) struct Journal(Connection);
 impl Journal {
-    pub(crate) fn new(connection: Connection) -> Result<Self, String> {
-        connection.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; PRAGMA busy_timeout=2000;").map_err(|_| ERR)?;
-        let version: i64 = connection
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
+    pub(crate) fn new(mut connection: Connection) -> Result<Self, String> {
+        connection
+            .execute_batch(
+                "PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA busy_timeout=2000;",
+            )
             .map_err(|_| ERR)?;
-        if version != 0 {
-            let objects: i64 = connection.query_row(
-                "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND NOT (type='table' AND name='transfers')", [], |r| r.get(0)
-            ).map_err(|_| ERR)?;
-            if objects != 0 {
-                return Err(ERR.into());
-            }
+        require_namespaces(&connection)?;
+        // Refuse the schema before changing the persistent journal mode.
+        // Revalidate inside the later write transaction before mutation.
+        {
+            let tx = connection.transaction().map_err(|_| ERR)?;
+            require_schema(&tx, schema_version(&tx)?)?;
+            tx.commit().map_err(|_| ERR)?;
         }
-        if version == 0 {
-            let count: i64 = connection
-                .query_row(
-                    "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
-                    [],
-                    |r| r.get(0),
-                )
+        connection
+            .execute_batch("PRAGMA journal_mode=DELETE;")
+            .map_err(|_| ERR)?;
+        // Validate and migrate with the same write reservation.
+        {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|_| ERR)?;
-            if count != 0 {
-                return Err(ERR.into());
+            let version = schema_version(&tx)?;
+            require_schema(&tx, version)?;
+            match version {
+                0 => tx.execute_batch(CURRENT_SQL).map_err(|_| ERR)?,
+                1 => tx.execute_batch(MIGRATE_SQL).map_err(|_| ERR)?,
+                2 => {}
+                _ => return Err(ERR.into()),
             }
-            connection.execute_batch("BEGIN IMMEDIATE;
-                CREATE TABLE transfers (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, destination TEXT NOT NULL,
-                  total_bytes INTEGER NOT NULL CHECK(total_bytes>=0), copied_bytes INTEGER NOT NULL CHECK(copied_bytes>=0 AND copied_bytes<=total_bytes),
-                  status TEXT NOT NULL CHECK(status IN ('planned','copying','verified','published','interrupted','failed','verified_unpublished')),
-                  partial_name TEXT, sha256 TEXT, error TEXT, updated_at INTEGER NOT NULL,
-                  origin TEXT NOT NULL DEFAULT 'unknown' CHECK(origin IN ('unknown','syncforge_distinct')));
-                PRAGMA user_version=2; COMMIT;").map_err(|_| ERR)?;
-        } else if version == 1 {
-            // Validate the legacy table layout before touching it. The ALTER is
-            // atomic, preserves all IDs, sqlite_sequence, historical bytes and
-            // status; old observations are deliberately unattributed.
-            let actual: String = connection
-                .query_row(
-                    "SELECT sql FROM sqlite_schema WHERE name='transfers' AND type='table'",
-                    [],
-                    |r| r.get(0),
-                )
-                .map_err(|_| ERR)?;
-            if actual.split_whitespace().collect::<Vec<_>>().join(" ")
-                != LEGACY_SQL
-                    .trim_end_matches(';')
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            {
-                return Err(ERR.into());
+            if version != 2 {
+                tx.pragma_update(None, "user_version", 2).map_err(|_| ERR)?;
+                require_schema(&tx, 2)?;
             }
-            let mut query = connection
-                .prepare("PRAGMA table_info(transfers)")
-                .map_err(|_| ERR)?;
-            let columns = query
-                .query_map([], |r| r.get::<_, String>(1))
-                .map_err(|_| ERR)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| ERR)?;
-            drop(query);
-            if columns
-                != [
-                    "id",
-                    "source",
-                    "destination",
-                    "total_bytes",
-                    "copied_bytes",
-                    "status",
-                    "partial_name",
-                    "sha256",
-                    "error",
-                    "updated_at",
-                ]
-            {
-                return Err(ERR.into());
-            }
-            connection.execute_batch("BEGIN IMMEDIATE;
-                ALTER TABLE transfers ADD COLUMN origin TEXT NOT NULL DEFAULT 'unknown' CHECK(origin IN ('unknown','syncforge_distinct'));
-                PRAGMA user_version=2; COMMIT;").map_err(|_| ERR)?;
-        } else if version != 2 {
-            return Err(ERR.into());
+            tx.commit().map_err(|_| ERR)?;
         }
         Ok(Self(connection))
     }
@@ -284,6 +356,103 @@ impl Journal {
             return Err(ERR.into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod schema_boundary_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct Fixture(std::path::PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let time = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            for _ in 0..128 {
+                let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "diskforge-journal-schema-{}-{time}-{seq}",
+                    std::process::id()
+                ));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => panic!("fixture directory: {:?}", error.kind()),
+                }
+            }
+            panic!("fixture directory exhausted")
+        }
+
+        fn db(&self) -> std::path::PathBuf {
+            self.0.join("journal.sqlite3")
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            // Fixed private fixture filenames; never recursively remove paths.
+            let _ = std::fs::remove_file(self.db());
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn exact_new_and_migrated_v1_journals_keep_history_and_identity() {
+        let direct = Journal::new(Connection::open_in_memory().unwrap()).unwrap();
+        let direct_row = direct.plan("fixture-a", "fixture-b", 3).unwrap();
+        assert_eq!(direct_row.status, "planned");
+
+        let legacy = Connection::open_in_memory().unwrap();
+        legacy.execute_batch(LEGACY_SQL).unwrap();
+        legacy.execute_batch(
+            "PRAGMA user_version=1; INSERT INTO transfers(id,source,destination,total_bytes,copied_bytes,status,updated_at) VALUES(7,'fixture-old','fixture-dest',3,0,'planned',1);"
+        ).unwrap();
+        let migrated = Journal::new(legacy).unwrap();
+        let old = migrated.get(7).unwrap();
+        assert_eq!(old.source, "fixture-old");
+        assert_eq!(old.origin, TransferOrigin::Unknown);
+        let fresh = migrated.plan("fixture-new", "fixture-target", 2).unwrap();
+        assert_eq!(fresh.id, 8);
+        assert_eq!(migrated.recent().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn extra_schema_objects_refuse_reopen_without_changing_owned_fixture() {
+        for extra in [
+            "CREATE TRIGGER sqliteX AFTER INSERT ON transfers BEGIN UPDATE transfers SET status='failed' WHERE id=NEW.id; END;",
+            "CREATE TABLE unexpected(id INTEGER REFERENCES transfers(id) ON DELETE CASCADE);",
+            "CREATE VIEW unexpected AS SELECT id FROM transfers;",
+        ] {
+            let fixture = Fixture::new();
+            let path = fixture.db();
+            let journal = Journal::open(&path).unwrap();
+            journal.plan("fixture-a", "fixture-b", 3).unwrap();
+            drop(journal);
+            let connection = Connection::open(&path).unwrap();
+            connection.execute_batch(extra).unwrap();
+            drop(connection);
+            let before = std::fs::read(&path).unwrap();
+            assert!(Journal::open(&path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn temporary_or_attached_shadow_namespace_refuses() {
+        for extra in [
+            "CREATE TEMP TABLE transfers(id INTEGER);",
+            "ATTACH DATABASE ':memory:' AS other;",
+        ] {
+            let connection = Connection::open_in_memory().unwrap();
+            connection.execute_batch(extra).unwrap();
+            assert!(Journal::new(connection).is_err());
+        }
     }
 }
 
