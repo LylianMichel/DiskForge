@@ -264,9 +264,7 @@ pub(crate) fn rename_handle_no_replace(file: &File, name: &str) -> io::Result<()
         if unsafe { WaitForSingleObject(file.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
             std::mem::forget(iosb);
             std::mem::forget(buffer);
-            return Err(io::Error::other(
-                "Publication incertaine : attente du noyau impossible",
-            ));
+            return Err(io::Error::other(journal::PublicationOutcomeUnknown));
         }
         // SAFETY: completion signalled, IO_STATUS_BLOCK now contains a status.
         status = unsafe { iosb.Anonymous.Status };
