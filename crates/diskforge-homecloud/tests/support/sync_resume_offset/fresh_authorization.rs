@@ -1,6 +1,7 @@
-//! Distinct test-only fresh-pairing continuation. The independently live
+//! Distinct test-only fresh-pairing continuation over duplex memory or
+//! ephemeral localhost payload sockets. The independently live fixture
 //! owner remembers its prior authenticated sender ACK. No owner anchor
-//! durability or native/remote authority is provided by this fixture.
+//! durability, separate device or native/remote authority is provided.
 use super::*;
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{
@@ -82,7 +83,7 @@ struct FreshScenario {
     old_challenge: [u8; 32],
 }
 
-async fn scenario() -> FreshScenario {
+async fn scenario(transport: SegmentTransport) -> FreshScenario {
     let fixture = Fixture::new();
     let mut source = vec![b'a'; WIRE_BLOCK];
     source.extend(vec![b'b'; WIRE_BLOCK]);
@@ -109,7 +110,8 @@ async fn scenario() -> FreshScenario {
     let mut rx = SegmentAudit::default();
     let mut tx = SegmentAudit::default();
     assert_eq!(
-        attempt(
+        attempt_with_transport(
+            transport,
             &fixture,
             &plan,
             &source,
@@ -129,6 +131,8 @@ async fn scenario() -> FreshScenario {
     assert_eq!(checkpoint.prefix.len(), 2 * WIRE_BLOCK);
     assert_eq!(tx.sent, (2 * WIRE_BLOCK + 17) as u64);
     assert_eq!(tx.sent, rx.received);
+    assert_eq!(rx.observed_peer_pin, Some(binding.peer_pin));
+    assert_eq!(tx.observed_peer_pin, Some(binding.local_pin));
 
     // Sender observed an authenticated ACK for the third block. It is
     // sent only AFTER the two preceding blocks were verified and recorded
@@ -265,6 +269,7 @@ impl Drop for FreshGrant<'_> {
 /// synthetic owner decision is a separate confirmation at registration.
 /// Return no extra payload on any preflight/anchor refusal.
 async fn fresh_attempt(
+    transport: SegmentTransport,
     fixture: &Fixture,
     source: &[u8],
     plan: &Plan,
@@ -354,7 +359,8 @@ async fn fresh_attempt(
         checkpoint.binding = binding;
         checkpoint.owner_anchor_context = Some(anchor_context);
         checkpoint.status = Status::Interrupted;
-        attempt(
+        attempt_with_transport(
+            transport,
             fixture,
             plan,
             source,
@@ -402,15 +408,17 @@ fn assert_no_grant(policy: &mut GrantPolicy, binding: DeviceBinding) {
     );
 }
 
-#[tokio::test]
-async fn p14_024_fresh_pairing_after_old_revoke_resumes_reloaded_anchored_prefix() {
-    let mut s = scenario().await;
+async fn run_fresh_pairing_after_old_revoke_resumes_reloaded_anchored_prefix(
+    transport: SegmentTransport,
+) {
+    let mut s = scenario(transport).await;
     let original = s.anchor.original;
     let (mut checkpoint, generation) = reload_local(&s.fixture, s.checkpoint, 2, 2 * WIRE_BLOCK);
     let mut fresh = None;
     let mut rx = SegmentAudit::default();
     let mut tx = SegmentAudit::default();
     fresh_attempt(
+        transport,
         &s.fixture,
         &s.source,
         &s.plan,
@@ -432,6 +440,8 @@ async fn p14_024_fresh_pairing_after_old_revoke_resumes_reloaded_anchored_prefix
     assert_ne!(fresh.pairing_nonce, original.pairing_nonce);
     assert_eq!(fresh.local_pin, original.local_pin);
     assert_eq!(fresh.peer_pin, original.peer_pin);
+    assert_eq!(rx.observed_peer_pin, Some(fresh.peer_pin));
+    assert_eq!(tx.observed_peer_pin, Some(fresh.local_pin));
     assert_eq!(checkpoint.status, Status::Complete);
     assert_eq!(checkpoint.prefix.as_slice(), s.source.as_slice());
     assert_eq!(rx.first_offset, Some((2 * WIRE_BLOCK) as u64));
@@ -449,6 +459,7 @@ async fn p14_024_fresh_pairing_after_old_revoke_resumes_reloaded_anchored_prefix
     let mut tx = SegmentAudit::default();
     assert_eq!(
         fresh_attempt(
+            transport,
             &s.fixture,
             &s.source,
             &s.plan,
@@ -473,8 +484,75 @@ async fn p14_024_fresh_pairing_after_old_revoke_resumes_reloaded_anchored_prefix
 }
 
 #[tokio::test]
+async fn p14_024_fresh_pairing_after_old_revoke_resumes_reloaded_anchored_prefix() {
+    run_fresh_pairing_after_old_revoke_resumes_reloaded_anchored_prefix(SegmentTransport::Duplex)
+        .await;
+}
+
+// Same exact protocol/fixture, but both interrupted and resumed payload
+// segments use the existing bounded localhost TCP socket factory.
+// Pairing still uses the separate synthetic grant_receipts path.
+#[tokio::test]
+async fn p14_024_fresh_pairing_tcp_loopback_after_interruption_resumes_verified_suffix() {
+    run_fresh_pairing_after_old_revoke_resumes_reloaded_anchored_prefix(
+        SegmentTransport::TcpLoopback,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn p14_024_tcp_loopback_resume_refuses_wrong_peer_before_payload() {
+    let mut s = scenario(SegmentTransport::TcpLoopback).await;
+    let original = s.anchor.original;
+    let (mut checkpoint, generation) = reload_local(&s.fixture, s.checkpoint, 2, 2 * WIRE_BLOCK);
+    let mut fresh = None;
+    let mut rx = SegmentAudit::default();
+    let mut tx = SegmentAudit::default();
+    assert_eq!(
+        fresh_attempt(
+            SegmentTransport::TcpLoopback,
+            &s.fixture,
+            &s.source,
+            &s.plan,
+            &mut checkpoint,
+            generation,
+            &mut s.anchor,
+            &mut s.policy,
+            scope(),
+            EPOCH,
+            true,
+            SegmentFault::WrongPin,
+            &mut fresh,
+            &mut rx,
+            &mut tx,
+        )
+        .await,
+        Err(Failure::Binding)
+    );
+    let fresh = fresh.expect("fresh fixture pairing completed before payload TLS verification");
+    assert_ne!(fresh.pairing_nonce, original.pairing_nonce);
+    assert_eq!(fresh.local_pin, original.local_pin);
+    assert_eq!(fresh.peer_pin, original.peer_pin);
+    let alternate_pin = s.fixture.pin("server-alt");
+    assert_ne!(alternate_pin, fresh.peer_pin);
+    assert_eq!(rx.observed_peer_pin, Some(alternate_pin));
+    assert_eq!(tx.observed_peer_pin, Some(fresh.local_pin));
+    assert_eq!(checkpoint.status, Status::Sealed);
+    assert_eq!(checkpoint.prefix.as_slice(), &s.source[..2 * WIRE_BLOCK]);
+    assert_eq!(rx.received, 0);
+    assert_eq!(tx.sent, 0);
+    assert_eq!(rx.first_offset, None);
+    assert_eq!(tx.first_offset, None);
+    assert!(tx.sender_challenge.is_none());
+    assert!(!s.anchor.available);
+    assert_no_grant(&mut s.policy, original);
+    assert_no_grant(&mut s.policy, fresh);
+    assert_snapshot_intact(&s.fixture, 2, &s.source[..2 * WIRE_BLOCK]);
+}
+
+#[tokio::test]
 async fn p14_024_independent_owner_anchor_rejects_consistent_earlier_nonzero_prefix() {
-    let mut s = scenario().await;
+    let mut s = scenario(SegmentTransport::Duplex).await;
     // A coherent local rollback to a valid smaller historical prefix,
     // not corruption or zero offset. Local content verification succeeds.
     let (mut checkpoint, generation) = reload_local(&s.fixture, s.checkpoint, 1, WIRE_BLOCK);
@@ -490,6 +568,7 @@ async fn p14_024_independent_owner_anchor_rejects_consistent_earlier_nonzero_pre
     let mut tx = SegmentAudit::default();
     assert_eq!(
         fresh_attempt(
+            SegmentTransport::Duplex,
             &s.fixture,
             &s.source,
             &s.plan,
@@ -520,7 +599,7 @@ async fn p14_024_independent_owner_anchor_rejects_consistent_earlier_nonzero_pre
 #[tokio::test]
 async fn p14_024_fresh_pairing_without_owner_or_with_replayed_challenge_reads_no_bytes() {
     for case in 0..4 {
-        let mut s = scenario().await;
+        let mut s = scenario(SegmentTransport::Duplex).await;
         let (mut checkpoint, generation) =
             reload_local(&s.fixture, s.checkpoint, 2, 2 * WIRE_BLOCK);
         let mut fresh = None;
@@ -551,6 +630,7 @@ async fn p14_024_fresh_pairing_without_owner_or_with_replayed_challenge_reads_no
         };
         assert_eq!(
             fresh_attempt(
+                SegmentTransport::Duplex,
                 &s.fixture,
                 &s.source,
                 &s.plan,
