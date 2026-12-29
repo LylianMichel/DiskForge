@@ -93,7 +93,7 @@ export function OnboardingHelp({route,cap}:{route:ShellRoute;cap:HelpCapabilitie
         <li><strong>SHA-256 :</strong> une empreinte identique vérifie l’égalité du contenu principal contrôlé, mais ne prouve pas tous les attributs ou permissions. Les copies et résultats restent soumis aux vérifications du moteur.</li>
         <li>Aucune télémétrie ni accès supplémentaire par ce tutoriel. Seule la préférence d’affichage est enregistrée localement.</li>
       </ul>}
-      {step===2&&<><div className={panel+" p-gutter-md"}><h3 className="font-title text-title-md">{context.label}</h3><p className={muted+" text-body-md"}>{context.text}</p></div><p className={muted+" text-body-sm"}>Revenez à Aide depuis toute page pour relire ces conseils. Vous pouvez ignorer ou terminer le tutoriel sans activer de fonctionnalité.</p></>}
+      {step===2&&<><div className={panel+" p-gutter-md"}><h3 className="font-title text-title-md">{context.label}</h3>{route.kind==="legacy"&&!cap.native&&<p className={muted+" text-body-sm"}>Mode démonstration : aucun moteur natif n’est connecté. Les conseils ci-dessous décrivent le parcours natif, pas une opération réelle.</p>}<p className={muted+" text-body-md"}>{context.text}</p></div><p className={muted+" text-body-sm"}>Revenez à Aide depuis toute page pour relire ces conseils. Vous pouvez ignorer ou terminer le tutoriel sans activer de fonctionnalité.</p></>}
       <div className="flex items-center justify-between gap-gutter-sm flex-wrap">
         <button type="button" className={button} aria-label="Ignorer le tutoriel" onClick={dismiss}>Ignorer</button>
         <div className="flex gap-gutter-xs flex-wrap">
