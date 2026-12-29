@@ -4,18 +4,18 @@
 
 /* Forge Command Center V2 • defaults before the React preferences render. */
 :root {
-  --forge-accent: 163 55 12;
-  --forge-accent-hover: 135 45 12;
-  --forge-light-primary: 163 55 12;
-  --forge-light-on-primary: 252 249 243;
-  --forge-light-primary-container: 244 221 204;
-  --forge-light-on-primary-container: 108 39 14;
-  --forge-dark-primary: 249 115 22;
-  --forge-dark-on-primary: 12 14 18;
-  --forge-dark-primary-container: 52 17 0;
-  --forge-dark-on-primary-container: 255 182 144;
+  --forge-accent: 101 70 141;
+  --forge-accent-hover: 86 58 125;
+  --forge-light-primary: 101 70 141;
+  --forge-light-on-primary: 249 246 251;
+  --forge-light-primary-container: 231 221 244;
+  --forge-light-on-primary-container: 77 53 110;
+  --forge-dark-primary: 203 180 245;
+  --forge-dark-on-primary: 26 25 39;
+  --forge-dark-primary-container: 61 49 84;
+  --forge-dark-on-primary-container: 238 227 255;
 }
-:root.dark { --forge-accent: 249 115 22; --forge-accent-hover: 251 146 60; }
+:root.dark { --forge-accent: 203 180 245; --forge-accent-hover: 220 207 251; }
 @layer base {
   body { @apply bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased; }
   button, a, input, select, summary { @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent; }
@@ -58,7 +58,7 @@
 @media (max-width: 1000px) {
   .app-workspace > div > header { height:auto; min-height:56px; padding-block:8px; flex-wrap:wrap; }
 }
-nav a[aria-current="page"] svg { color: rgb(var(--forge-accent)); }
+nav a[aria-current="page"] svg:not([data-module-icon]) { color: rgb(var(--forge-accent)); }
 #app-sidebar.w-16 > div > div:first-child { padding-inline: 8px; }
 #app-sidebar.w-16 nav a { justify-content:center; padding-inline:8px; }
 
@@ -88,3 +88,6 @@ section[aria-label="FileForge navigation"] { container: fileforge / inline-size;
   .fileforge-list-compact-meta { display:none; }
 }
 #app-sidebar.w-16 > div > div:first-child { padding-inline:4px; gap:2px; }
+
+/* A quiet divider and readable row rhythm keep modules distinct without cards. */
+#app-sidebar [data-navigation-section] + [data-navigation-section] { border-top: 1px solid; @apply border-light-outline-variant dark:border-dark-outline-variant pt-gutter-sm; }
