@@ -6,23 +6,52 @@ use diskforge_native::{
     NativeScanState,
 };
 use std::{
-    fs,
-    path::PathBuf,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+const FIXTURE_ATTEMPTS: usize = 32;
+static FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+// Acquire ownership only through a successful exclusive create. A collision
+// is never opened, reused or removed, and any other error is returned.
+fn allocate_fixture(
+    base: &Path,
+    prefix: &str,
+    mut next_suffix: impl FnMut() -> u64,
+) -> io::Result<PathBuf> {
+    for _ in 0..FIXTURE_ATTEMPTS {
+        let path = base.join(format!("{prefix}-{}", next_suffix()));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "exclusive fixture allocation attempts exhausted",
+    ))
+}
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
+        let prefix = format!(
             "df-qa-125-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ));
-        fs::create_dir(&p).unwrap();
-        Self(p)
+        );
+        Self(
+            allocate_fixture(&std::env::temp_dir(), &prefix, || {
+                FIXTURE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            })
+            .expect("exclusive fixture allocation"),
+        )
     }
 }
 impl Drop for Fixture {
@@ -37,6 +66,39 @@ fn page(root: &str, parent: Option<EntryReference>, offset: usize) -> PageReques
         offset,
         limit: 200,
     }
+}
+#[test]
+fn fixture_allocation_collision_preserves_occupied_directory() {
+    // All deliberate collisions are children of an exclusively owned fixture.
+    let f = Fixture::new();
+    let occupied = f.0.join("allocation-0");
+    fs::create_dir(&occupied).unwrap();
+    let sentinel = occupied.join("sentinel.txt");
+    fs::write(&sentinel, b"collision witness").unwrap();
+
+    let mut suffix = 0;
+    let selected = allocate_fixture(&f.0, "allocation", || {
+        let current = suffix;
+        suffix += 1;
+        current
+    })
+    .unwrap();
+    assert_eq!(suffix, 2);
+    assert_eq!(selected, f.0.join("allocation-1"));
+    assert_eq!(fs::read_dir(&selected).unwrap().count(), 0);
+    assert_eq!(fs::read(&sentinel).unwrap(), b"collision witness");
+    assert_eq!(fs::read_dir(&occupied).unwrap().count(), 1);
+
+    let mut attempts = 0;
+    let error = allocate_fixture(&f.0, "allocation", || {
+        attempts += 1;
+        0
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(attempts, FIXTURE_ATTEMPTS);
+    assert_eq!(fs::read(&sentinel).unwrap(), b"collision witness");
+    assert_eq!(fs::read_dir(&occupied).unwrap().count(), 1);
 }
 #[test]
 fn actual_ntfs_long_unicode_nested_path_selected_root() {
