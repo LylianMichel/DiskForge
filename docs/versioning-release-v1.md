@@ -13,6 +13,48 @@ Source de vérité : [roadmap §§6–8 et 10](07-diskforge.md), [issues GitHub]
 [README](../README.md), [CHANGELOG](../CHANGELOG.md) et
 [descripteur provisoire](release-candidate.json).
 
+## Mise à jour du 29/12/2026, 23 h 59 CET — candidat Windows et recette externe partielle
+
+Candidat technique **0.1.0 non signé**, issu de `dev`
+`3fa2e5818c61663df60c08f45d4a551ea6c59aa2`.
+La [CI générale 52622057363](https://github.com/LylianMichel/DiskForge/actions/runs/52622057363)
+est verte ; le [run de packaging 52623949804](https://github.com/LylianMichel/DiskForge/actions/runs/52623949804)
+a compilé les deux candidats NSIS et portables. Les deux jobs natifs
+[x64](https://github.com/LylianMichel/DiskForge/actions/runs/52623949804/job/162845218168)
+et [ARM64](https://github.com/LylianMichel/DiskForge/actions/runs/52623949804/job/162845218685)
+ont chacun 494 tests réussis, 0 échec et 17 ignorés. Les contrôles indépendants
+de contenu NSIS, le benchmark et le smoke d'installation ont été ignorés
+dans ce run manuel. Les exécutables ne sont pas signés.
+
+| Installateur candidat | SHA-256 de l'exécutable calculé au build |
+| --- | --- |
+| `DiskForge_0.1.0_x64-setup.exe` | `7135CAA99183DAC3E20966078B04EF246362E4F911B6DE27FC92FA389D4F0713` |
+| `DiskForge_0.1.0_arm64-setup.exe` | `BD381323C48B8FE1059772DEA851D33D2AD6366A0C46123C3BDF62C09676DCD4` |
+
+### Recette manuelle sur un autre PC Windows x64
+
+| Contrôle | Constat et limite |
+| --- | --- |
+| Identité du fichier téléchargé | Le développeur a fourni le résultat Windows de `certutil -hashfile` pour l'installateur x64 ; son SHA-256 correspond exactement au build ci-dessus. Cette preuve n'est pas une signature ni une extraction du payload. |
+| Démarrage / interface DiskForge | Une photo fournie par le développeur montre l'application ouverte, l'écran Doublons SHA-256 avec données natives et 177 fichiers vérifiés. L'interface signale une vérification partielle et 0 incident affiché ; ne pas assimiler à un scan exhaustif. |
+| Recette manuelle Windows | Le développeur indique que tous ses essais ont réussi. Installation, redémarrage, persistance, désinstallation et réinstallation ne disposent pas de résultats individualisés et indépendamment observés ; le caractère propre et standard du profil reste à établir. |
+| FileForge local | Le développeur rapporte que le module fonctionne dans DiskForge ; parcours précis et résultats non détaillés. |
+| SyncForge | Fonctionnement rapporté par le développeur, sans preuve de transfert authentifié entre deux PC ou LAN privé. La décision de V1 publique locale (#44, #134, #198) maintient SyncForge/HomeCloud hors diffusion V1. |
+
+La photographie et les données de l'autre machine ne sont pas publiées, et
+aucun nom, chemin de fichier ni empreinte de données utilisateur n'est reproduit.
+Les déclarations du développeur sont distinctes des observations et des
+résultats CI. Ces constats fournissent une preuve supplémentaire pour
+[#42](https://github.com/LylianMichel/DiskForge/issues/42),
+[#132](https://github.com/LylianMichel/DiskForge/issues/132) et
+[#86](https://github.com/LylianMichel/DiskForge/issues/86), et alimentent les
+préparations #43/#133/#44/#134/#198. Ne clôturer aucun de ces tickets sur la seule
+base de cette recette : les critères spécifiques, l'intégrité vérifiée du
+payload NSIS (#603), les droits/confidentialité (#41/#131), les licences/notices,
+la signature (#623) et les contrôles de diffusion demeurent distincts.
+Aucune activation, changement de version, publication stable, recommandation
+d'exécution ou contournement des protections n'est autorisé par cette preuve.
+
 ## Mise à jour du 29/12/2026 — preuve de développement, pas une release
 
 Sur `dev` `a84bc20136214f50030fe42303d1c44c98ff0e3b`, la [CI
