@@ -1,6 +1,7 @@
-//! Session-scoped synthetic resume proof. No persisted checkpoint, native
-//! path, runtime, IPC or remote authority. Reuse the exact S18 geometry,
-//! grant observation, TLS-bound header/challenge and independent SHA helpers.
+//! Session-scoped synthetic resume proof over duplex memory or ephemeral
+//! IPv4 localhost sockets. No persisted checkpoint, native path, runtime,
+//! IPC or remote authority. Reuse the exact S18 geometry, grant observation,
+//! TLS-bound header/challenge and independent SHA helpers.
 use super::*;
 
 const RESUME_ALPN: &[u8] = b"diskforge-sync-resume-fixture/1";
@@ -127,6 +128,9 @@ struct SegmentAudit {
     sent: u64,
     first_offset: Option<u64>,
     sender_challenge: Option<[u8; 32]>,
+    // Observed only after a successful mutual TLS handshake, before the
+    // exact retained-pin/ALPN/protocol guard. Evidence, not authorization.
+    observed_peer_pin: Option<[u8; 32]>,
     // Independently observed by the sender *after* verifying each
     // block-ack MAC. An ACK for offset N follows receiver acceptance of
     // every preceding complete block in this fixture.
@@ -318,6 +322,12 @@ async fn segment_send<S: AsyncRead + AsyncWrite + Unpin>(
     tls.shutdown().await.map_err(|_| Failure::Interrupted)
 }
 
+#[derive(Clone, Copy)]
+enum SegmentTransport {
+    Duplex,
+    TcpLoopback,
+}
+
 async fn attempt(
     fixture: &Fixture,
     plan: &Plan,
@@ -331,6 +341,94 @@ async fn attempt(
     rx: &mut SegmentAudit,
     tx: &mut SegmentAudit,
 ) -> Result<(), Failure> {
+    attempt_with_transport(
+        SegmentTransport::Duplex,
+        fixture,
+        plan,
+        source,
+        observed_identity,
+        current_scope,
+        owner_confirmed,
+        checkpoint,
+        policy,
+        fault,
+        rx,
+        tx,
+    )
+    .await
+}
+
+async fn attempt_with_transport(
+    transport: SegmentTransport,
+    fixture: &Fixture,
+    plan: &Plan,
+    source: &[u8],
+    observed_identity: SourceIdentity,
+    current_scope: DirectoryScope,
+    owner_confirmed: bool,
+    checkpoint: &mut Checkpoint,
+    policy: &mut GrantPolicy,
+    fault: SegmentFault,
+    rx: &mut SegmentAudit,
+    tx: &mut SegmentAudit,
+) -> Result<(), Failure> {
+    match transport {
+        SegmentTransport::Duplex => {
+            attempt_on(
+                fixture,
+                plan,
+                source,
+                observed_identity,
+                current_scope,
+                owner_confirmed,
+                checkpoint,
+                policy,
+                fault,
+                rx,
+                tx,
+                || async { duplex(8192) },
+            )
+            .await
+        }
+        SegmentTransport::TcpLoopback => {
+            attempt_on(
+                fixture,
+                plan,
+                source,
+                observed_identity,
+                current_scope,
+                owner_confirmed,
+                checkpoint,
+                policy,
+                fault,
+                rx,
+                tx,
+                super::super::isolated_tcp_pair,
+            )
+            .await
+        }
+    }
+}
+
+async fn attempt_on<S, F, Fut>(
+    fixture: &Fixture,
+    plan: &Plan,
+    source: &[u8],
+    observed_identity: SourceIdentity,
+    current_scope: DirectoryScope,
+    owner_confirmed: bool,
+    checkpoint: &mut Checkpoint,
+    policy: &mut GrantPolicy,
+    fault: SegmentFault,
+    rx: &mut SegmentAudit,
+    tx: &mut SegmentAudit,
+    make_pair: F,
+) -> Result<(), Failure>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = (S, S)>,
+{
     let status = checkpoint.status;
     checkpoint.status = Status::Sealed;
     if !matches!(status, Status::Planned | Status::Interrupted)
@@ -389,7 +487,7 @@ async fn attempt(
     server.alpn_protocols = vec![RESUME_ALPN.to_vec()];
     server.max_early_data_size = 0;
     server.send_tls13_tickets = 0;
-    let (a, b) = duplex(8192);
+    let (a, b) = make_pair().await;
     let (client, server) = timeout(Duration::from_secs(8), async {
         tokio::join!(
             TlsConnector::from(Arc::new(client)).connect(server_name(), a),
@@ -410,6 +508,8 @@ async fn attempt(
         .peer_certificates()
         .and_then(|certs| certs.first())
         .map(leaf_fingerprint);
+    rx.observed_peer_pin = client_pin;
+    tx.observed_peer_pin = server_pin;
     if client_pin != Some(checkpoint.binding.peer_pin)
         || server_pin != Some(checkpoint.binding.local_pin)
         || cc.protocol_version() != Some(ProtocolVersion::TLSv1_3)
