@@ -41,7 +41,7 @@ test("Recherche FileForge native : opt-in, même scan, exclusions révisent le s
       async enable(rootId,scanId){enableCalls++;assert.equal(rootId,"root-12");assert.equal(scanId,7);return token();},
       async query(request,jobId){assert.deepEqual(request.scope,token());queryCalls.push(request);jobIds.push(jobId);return {scope:token(),page:{scan_id:7,total:excluded?0:1,page:request.page,page_size:100,files:excluded?[]:[item]}};},
       async cancel(){throw Error("Unexpected cancel");},
-      async directories(scope,page){directoryCalls++;assert.deepEqual(scope,token());return {scope:token(),page,page_size:50,total:1,items:[{index:4,display_path:"X:/chosen/docs",excluded}]};},
+      async directories(scope,page){directoryCalls++;assert.deepEqual(scope,token());return {scope:token(),page,page_size:50,total:2,items:[{index:4,display_path:"X:/chosen/docs",excluded},{index:9,display_path:"X:/chosen/archive/docs",excluded:false}]};},
       async setExclusion(scope,index,flag){assert.deepEqual(scope,token());assert.equal(index,4);assert.equal(flag,true);if(++exclusionCalls===1)return token();await new Promise(resolve=>{finishExclusion=resolve;});excluded=flag;revision++;return token();},
       async clear(scope){assert.deepEqual(scope,token());cleared++;},
     }
@@ -71,6 +71,9 @@ test("Recherche FileForge native : opt-in, même scan, exclusions révisent le s
     await click("Afficher les dossiers à exclure",panel());
     assert.equal(directoryCalls,1);
     const exclusion=button("Exclure",panel());
+    const exclusionButtons=Array.from(panel().querySelectorAll("button[aria-pressed]"));
+    const exclusionNames=()=>exclusionButtons.map(control=>control.getAttribute("aria-label")??control.textContent.trim());
+    assert.deepEqual(exclusionNames(),["Exclure X:/chosen/docs","Exclure X:/chosen/archive/docs"]);
     const group=exclusion.closest('[role="group"]');
     assert.ok(group);
     exclusion.focus();
@@ -101,6 +104,7 @@ test("Recherche FileForge native : opt-in, même scan, exclusions révisent le s
     assert.ok(!panel().textContent.includes("épreuve.txt"));
     assert.equal(panel().querySelector('[role="alert"]'),null);
     assert.equal(button("Inclure",panel()).getAttribute("aria-pressed"),"true");
+    assert.deepEqual(exclusionNames(),["Inclure X:/chosen/docs","Exclure X:/chosen/archive/docs"]);
     await act(async()=>form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
     assert.equal(queryCalls.at(-1).scope.revision,2);
     assert.deepEqual(jobIds,[1,2]);
