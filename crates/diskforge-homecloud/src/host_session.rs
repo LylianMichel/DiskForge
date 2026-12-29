@@ -426,7 +426,10 @@ impl<S> Lease<S> {
         } else {
             None
         };
-        inner.prior_revocation_unconfirmed |= view.status == SessionStatus::UnconfirmedLogout;
+        // A read can discard its bearer on transport or permission failure,
+        // but that is not evidence that the remote session was revoked.
+        inner.prior_revocation_unconfirmed |= view.status == SessionStatus::UnconfirmedLogout
+            || (self.operation == Operation::Read && !retain_session);
         inner.view = view;
         inner.phase = Phase::Idle;
         inner.busy = None;
@@ -654,6 +657,63 @@ mod tests {
         assert_eq!(final_view.status, SessionStatus::Disconnected);
         assert!(final_view.prior_revocation_unconfirmed);
         assert_eq!(drops.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn lost_read_session_keeps_prior_revocation_uncertainty() {
+        for status in [
+            SessionStatus::Offline,
+            SessionStatus::TrustRefused,
+            SessionStatus::ReauthenticationRequired,
+            SessionStatus::Disconnected,
+        ] {
+            let host = HostSession::<Fake>::default();
+            let drops = Arc::new(AtomicUsize::new(0));
+            connect(&host, &drops);
+            assert!(!host.snapshot().unwrap().prior_revocation_unconfirmed);
+            let failure = host
+                .begin(Operation::Read)
+                .unwrap()
+                .read_complete(view(status), false)
+                .unwrap();
+            assert_eq!(failure.status, status);
+            assert!(failure.page.is_none());
+            assert!(failure.prior_revocation_unconfirmed);
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+            assert!(matches!(
+                host.begin(Operation::Read),
+                Err(HostError::Refused)
+            ));
+            connect(&host, &drops);
+            host.begin(Operation::Disconnect)
+                .unwrap()
+                .disconnected(view(SessionStatus::Disconnected))
+                .unwrap();
+            let final_view = host.snapshot().unwrap();
+            assert_eq!(final_view.status, SessionStatus::Disconnected);
+            assert!(final_view.prior_revocation_unconfirmed);
+            assert_eq!(drops.load(Ordering::SeqCst), 2);
+        }
+
+        // A refusal that retains the native session does not lose a bearer.
+        let host = HostSession::<Fake>::default();
+        let drops = Arc::new(AtomicUsize::new(0));
+        connect(&host, &drops);
+        let refused = host
+            .begin(Operation::Read)
+            .unwrap()
+            .read_complete(view(SessionStatus::RequestRefused), true)
+            .unwrap();
+        assert_eq!(refused.status, SessionStatus::RequestRefused);
+        assert!(refused.page.is_none());
+        assert!(!refused.prior_revocation_unconfirmed);
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        host.begin(Operation::Disconnect)
+            .unwrap()
+            .disconnected(view(SessionStatus::Disconnected))
+            .unwrap();
+        assert!(!host.snapshot().unwrap().prior_revocation_unconfirmed);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
     #[test]
