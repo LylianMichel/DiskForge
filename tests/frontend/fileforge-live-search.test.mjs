@@ -331,3 +331,64 @@ test("La pagination des exclusions garde le focus dans les dossiers",async()=>{
     dom.window.close();
   }
 });
+
+test("Recherche native : focus stable lors de l’activation et de l’effacement",async()=>{
+  const dom=new JSDOM("<div id='root'></div><button id='outside'>Autre action</button>",{url:"http://localhost/"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"])
+    Object.defineProperty(globalThis,name,{value:dom.window[name], configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  const root=createRoot(document.getElementById("root"));
+  const scope={root_id:"root-12",scan_id:7,revision:1};
+  const scan={scan_id:7,status:"completed",complete:true,cached:false};
+  let enableCount=0,clearCount=0,finishEnable,finishClear;
+  const api={
+    enable(){
+      if(++enableCount===2)return Promise.reject(Error("fixture"));
+      return new Promise(resolve=>{finishEnable=resolve;});
+    },
+    clear(){
+      if(++clearCount===1)return Promise.reject(Error("fixture"));
+      return new Promise(resolve=>{finishClear=resolve;});
+    }
+  };
+  const button=text=>[...document.querySelectorAll("button")].find(b=>b.textContent===text);
+  const activate="Activer la recherche FileForge",erase="Effacer et désactiver la recherche";
+  const clickFocused=async text=>{
+    const control=button(text);
+    assert.ok(control,text);
+    control.focus();
+    await act(async()=>control.click());
+  };
+  try{
+    const {NativeFileForgeSearch}=await server.ssrLoadModule("/src/stitch/NativeFileForgeSearch.tsx");
+    await act(async()=>root.render(React.createElement(NativeFileForgeSearch,{api,rootId:scope.root_id,report:scan})));
+    const group=document.querySelector('[aria-label="Activation de la recherche FileForge"]');
+    const outside=document.getElementById("outside");
+    await clickFocused(activate);
+    const pendingFocus=document.activeElement;
+    assert.equal(button(activate).disabled,true);
+    await act(async()=>finishEnable(scope));
+    assert.notEqual(document.activeElement,document.body,"activation réussie: focus ne retombe pas sur la page");
+    assert.equal(pendingFocus,group,"activation en cours: focus sur le groupe stable");
+    assert.equal(document.activeElement,group,"activation réussie: le groupe garde le focus");
+    assert.ok(button(erase));
+
+    await clickFocused(erase);
+    assert.equal(document.activeElement,group,"effacement refusé: focus maintenu");
+    assert.match(document.querySelector('[role="alert"]').textContent,/Effacement non confirmé/);
+    await clickFocused(erase);
+    assert.equal(document.activeElement,group,"effacement en cours: focus sur le groupe stable");
+    assert.equal(button(erase).disabled,true);
+    outside.focus();
+    await act(async()=>finishClear());
+    assert.equal(document.activeElement,outside,"réponse tardive: aucun vol de focus");
+    assert.ok(button(activate));
+    assert.equal(document.querySelector("form"),null);
+    await clickFocused(activate);
+    assert.equal(document.activeElement,group,"activation refusée: focus maintenu");
+    assert.match(document.querySelector('[role="alert"]').textContent,/Recherche refusée/);
+    assert.equal(enableCount,2);
+    assert.equal(clearCount,2);
+  }finally{await act(async()=>root.unmount());await server.close();dom.window.close();}
+});
