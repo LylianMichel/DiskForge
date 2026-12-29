@@ -95,6 +95,17 @@ test("FileForge layout is opt-in and restores only after a fresh explicit root s
     await act(async()=>release({version:1,tabs:["grid","grid"],active:1,right_mode:"grid"}));
     assert.equal(chooseCalls,prevChoose+1);
     assert.equal(button("Onglet 2"),undefined);
+    const {MAX_LAYOUT_TABS}=await server.ssrLoadModule("/src/stitch/fileForgeSessionApi.ts");
+    assert.ok(MAX_LAYOUT_TABS>1);
+    const addTab=button("Nouvel onglet");
+    for(let id=2;id<=MAX_LAYOUT_TABS;id++){
+      addTab.focus();
+      await click("Nouvel onglet");
+    }
+    const lastTab=button("Onglet "+MAX_LAYOUT_TABS);
+    assert.equal(addTab.disabled,true);
+    assert.equal(lastTab.getAttribute("aria-pressed"),"true");
+    assert.ok(document.activeElement===lastTab,"focus on the new active tab when the add control becomes disabled");
     assert.equal(document.querySelector('[aria-label="Panneau droit FileForge"]'),null);
     await click("Fermer la racine FileForge");
     assert.equal(button("Choisir une racine et appliquer la disposition"),undefined);
