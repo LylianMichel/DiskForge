@@ -41,6 +41,23 @@ pub(super) struct TxtOwnerOffer {
 }
 
 impl TxtOwnerState {
+    /// A native top-level navigation request precedes PageLoad::Started.
+    /// Invalidate a loading or ready owner, even for the same trusted URL.
+    /// The next navigation during loading overlaps the initial document.
+    /// Do not require this event during the initial webview registration.
+    pub(super) fn navigation_starting(&self, label: &str) {
+        if label != "main" {
+            return;
+        }
+        if let Ok(mut state) = self.0.lock() {
+            if matches!(state.document, Document::Loading | Document::Ready) {
+                state.active = None;
+                state.offer = None;
+                state.document = Document::Stopped;
+            }
+        }
+    }
+
     pub(super) fn page_load(&self, label: &str, finished: bool, trusted: bool) {
         if label != "main" {
             return;
@@ -258,6 +275,99 @@ mod native_offer_tests {
         state.page_load("main", false, true);
         state.page_load("main", true, true);
         state
+    }
+
+    #[test]
+    fn txt_navigation_start_revokes_same_url_offer_before_page_load() {
+        let state = ready();
+        let offer = state.reserve_offer().unwrap();
+        assert!(offer.current("main", true));
+        // NavigationStarting precedes ContentLoading. The current URL can
+        // still be the same trusted URL; no PageLoad has been delivered.
+        state.navigation_starting("main");
+        assert!(!offer.current("main", true));
+        assert!(offer.accept(true, "main", true).is_none());
+        assert_eq!(state.0.lock().unwrap().next_attempt, 0);
+        state.page_load("main", false, true);
+        state.page_load("main", true, true);
+        assert!(state.reserve_offer().is_none());
+    }
+
+    #[test]
+    fn txt_navigation_start_revokes_active_lease_before_page_load() {
+        let state = ready();
+        let lease = state
+            .reserve_offer()
+            .unwrap()
+            .accept(true, "main", true)
+            .unwrap();
+        assert!(lease.current("main", true).is_some());
+        state.navigation_starting("main");
+        assert!(lease.current("main", true).is_none());
+        drop(lease);
+        assert!(state.reserve_offer().is_none());
+        state.page_load("main", false, true);
+        state.page_load("main", true, true);
+        assert!(state.reserve_offer().is_none());
+    }
+
+    #[test]
+    fn txt_navigation_start_during_loading_refuses_late_completion() {
+        let state = TxtOwnerState::default();
+        state.navigation_starting("main");
+        state.page_load("main", false, true);
+        assert!(state.reserve_offer().is_none());
+
+        // A second native navigation request invalidates the first loading
+        // document before ContentLoading for the second request arrives.
+        state.navigation_starting("main");
+        state.page_load("main", true, true); // delayed first completion
+        assert!(state.reserve_offer().is_none());
+        state.page_load("main", false, true);
+        state.page_load("main", true, true);
+        assert!(state.reserve_offer().is_none());
+    }
+
+    #[test]
+    fn txt_navigation_start_stops_ready_owner_without_offer() {
+        let state = ready();
+        state.navigation_starting("main");
+        assert!(state.reserve_offer().is_none());
+        state.navigation_starting("main");
+        state.page_load("main", false, true);
+        state.page_load("main", true, true);
+        assert!(state.reserve_offer().is_none());
+    }
+
+    #[test]
+    fn txt_navigation_start_preserves_initial_load_and_secondary_owner() {
+        let state = TxtOwnerState::default();
+        state.navigation_starting("main");
+        assert!(state.reserve_offer().is_none());
+        state.page_load("main", false, true);
+        state.navigation_starting("secondary");
+        assert!(state.reserve_offer().is_none());
+        state.page_load("main", true, true);
+        let offer = state.reserve_offer().unwrap();
+        state.navigation_starting("secondary");
+        assert!(offer.current("main", true));
+        let lease = offer.accept(true, "main", true).unwrap();
+        state.navigation_starting("secondary");
+        assert!(lease.current("main", true).is_some());
+        drop(lease);
+        assert!(state.reserve_offer().is_some());
+    }
+
+    #[test]
+    fn txt_navigation_start_not_required_for_initial_load() {
+        // The plugin hook may be absent before Tauri registers the webview.
+        let state = ready();
+        let lease = state
+            .reserve_offer()
+            .unwrap()
+            .accept(true, "main", true)
+            .unwrap();
+        assert!(lease.current("main", true).is_some());
     }
 
     #[test]

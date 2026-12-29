@@ -20,6 +20,22 @@ use tauri::{AppHandle, Manager, Url, WebviewWindow};
 pub(crate) const TXT_COMMAND_ALLOWED: bool = false;
 pub(crate) const TXT_MENU_SIGNAL_ID: &str = "fileforge-txt-invitation";
 
+// Lifecycle only: observe the host's NavigationStarting before ContentLoading.
+// This hook is registered only with the dormant native menu; it adds no
+// invocation handler, initialization script or change to navigation policy.
+pub(crate) fn navigation_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::<tauri::Wry>::new("fileforge-txt-lifecycle")
+        .on_navigation(|webview, _url| {
+            if TXT_COMMAND_ALLOWED {
+                if let Some(owner) = webview.try_state::<TxtOwnerState>() {
+                    owner.navigation_starting(webview.label());
+                }
+            }
+            true
+        })
+        .build()
+}
+
 pub(crate) fn page_load(state: &TxtOwnerState, label: &str, finished: bool, url: &Url) {
     state.page_load(label, finished, trusted_document(label, url));
 }
@@ -219,6 +235,24 @@ mod tests {
         let offer = state.reserve_offer().unwrap();
         assert!(flow::after_native_invitation_for_test(offer, true, "main", true, next).is_some());
         assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn txt_early_native_navigation_never_reaches_invitation_continuation() {
+        assert!(!TXT_COMMAND_ALLOWED);
+        let state = TxtOwnerState::default();
+        let url = Url::parse("http://tauri.localhost/").unwrap();
+        page_load(&state, "main", false, &url);
+        page_load(&state, "main", true, &url);
+        let offer = state.reserve_offer().unwrap();
+
+        // Model the earlier native navigation callback before any PageLoad
+        // or URL change. The later native Yes must not mint a lease.
+        state.navigation_starting("main");
+        let calls = std::cell::Cell::new(0);
+        let next = |_| calls.set(calls.get() + 1);
+        assert!(flow::after_native_invitation_for_test(offer, true, "main", true, next).is_none());
+        assert_eq!(calls.get(), 0);
     }
 
     #[test]

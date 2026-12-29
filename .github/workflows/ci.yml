@@ -443,6 +443,40 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not ($gate -match 'runtime_gate_closed_and_ca_errors_static')) { throw 'Test barrière runtime HomeCloud absent' }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features homecloud-native --lib services::homecloud_host::tests
           if ($LASTEXITCODE -ne 0) { throw 'Tests barrière runtime HomeCloud échoués' }
+      - name: Tests ciblés FileForge TXT Windows ARM64 (sans activation)
+        shell: pwsh
+        run: |
+          $expected = @(
+            'commands::fileforge_txt::owner::tests::secondary_bad_origin_and_reentry_do_not_get_a_lease',
+            'commands::fileforge_txt::owner::tests::reload_stops_owner_and_delayed_finished_cannot_reopen',
+            'commands::fileforge_txt::owner::tests::closed_or_unpaired_document_stays_refused',
+            'commands::fileforge_txt::owner::native_offer_tests::txt_navigation_start_revokes_same_url_offer_before_page_load',
+            'commands::fileforge_txt::owner::native_offer_tests::txt_navigation_start_revokes_active_lease_before_page_load',
+            'commands::fileforge_txt::owner::native_offer_tests::txt_navigation_start_during_loading_refuses_late_completion',
+            'commands::fileforge_txt::owner::native_offer_tests::txt_navigation_start_stops_ready_owner_without_offer',
+            'commands::fileforge_txt::owner::native_offer_tests::txt_navigation_start_preserves_initial_load_and_secondary_owner',
+            'commands::fileforge_txt::owner::native_offer_tests::txt_navigation_start_not_required_for_initial_load',
+            'commands::fileforge_txt::owner::native_offer_tests::txt_offer_reservation_never_starts_lease_and_non_accept_consumes',
+            'commands::fileforge_txt::owner::native_offer_tests::txt_offer_reload_close_and_abandonment_refuse_before_lease',
+            'commands::fileforge_txt::tests::txt_invitation_only_native_acceptance_reaches_next_stage',
+            'commands::fileforge_txt::tests::txt_early_native_navigation_never_reaches_invitation_continuation',
+            'commands::fileforge_txt::tests::dropping_the_invocation_invalidates_a_queued_callback',
+            'commands::fileforge_txt::tests::packaged_main_document_only_and_initial_lifecycle'
+          )
+          $listed = @(cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features homecloud-native --lib commands::fileforge_txt:: -- --list)
+          $listExit = $LASTEXITCODE
+          $listed | Write-Output
+          if ($listExit -ne 0) { throw 'Liste des tests FileForge TXT échouée' }
+          foreach ($name in $expected) {
+            if (@($listed | Where-Object { $_ -ceq "${name}: test" }).Count -ne 1) { throw "Test FileForge TXT absent ou ambigu : $name" }
+          }
+          $executed = @(cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features homecloud-native --lib commands::fileforge_txt::)
+          $testExit = $LASTEXITCODE
+          $executed | Write-Output
+          if ($testExit -ne 0) { throw 'Tests FileForge TXT échoués' }
+          foreach ($name in $expected) {
+            if (@($executed | Where-Object { $_ -ceq "test $name ... ok" }).Count -ne 1) { throw "Test FileForge TXT non réussi : $name" }
+          }
       - name: Compilation Tauri release Windows ARM64 (sans installateur)
         shell: pwsh
         run: |

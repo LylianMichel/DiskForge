@@ -24,10 +24,11 @@ pub fn run() {
         .manage(diskforge_native::transfer::sync_schedule::NativeScheduleState::default());
     #[cfg(windows)]
     let builder = builder.manage(commands::fileforge_txt::TxtOwnerState::default());
-    // The dormant path adds no visible menu and registers no menu handler.
+    // The dormant path adds no visible menu, menu handler or navigation hook.
     #[cfg(windows)]
     let builder = if commands::fileforge_txt::TXT_COMMAND_ALLOWED {
         builder
+            .plugin(commands::fileforge_txt::navigation_plugin())
             .menu(|app| {
                 tauri::menu::MenuBuilder::new(app)
                     .text(
