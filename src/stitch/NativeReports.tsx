@@ -12,7 +12,7 @@ const primary = "inline-flex items-center justify-center gap-gutter-xs px-gutter
 const labels: Record<ReportStatus, string> = {
   planned: "Planifié, non confirmé",
   copying: "Copie non confirmée",
-  verified: "Vérifié, non publié",
+  verified: "Contenu vérifié, publication non confirmée",
   published: "Copie publiée",
   interrupted: "Interrompu",
   failed: "Échec ou incertain",
