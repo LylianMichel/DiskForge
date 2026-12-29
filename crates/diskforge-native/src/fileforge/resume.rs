@@ -182,3 +182,7 @@ impl NativeCatalog {
         Ok(parent)
     }
 }
+
+#[cfg(all(windows, test))]
+#[path = "resume_qa_root_observation.rs"]
+mod qa_root_observation;
