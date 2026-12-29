@@ -2,7 +2,7 @@
 use crate::{js_number, visualization::IndexedFile};
 use diskforge_domain::{aggregate_entries, total_file_size, Entry, EntryKind, ScanStatus};
 use diskforge_scanner::ScanReport;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path};
@@ -133,6 +133,65 @@ fn check_path(path: &Path) -> Result<bool, String> {
     }
 }
 
+// The cache owns exactly the schema created by MIGRATION. Compare the
+// canonical sqlite_schema records (including the expected autoindex), not
+// an attacker-controlled user_version or a wildcard on object names.
+type SchemaObject = (String, String, String, Option<String>);
+
+fn schema_objects(conn: &Connection) -> Result<Vec<SchemaObject>, String> {
+    let count: i64 = conn
+        .query_row("SELECT count(*) FROM main.sqlite_schema", [], |row| {
+            row.get(0)
+        })
+        .map_err(|_| INVALID)?;
+    // Two tables plus the TEXT PRIMARY KEY autoindex; no other object is
+    // permitted. Bound schema metadata before allocating names or DDL.
+    if !(0..=3).contains(&count) {
+        return Err(INVALID.into());
+    }
+    let oversized: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema \
+             WHERE length(CAST(type AS BLOB)) > 32 \
+             OR length(CAST(name AS BLOB)) > 256 \
+             OR length(CAST(tbl_name AS BLOB)) > 256 \
+             OR length(CAST(sql AS BLOB)) > 8192)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| INVALID)?;
+    if oversized {
+        return Err(INVALID.into());
+    }
+    let mut statement = conn
+        .prepare(
+            "SELECT type,name,tbl_name,sql FROM main.sqlite_schema ORDER BY type,name,tbl_name,sql",
+        )
+        .map_err(|_| INVALID)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .map_err(|_| INVALID)?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|_| INVALID.into())
+}
+
+fn require_schema(conn: &Connection) -> Result<(), String> {
+    let version: i64 = conn
+        .query_row("PRAGMA main.user_version", [], |row| row.get(0))
+        .map_err(|_| INVALID)?;
+    if version != 1 {
+        return Err(INVALID.into());
+    }
+    let expected = Connection::open_in_memory().map_err(|_| IO_ERROR)?;
+    expected.execute_batch(MIGRATION).map_err(|_| IO_ERROR)?;
+    if schema_objects(conn)? != schema_objects(&expected)? {
+        return Err(INVALID.into());
+    }
+    Ok(())
+}
+
 fn open(path: &Path, write: bool, create: bool) -> Result<Connection, String> {
     let exists = check_path(path)?;
     if !exists && !create {
@@ -175,20 +234,19 @@ fn open(path: &Path, write: bool, create: bool) -> Result<Connection, String> {
         .map_err(|_| INVALID)?;
     match version {
         0 if create => {
-            let objects: i64 = conn
-                .query_row(
-                    "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
-                    [],
-                    |r| r.get(0),
-                )
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| IO_ERROR)?;
+            let version: i64 = tx
+                .query_row("PRAGMA main.user_version", [], |row| row.get(0))
                 .map_err(|_| INVALID)?;
-            if objects != 0 {
+            if version != 0 || !schema_objects(&tx)?.is_empty() {
                 return Err(INVALID.into());
             }
-            let tx = conn.transaction().map_err(|_| IO_ERROR)?;
             tx.execute_batch(MIGRATION).map_err(|_| IO_ERROR)?;
             tx.pragma_update(None, "user_version", 1)
                 .map_err(|_| IO_ERROR)?;
+            require_schema(&tx)?;
             tx.commit().map_err(|_| IO_ERROR)?;
         }
         1 => {}
@@ -202,7 +260,12 @@ pub(super) fn save(path: &Path, data: &CacheData) -> Result<(), String> {
     let _ = data.report()?;
     let count = data.files.len() + data.directories.len();
     let mut conn = open(path, true, true)?;
-    let tx = conn.transaction().map_err(|_| IO_ERROR)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| IO_ERROR)?;
+    require_schema(&tx)?;
+    tx.execute("DELETE FROM scan_cache_entry", [])
+        .map_err(|_| IO_ERROR)?;
     tx.execute("DELETE FROM scan_cache", [])
         .map_err(|_| IO_ERROR)?;
     tx.execute(
@@ -237,8 +300,11 @@ pub(super) fn load(path: &Path) -> Result<Option<CacheData>, String> {
     if !check_path(path)? {
         return Ok(None);
     }
-    let conn = open(path, false, false)?;
-    let meta: Option<(String, i64, i64)> = conn
+    let mut conn = open(path, false, false)?;
+    // One read snapshot for the schema, header and entries.
+    let tx = conn.transaction().map_err(|_| IO_ERROR)?;
+    require_schema(&tx)?;
+    let meta: Option<(String, i64, i64)> = tx
         .query_row(
             "SELECT root,scanned_at,entry_count FROM scan_cache WHERE id=1",
             [],
@@ -247,9 +313,20 @@ pub(super) fn load(path: &Path) -> Result<Option<CacheData>, String> {
         .optional()
         .map_err(|_| INVALID)?;
     let Some((root, scanned_at, count)) = meta else {
-        return Ok(None);
+        let unexpected_rows: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM scan_cache) OR EXISTS(SELECT 1 FROM scan_cache_entry)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| INVALID)?;
+        return if unexpected_rows {
+            Err(INVALID.into())
+        } else {
+            Ok(None)
+        };
     };
-    let (observed, path_bytes): (i64, i64) = conn
+    let (observed, path_bytes): (i64, i64) = tx
         .query_row(
             "SELECT count(*),coalesce(sum(length(CAST(path AS BLOB))),0) FROM scan_cache_entry",
             [],
@@ -268,7 +345,7 @@ pub(super) fn load(path: &Path) -> Result<Option<CacheData>, String> {
         files: Vec::new(),
         directories: Vec::new(),
     };
-    let mut statement = conn
+    let mut statement = tx
         .prepare("SELECT path,kind,size,mtime FROM scan_cache_entry ORDER BY path")
         .map_err(|_| INVALID)?;
     let mut rows = statement.query([]).map_err(|_| INVALID)?;
@@ -296,7 +373,12 @@ pub(super) fn clear(path: &Path) -> Result<(), String> {
         return Ok(());
     }
     let mut conn = open(path, true, false)?;
-    let tx = conn.transaction().map_err(|_| IO_ERROR)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| IO_ERROR)?;
+    require_schema(&tx)?;
+    tx.execute("DELETE FROM scan_cache_entry", [])
+        .map_err(|_| IO_ERROR)?;
     tx.execute("DELETE FROM scan_cache", [])
         .map_err(|_| IO_ERROR)?;
     tx.commit().map_err(|_| IO_ERROR.to_owned())
@@ -480,6 +562,85 @@ mod tests {
         assert!(load(&db).unwrap().is_none());
         assert!(!Path::new(&data.root).exists()); // restoration never browses the recorded path
     }
+    #[test]
+    fn genuine_schema_with_orphan_entries_refuses_load_and_clears_only_cache() {
+        let fixture = Fixture::new();
+        let db = fixture.0.join("cache.db");
+        let data = fixture.data();
+        save(&db, &data).unwrap();
+        // Corrupt only this owned fixture with the real migration schema.
+        let connection = Connection::open(&db).unwrap();
+        connection
+            .execute_batch("PRAGMA foreign_keys=OFF;")
+            .unwrap();
+        connection.execute("DELETE FROM scan_cache", []).unwrap();
+        let orphan_count: i64 = connection
+            .query_row("SELECT count(*) FROM scan_cache_entry", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(orphan_count, 4);
+        drop(connection);
+        assert!(load(&db).is_err());
+        clear(&db).unwrap();
+        assert!(load(&db).unwrap().is_none());
+        let connection = open(&db, false, false).unwrap();
+        let counts: (i64, i64) = connection
+            .query_row(
+                "SELECT (SELECT count(*) FROM scan_cache), (SELECT count(*) FROM scan_cache_entry)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (0, 0));
+        drop(connection);
+        save(&db, &data).unwrap();
+        assert_eq!(load(&db).unwrap().unwrap().files.len(), 2);
+
+        // A new explicit save also replaces orphan entries rather than
+        // relying on the absent header's foreign-key cascade.
+        let connection = Connection::open(&db).unwrap();
+        connection
+            .execute_batch("PRAGMA foreign_keys=OFF;")
+            .unwrap();
+        connection.execute("DELETE FROM scan_cache", []).unwrap();
+        drop(connection);
+        assert!(load(&db).is_err());
+        save(&db, &data).unwrap();
+        let restored = load(&db).unwrap().unwrap();
+        assert_eq!(restored.files.len(), data.files.len());
+        assert_eq!(restored.directories.len(), data.directories.len());
+    }
+
+    #[test]
+    fn unexpected_trigger_view_or_cascade_refuses_without_changing_database() {
+        for extra in [
+            "CREATE TRIGGER unexpected AFTER DELETE ON scan_cache_entry \
+             BEGIN UPDATE scan_cache SET entry_count=0; END;",
+            "DROP TABLE scan_cache_entry; \
+             CREATE VIEW scan_cache_entry AS SELECT root AS path, id AS cache_id, \
+             0 AS kind, 1 AS size, NULL AS mtime FROM scan_cache; \
+             CREATE TRIGGER unexpected INSTEAD OF DELETE ON scan_cache_entry \
+             BEGIN DELETE FROM scan_cache; END;",
+            "CREATE TABLE unexpected(path TEXT REFERENCES scan_cache_entry(path) ON DELETE CASCADE); \
+             INSERT INTO unexpected SELECT path FROM scan_cache_entry LIMIT 1;",
+        ] {
+            let fixture = Fixture::new();
+            let db = fixture.0.join("cache.db");
+            let data = fixture.data();
+            save(&db, &data).unwrap();
+            let connection = Connection::open(&db).unwrap();
+            connection.execute_batch(extra).unwrap();
+            drop(connection);
+            let before = fs::read(&db).unwrap();
+            assert!(load(&db).is_err());
+            assert!(clear(&db).is_err());
+            assert_eq!(fs::read(&db).unwrap(), before);
+            assert!(save(&db, &data).is_err());
+            assert_eq!(fs::read(&db).unwrap(), before);
+        }
+    }
+
     #[test]
     fn rejects_bad_snapshot_without_replacing_saved_data() {
         let fixture = Fixture::new();
