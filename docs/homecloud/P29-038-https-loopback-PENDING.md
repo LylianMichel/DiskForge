@@ -165,3 +165,31 @@ autorisation implicite de les modifier. Le jalon #355 ajoute le rejeu
 des tests précédents, permissions et plan de restauration sur la cible,
 plus la décision DEV. La recette loopback réussie #579 reste une preuve
 locale uniquement. **#351 et #355 restent PENDING / NO-GO.**
+
+### Confrontation d'observations (candidat pur, sans activation)
+
+Le contrat `review_private_lan_socket_observation` réutilise la revue de
+paire existante, puis confronte l'interface et le préfixe sélectionnés à
+une seule correspondance dans l'inventaire local, l'adresse/port réellement
+rapportés par le listener et le côté local d'une connexion acceptée, et
+l'IP exacte du client accepté (port source non nul mais non fixé). Un
+changement d'adresse, de préfixe, une interface absente/ambiguë, une
+écoute wildcard, un autre port ou pair, y compris voisin du même
+sous-réseau, sont refusés. Les octets de CA sélectionnés séparément sont
+bornés à 64 Kio et leur SHA-256 doit correspondre à l'empreinte attendue
+indépendamment ; ce contrôle refuse une substitution, pas un certificat
+invalide. Le seul statut favorable reste `LanReviewRequired`.
+
+Les observations sont des **valeurs d'entrée pour une recette pure** :
+le code ne lit ni interface, ni socket, ni système de fichiers, ne
+déduit aucun droit et n'est pas branché au listener ou au client.
+L'adaptateur natif futur devra obtenir ces valeurs dans une observation
+OS fraîche et fiable (jamais d'en-tête HTTP, DNS ou renderer), gérer
+identité/génération d'interface et annulation/arrêt, puis vérifier
+cryptographiquement chaîne/SAN/pair, durée et révocation, authentification
+et ACL. La comparaison d'octets CA n'est pas le parsing d'un certificat
+et ne constitue pas un handshake. Les tests de cette primitive, le
+TLS mémoire et les preuves loopback demeurent distincts de la vraie
+recette LAN sur deux cibles autorisées. Aucun port, découverte,
+pare-feu, fonctionnalité runtime ou service modifié ; #351/#355 restent
+PENDING/NO-GO.
