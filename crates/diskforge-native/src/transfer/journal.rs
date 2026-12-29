@@ -206,6 +206,18 @@ fn require_schema(conn: &Connection, version: i64) -> Result<(), String> {
 
 pub(crate) struct Journal(Connection);
 impl Journal {
+    #[cfg(test)]
+    pub(super) fn fixture_refuse_publication_record(&self) {
+        // Inject a real SQLite failure only in the isolated test connection.
+        // A successful filesystem publication must not become a false receipt.
+        self.0
+            .execute_batch(
+                "CREATE TEMP TRIGGER fixture_fail_publication BEFORE UPDATE ON main.transfers
+             WHEN NEW.status='published' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+            )
+            .unwrap();
+    }
+
     pub(crate) fn new(mut connection: Connection) -> Result<Self, String> {
         connection
             .execute_batch(
@@ -744,15 +756,7 @@ impl RemoteRestoreJournal {
 
     #[cfg(test)]
     pub(super) fn fixture_refuse_publication_record(&self) {
-        // Inject a real SQLite failure only in the isolated test connection.
-        // A successful filesystem publication must not become a false receipt.
-        self.journal
-            .0
-            .execute_batch(
-                "CREATE TEMP TRIGGER fixture_fail_publication BEFORE UPDATE ON main.transfers
-             WHEN NEW.status='published' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
-            )
-            .unwrap();
+        self.journal.fixture_refuse_publication_record();
     }
 }
 
