@@ -92,7 +92,7 @@ export function Doublons() {
 <input className="rounded-sm border-light-outline dark:border-dark-outline bg-transparent text-accent focus:ring-accent" type="checkbox" defaultChecked={true} />
 <span className="font-mono text-mono-sm">{"C:\\Users\\dev\\Downloads\\ubuntu-24.04.1-desktop-amd64.iso"}</span>
 </span>
-<span className="px-gutter-sm py-gutter-xs rounded-sm bg-accent text-dark-on-primary text-label-sm font-label">{"Copie à purger"}</span>
+<span className="px-gutter-sm py-gutter-xs rounded-sm bg-accent text-light-on-primary dark:text-dark-on-primary text-label-sm font-label">{"Copie à purger"}</span>
 </label>
 </div>
 </article>
@@ -117,7 +117,7 @@ export function Doublons() {
 <input className="rounded-sm border-light-outline dark:border-dark-outline bg-transparent text-accent focus:ring-accent" type="checkbox" defaultChecked={true} />
 <span className="font-mono text-mono-sm">{"C:\\Users\\dev\\Desktop\\tmp\\dataset-lidar-paris-v3.parquet"}</span>
 </span>
-<span className="px-gutter-sm py-gutter-xs rounded-sm bg-accent text-dark-on-primary text-label-sm font-label">{"Copie à purger"}</span>
+<span className="px-gutter-sm py-gutter-xs rounded-sm bg-accent text-light-on-primary dark:text-dark-on-primary text-label-sm font-label">{"Copie à purger"}</span>
 </label>
 </div>
 </article>
