@@ -41,3 +41,40 @@ test("FileForge fixture pages, Unicode, empty and refused folder, stale adapter"
     assert.equal(rows().length,0);assert.ok(!document.body.textContent.includes("DO NOT DISPLAY"));assert.ok(!document.body.textContent.includes("Données fictives"));
   }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
 });
+
+test("FileForge : retrait d’un favori conserve un focus utilisable",async()=>{
+  const dom=new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>",{url:"http://localhost/"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent"]) Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  let root,lists=0;
+  try{
+    const {FileForgePagination}=await server.ssrLoadModule("/src/stitch/FileForgePagination.tsx");
+    const {fixtureCatalog,FIXTURE_ROOT}=await server.ssrLoadModule("/src/stitch/fileForgeCatalog.ts");
+    const fixture=fixtureCatalog();
+    const catalog={...fixture,list:async request=>{lists++;return fixture.list(request);}};
+    root=createRoot(document.getElementById("root"));
+    await act(async()=>root.render(React.createElement(FileForgePagination,{catalog,rootId:FIXTURE_ROOT,mode:"fixture"})));
+    const heading=document.querySelector('section[aria-label="FileForge navigation"] h2');
+    const add=()=>document.querySelector('[aria-label="Favori Dossiers"]');
+    const remove=()=>document.querySelector('[aria-label="Retirer le favori Dossiers"]');
+    const filter=document.querySelector('input[type="search"]');
+    assert.ok(heading&&add()&&filter);
+    assert.equal(lists,1);
+    await act(async()=>add().click());
+    assert.ok(remove());
+    filter.focus();
+    await act(async()=>remove().click());
+    assert.equal(remove(),null);
+    assert.equal(document.activeElement,filter);
+    assert.equal(lists,1);
+    await act(async()=>add().click());
+    assert.ok(remove());
+    remove().focus();
+    assert.equal(document.activeElement,remove());
+    await act(async()=>remove().click());
+    assert.equal(remove(),null);
+    assert.equal(document.activeElement,heading);
+    assert.equal(lists,1);
+  }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
+});

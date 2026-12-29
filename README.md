@@ -1,8 +1,20 @@
 # DiskForge
 
-Projet 07/31 — analyse et gestion locale du stockage. DiskForge aide à visualiser
-l'espace occupé, détecter les doublons et préparer des copies vérifiées. Stack :
-Rust, Tauri 2, React/TypeScript et SQLite.
+[English version](README.en.md) · [Code source](https://github.com/LylianMichel/DiskForge) · [Licence](LICENSE)
+
+DiskForge est une application desktop open source d'analyse du stockage et d'exploration locale des fichiers, développée avec Rust, Tauri 2, React/TypeScript et SQLite.
+
+## V1 publique visée
+
+**DiskForge + FileForge, en local uniquement.** Périmètre prévu, sous réserve de recette : analyse des dossiers autorisés, visualisation de l'espace, recherche et navigation, détection des doublons et copies vérifiées sans écrasement. SyncForge et HomeCloud sont reportés à des versions ultérieures ; aucun partage LAN ou distant n'est annoncé pour cette V1.
+
+**Version technique actuelle : 0.1.0, candidat non validé pour diffusion.** Aucun installateur n'est recommandé pour le public à ce stade. Cible prévue : Windows 11 x64 et ARM64. Les contributions propres à DiskForge sont publiques sous GPL-3.0-only ; les composants tiers gardent leurs propres licences ([détails](docs/licensing.md)).
+
+## Installer et mettre à jour (après validation seulement)
+
+Consulter les publications officielles du [dépôt GitHub](https://github.com/LylianMichel/DiskForge). Une fois un installateur approuvé publié, choisir l'architecture correspondante et vérifier son origine, son empreinte SHA-256 et la signature selon les instructions de la publication. Suivre la procédure de mise à jour manuelle de la version validée et sauvegarder les réglages/données nécessaires. Ne jamais désactiver les protections Windows. Aucun téléchargement actuel, installateur final, signature ou mécanisme de mise à jour automatique n'est attesté ici.
+
+## État de développement et preuves historiques
 
 > **Candidat de validation non publiable (version technique 0.1.0).**
 > Les travaux S5–S7 historiques sont intégrés (PR #212 puis #214 vers main).
@@ -336,5 +348,6 @@ redistribués doivent être vérifiées sur chaque artefact final.
 ## Module HomeCloud (préparation)
 
 [Objectif, environnement et périmètre](docs/homecloud/README.md). Les preuves HomeCloud concernent des fixtures locales/loopback ; aucun
-serveur desktop activé, aucun LAN ou accès distant validé. FileForge, SyncForge
-et HomeCloud demeurent hors périmètre validé d'une release finale.
+serveur desktop activé, aucun LAN ou accès distant validé. FileForge entre dans le périmètre local visé pour la V1 publique, sans être
+validé pour publication à ce stade. SyncForge et HomeCloud sont reportés à
+des versions ultérieures.
