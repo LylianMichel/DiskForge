@@ -26,6 +26,7 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
   const sequence=useRef(0);
   const termInput=useRef<HTMLInputElement>(null);
   const directoryControls=useRef<HTMLDivElement>(null);
+  const scopeControls=useRef<HTMLDivElement>(null);
   const activeQuery=useRef<PendingQuery|null>(null);
   const [searching,setSearching]=useState(false);
   const [cancelling,setCancelling]=useState(false);
@@ -53,7 +54,13 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
     catch{if(alive.current)setMessage(failure);}
     finally{lock.current=false;if(alive.current)setBusy(false);}
   };
-  const enable=()=>run(async()=>{
+  const focusScopeControls=(trigger:HTMLButtonElement)=>{
+    // Activation and clearing replace their buttons when the scope changes.
+    // Keep focus on the stable group before either button can disappear.
+    if(document.activeElement===trigger)scopeControls.current?.focus();
+  };
+  const enable=(trigger:HTMLButtonElement)=>run(async()=>{
+    focusScopeControls(trigger);
     const next=await api.enable(rootId,scanId);
     if(!validScope(next,rootId,scanId))throw Error("Scope incohérent.");
     activate(next);
@@ -135,19 +142,23 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
     activate(next);
     if(alive.current){setDirectories(previous=>previous&&sameScope(previous.scope,current)?{...previous,scope:next,items:previous.items.map(row=>row.index===index?{...row,excluded}:row)}:null);}
   },"Exclusion refusée. Rafraîchissez les dossiers du scan.");
-  const clear=()=>run(async()=>{
+  const clear=(trigger:HTMLButtonElement)=>run(async()=>{
     const current=scopeRef.current;if(!current)return;
+    focusScopeControls(trigger);
     setResult(null);setApplied(null);setDirectories(null);
     await api.clear(current);
     if(sameScope(scopeRef.current,current)){scopeRef.current=null;if(alive.current)setScope(null);}
   },"Effacement non confirmé. Réessayez ; aucun index persistant n’est créé.");
 
   return <>
-    {!scope?<button className={button+" self-start"} type="button" disabled={busy} onClick={()=>void enable()}><ShieldCheck className="w-4 h-4"/>Activer la recherche FileForge</button>:<>
-      <div className="flex flex-wrap gap-gutter-sm justify-between items-center">
-        <p className={muted+" text-body-sm"}>Autorisée uniquement pour le scan n°{scope.scan_id}, révision {scope.revision}.</p>
-        <button className={button} type="button" disabled={busy} onClick={()=>void clear()}>Effacer et désactiver la recherche</button>
-      </div>
+    <div ref={scopeControls} role="group" aria-label="Activation de la recherche FileForge" tabIndex={-1} className="focus-visible:ring-2 focus-visible:ring-accent">
+      {!scope?<button className={button+" self-start"} type="button" disabled={busy} onClick={event=>void enable(event.currentTarget)}><ShieldCheck className="w-4 h-4"/>Activer la recherche FileForge</button>:
+        <div className="flex flex-wrap gap-gutter-sm justify-between items-center">
+          <p className={muted+" text-body-sm"}>Autorisée uniquement pour le scan n°{scope.scan_id}, révision {scope.revision}.</p>
+          <button className={button} type="button" disabled={busy} onClick={event=>void clear(event.currentTarget)}>Effacer et désactiver la recherche</button>
+        </div>}
+    </div>
+    {scope&&<>
       <form aria-label="Filtres FileForge" className="flex flex-wrap gap-gutter-sm items-end" onSubmit={submit}>
         <label className="flex flex-col gap-gutter-xs">Nom ou chemin observé<input className={input} name="term" ref={termInput} type="search" maxLength={256}/></label>
         <label className="flex flex-col gap-gutter-xs">Extension<input className={input} name="extension" maxLength={128} placeholder="txt"/></label>
