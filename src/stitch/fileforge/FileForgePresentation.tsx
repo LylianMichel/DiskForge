@@ -45,11 +45,12 @@ export function navigateFileForgeEntries(event:KeyboardEvent<HTMLButtonElement>,
 /** Read-only projection of an explicitly supplied, already validated page.
  * Defaults to prominently labelled fixtures. Native callers provide provenance,
  * actions and capability gates; this renderer makes no additional list request. */
-export function FileForgePresentation({state,mode,onModeChange,showModePicker=true,selectedRef,onSelect,onEnter,onInspect,provenance="fixture",renderActions}:{
+export function FileForgePresentation({state,mode,onModeChange,showModePicker=true,filteredEmpty=false,selectedRef,onSelect,onEnter,onInspect,provenance="fixture",renderActions}:{
   state:FileForgePresentationState;
   mode:FileForgeViewMode;
   onModeChange:(mode:FileForgeViewMode)=>void;
   showModePicker?:boolean;
+  filteredEmpty?:boolean;
   selectedRef?:EntryRef|null;
   onSelect?:(ref:EntryRef)=>void;
   onEnter?:(ref:EntryRef)=>void;
@@ -79,7 +80,7 @@ export function FileForgePresentation({state,mode,onModeChange,showModePicker=tr
     {state.kind==="loading"&&<p role="status" aria-busy="true" className={muted}>{native?"Lecture du catalogue…":"Lecture de la fixture…"}</p>}
     {state.kind==="error"&&<p role="alert" className="text-light-error dark:text-dark-error">Erreur de lecture : aucun résultat disponible.</p>}
     {state.kind==="unavailable"&&<p role="status" className={muted}>Dossier indisponible. Aucune autre donnée ne le remplace.</p>}
-    {state.kind==="ready"&&items.length===0&&<p role="status" className={muted}>{native?"Aucune entrée disponible sur cette page.":"Ce dossier fictif est vide."}</p>}
+    {state.kind==="ready"&&items.length===0&&<p role="status" className={muted}>{filteredEmpty?"Aucune entrée ne correspond aux filtres de cette page.":native?"Aucune entrée disponible sur cette page.":"Ce dossier fictif est vide."}</p>}
     {state.kind==="ready"&&items.length>0&&<ul aria-label={native?"Entrées locales observées":"Entrées fictives"} data-fileforge-mode={mode} className={mode==="grid"?"fileforge-card-grid":"flex flex-col gap-gutter-xs"}>
       {items.map((entry,index)=>{
         const Icon=entry.kind==="directory"?Folder:entry.kind==="symlink"?Link2:File;
