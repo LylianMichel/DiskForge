@@ -10,13 +10,13 @@ function luminance(hex){
   return [1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4).reduce((s,c,i)=>s+c*[0.2126,0.7152,0.0722][i],0);
 }
 function ratio(a,b){const x=luminance(a),y=luminance(b);return (Math.max(x,y)+0.05)/(Math.min(x,y)+0.05);}
-test("Forge V3 : palette minérale, tokens synchronisés et contrastes dans les deux thèmes",()=>{
+test("Atlas : palette neutre, tokens synchronisés et contrastes dans les deux thèmes",()=>{
   const read=path=>readFileSync(new URL("../../"+path,import.meta.url),"utf8");
   const appearance=read("src/stitch/appearance.ts");
   const tailwind=read("tailwind.config.cjs");
   const tokens=Object.fromEntries([...tailwind.matchAll(/'([^']+)':\s*'(#[0-9A-Fa-f]{6})'/g)].map(([,name,value])=>[name,value]));
   const fields={background:"surface",lowest:"surface-container-lowest",sidebar:"surface-container-low",card:"surface-container",elevated:"surface-container-high",highest:"surface-container-highest",text:"on-surface",muted:"on-surface-variant"};
-  const expected={"light":["#EAE6EE","#F3F0F5","#E4DFEA","#EEEBF1","#DED8E7","#D8D1E2","#282538","#514A63"],"dark":["#1A1927","#151420","#1E1C2C","#252335","#2C2A3D","#353249","#F3F0F7","#BFB6CD"]};
+  const expected={"light":["#F7F6F2","#FCFBF8","#EEEEE9","#FAF9F6","#E8E7E2","#E2E1DC","#25282D","#50555B"],"dark":["#15171C","#101216","#1B1E24","#202329","#282B32","#30343C","#F1F1F0","#B8BCC4"]};
   for(const [theme,palette] of Object.entries(expected)){
     const source=appearance.match(new RegExp(theme.toUpperCase()+"_SURFACES=Object\\.freeze\\(\\{([\\s\\S]*?)\\}\\)"));
     assert.ok(source,theme);
@@ -25,8 +25,8 @@ test("Forge V3 : palette minérale, tokens synchronisés et contrastes dans les 
     assert.deepEqual(Object.values(values),palette);
     for(const [field,token] of Object.entries(fields))assert.equal(tokens[theme+"-"+token],values[field]);
   }
-  assert.equal(tokens["light-secondary-container"],"#DED8E7");
-  assert.equal(tokens["light-outline"],"#786D86");
+  assert.equal(tokens["light-secondary-container"],"#E8E7E2");
+  assert.equal(tokens["light-outline"],"#777A7D");
   const moduleTones=["overview","disk","file","sync"];
   for(const theme of ["light","dark"]){
     const accents=[...appearance.matchAll(new RegExp("\\b"+theme+':"(#[0-9A-Fa-f]{6})"',"g"))].map(([,hex])=>hex);
