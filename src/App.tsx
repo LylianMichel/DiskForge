@@ -4,7 +4,8 @@ import {NativeSyncForgePreview} from "./stitch/NativeSyncForgePreview";
 import {localSyncPreviewApiFor} from "./stitch/localSyncPreviewApi";
 import {StorageModuleScreen,storageModuleRoute} from "./stitch/StorageModuleScreen";
 import {applyAppearance,readAppearance,saveAppearance,type Accent} from "./stitch/appearance";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentType } from "react";
+import {DEFAULT_LOCALE,shellMessage,type DisplayLocale} from "./stitch/locale";
 import { detectNative, nativeApi, type NativeApi } from "./stitch/nativeApi";
 import { useNative } from "./stitch/useNative";
 import { NativeScreen } from "./stitch/NativeScreens";
@@ -31,7 +32,8 @@ const pages = { dashboard: Dashboard, disques: Disques, treemap: Treemap, explor
 function currentRoute():ShellRoute { return resolveShellRoute(location.hash); }
 
 
-function View({page,theme,toggleTheme}:{page:Page;theme:Theme;toggleTheme:()=>void}) {
+// Explicit locale for the demo context only. App keeps its existing French default.
+export function View({page,theme,toggleTheme,locale=DEFAULT_LOCALE}:{page:Page;theme:Theme;toggleTheme:()=>void;locale?:DisplayLocale}) {
   const [state,setState] = useState<ViewStatus>("normal");
   const [filter,setFilter] = useState("all");
   const [query,setQuery] = useState("");
@@ -44,10 +46,11 @@ function View({page,theme,toggleTheme}:{page:Page;theme:Theme;toggleTheme:()=>vo
     setState("loading");
     timer.current=window.setTimeout(() => {setState("normal"); notify("Données de démonstration actualisées.");}, 550);
   };
-  const Screen=pages[page];
+  const Screen:ComponentType<{locale?:DisplayLocale}>=pages[page];
+  const visibleMessage=message === shellMessage(DEFAULT_LOCALE,"shell.refreshDemo") ? shellMessage(locale,"shell.refreshDemo") : message;
   return <ViewContext.Provider value={{state,setState:next=>{window.clearTimeout(timer.current);setState(next);},theme,toggleTheme,notify,simulateRefresh,filter,setFilter,query,setQuery,selection,setSelection}}>
-    <Screen />
-    {message && <div role="status" className="fixed bottom-5 right-5 z-20 max-w-sm rounded-md p-gutter-lg shadow-xl border border-accent bg-light-surface-container dark:bg-dark-surface-container text-body-md"><button className="float-right ml-3" type="button" aria-label="Fermer la notification" onClick={()=>notify("")}>×</button>{message}</div>}
+    <Screen locale={locale} />
+    {message && <div role="status" className="fixed bottom-5 right-5 z-20 max-w-sm rounded-md p-gutter-lg shadow-xl border border-accent bg-light-surface-container dark:bg-dark-surface-container text-body-md"><button className="float-right ml-3" type="button" aria-label={shellMessage(locale,"shell.dismissNotice")} onClick={()=>notify("")}>×</button>{visibleMessage}</div>}
   </ViewContext.Provider>;
 }
 export default function App({adapter}: {adapter?: NativeApi | null} = {}) {

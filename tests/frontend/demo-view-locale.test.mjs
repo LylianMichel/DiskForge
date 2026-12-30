@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {JSDOM} from "jsdom";
+import {createServer} from "vite";
+import React,{act} from "react";
+import {createRoot} from "react-dom/client";
+
+test("Demo View and FileForge wrapper #673 preserve fixture state across explicit locale",async()=>{
+  const dom=new JSDOM("<!doctype html><html lang='fr'><body><div id='root'></div></body></html>",{url:"http://localhost/#/dashboard"});
+  for(const name of ["window","document","location","localStorage","HTMLElement","Event","MouseEvent","KeyboardEvent"])
+    Object.defineProperty(globalThis,name,{value:dom.window[name],configurable:true});
+  globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+  const server=await createServer({server:{middlewareMode:true,ws:false},appType:"custom"});
+  let root;
+  try{
+    const {View}=await server.ssrLoadModule("/src/App.tsx");
+    const {FileForgePaginationDemo}=await server.ssrLoadModule("/src/stitch/FileForgePagination.tsx");
+    const toggle=()=>{};
+    root=createRoot(document.getElementById("root"));
+    const render=async(locale)=>await act(async()=>root.render(React.createElement(View,{page:"dashboard",theme:"dark",toggleTheme:toggle,locale})));
+    const select=async el=>{assert.ok(el);await act(async()=>el.click());};
+    await render(undefined);
+    assert.equal(document.querySelector("h1").textContent,"Tableau de bord");
+    const error=document.querySelector('[data-state-btn="error"]');
+    await select(error);
+    await render("en");
+    assert.equal(document.querySelector("h1").textContent,"Dashboard");
+    assert.equal(error,document.querySelector('[data-state-btn="error"]'));
+    assert.equal(error.getAttribute("aria-pressed"),"true");
+    await select(document.querySelector('[data-state-btn="normal"]'));
+    const refresh=document.querySelector('button[title="Simulation only — no real probe"]');
+    await select(refresh);
+    assert.equal(document.querySelector('[data-state-btn="loading"]').getAttribute("aria-pressed"),"true");
+    await render("fr");
+    await act(async()=>{await new Promise(resolve=>setTimeout(resolve,650));});
+    assert.equal(document.querySelector('[data-state-btn="normal"]').getAttribute("aria-pressed"),"true");
+    const notice=document.querySelector('button[aria-label="Fermer la notification"]');
+    assert.ok(notice);
+    assert.match(notice.parentElement.textContent,/Données de démonstration actualisées/);
+    await render("en");
+    assert.equal(notice.getAttribute("aria-label"),"Dismiss notification");
+    assert.match(notice.parentElement.textContent,/Demo data refreshed/);
+    await select(notice);
+    assert.equal(document.querySelector('button[aria-label="Dismiss notification"]'),null);
+    const renderCatalogue=async(locale)=>await act(async()=>root.render(React.createElement(FileForgePaginationDemo,{locale})));
+    await renderCatalogue(undefined);
+    const rows=()=>[...document.querySelectorAll("[data-fileforge-details]")].map(e=>e.dataset.fileforgeDetails);
+    const before=rows();
+    assert.equal(before.length,50);
+    const search=document.querySelector("input[type=search]");
+    assert.equal(search.placeholder,"Nom ou chemin observé");
+    await renderCatalogue("en");
+    assert.equal(search,document.querySelector("input[type=search]"));
+    assert.equal(search.placeholder,"Observed name or path");
+    assert.deepEqual(rows(),before);
+    await renderCatalogue("__proto__");
+    assert.equal(search.placeholder,"Nom ou chemin observé");
+    assert.deepEqual(rows(),before);
+    assert.equal(document.documentElement.lang,"fr");
+    assert.equal(location.hash,"#/dashboard");
+    assert.equal(localStorage.length,0);
+  }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
+});
