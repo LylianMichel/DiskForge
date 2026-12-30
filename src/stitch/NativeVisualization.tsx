@@ -1,4 +1,7 @@
 import {storageTone} from "./storageVisuals";
+import {DEFAULT_LOCALE,safeDisplayLocale,type DisplayLocale} from "./locale";
+import {formatDisplayBytes,formatDisplayNumber} from "./displayFormatting";
+import {treemapMessage,type TreemapMessageKey} from "./treemapLocale";
 import type { NativeFileForge } from "./useFileForge";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ArrowDownUp, ChevronLeft, ChevronRight, Crosshair, FolderTree } from "lucide-react";
@@ -39,15 +42,18 @@ export function layoutTreemap(blocks: VisualBlock[]): Rectangle[] {
   return rectangles;
 }
 
-function TerminalNotice({report}: {report:ScanSnapshot}) {
+function TerminalNotice({report,locale=DEFAULT_LOCALE}: {report:ScanSnapshot;locale?:DisplayLocale}) {
+  const t=(key:TreemapMessageKey)=>treemapMessage(locale,key);
   return <div className={surface+" p-gutter-md text-body-sm"}>
     <p className="font-mono break-all">{report.root}</p>
-    {!report.complete&&<p className="text-light-warning dark:text-dark-warning font-medium">Résultats partiels : uniquement les fichiers observés.</p>}
-    <p className={muted}>Tailles logiques, pas une estimation d’espace récupérable.</p>
+    {!report.complete&&<p className="text-light-warning dark:text-dark-warning font-medium">{t("partial")}</p>}
+    <p className={muted}>{t("logicalOnly")}</p>
   </div>;
 }
 
-export function NativeTreemap({report,fileForge}: {report:ScanSnapshot|null;fileForge?:NativeFileForge}) {
+export function NativeTreemap({report,fileForge,locale=DEFAULT_LOCALE}: {report:ScanSnapshot|null;fileForge?:NativeFileForge;locale?:DisplayLocale}) {
+  const t=(key:TreemapMessageKey)=>treemapMessage(locale,key);
+  const bytes=(value:number|null)=>formatDisplayBytes(value,locale);
   const [mode,setMode]=useState<"folders"|"types">("folders");
   const [selection,setSelection]=useState<{report:ScanSnapshot;index:number}|null>(null);
   // An index identifies a block only within the exact observed report.
@@ -57,38 +63,38 @@ export function NativeTreemap({report,fileForge}: {report:ScanSnapshot|null;file
   const rectangles=useMemo(()=>layoutTreemap(blocks),[blocks]);
   const total=rectangles.reduce((sum,r)=>sum+(r.block.logical_bytes??0),0);
   const detail=selected===null?null:blocks[selected];
-  if (!report || report.status==="running") return <section className={surface+" p-gutter-xl min-h-64 flex flex-col gap-gutter-md items-center justify-center text-center"}><FolderTree className="w-10 h-10 text-accent"/><h2 className="font-headline text-headline-md">{report?"Analyse en cours":"Aucun dossier analysé"}</h2><p className={muted}>Choisissez un dossier pour afficher la cartographie réelle.</p></section>;
-  if (!report.visualization) return <section role="status" className={surface+" p-gutter-xl"}>Cartographie indisponible pour ce rapport.</section>;
-  return <section className="flex flex-col gap-gutter-lg">
-    <TerminalNotice report={report}/>
+  if (!report || report.status==="running") return <section lang={safeDisplayLocale(locale)} className={surface+" p-gutter-xl min-h-64 flex flex-col gap-gutter-md items-center justify-center text-center"}><FolderTree className="w-10 h-10 text-accent"/><h2 className="font-headline text-headline-md">{report?t("running"):t("noFolder")}</h2><p className={muted}>{t("chooseFolder")}</p></section>;
+  if (!report.visualization) return <section lang={safeDisplayLocale(locale)} role="status" className={surface+" p-gutter-xl"}>{t("missingTreemap")}</section>;
+  return <section lang={safeDisplayLocale(locale)} className="flex flex-col gap-gutter-lg">
+    <TerminalNotice report={report} locale={locale}/>
     <div className={surface+" flex items-center justify-between flex-wrap gap-gutter-md px-gutter-lg py-gutter-sm"}>
       <span className="font-mono break-all text-accent">{report.root}</span>
-      <div role="group" aria-label="Regrouper la cartographie" className="flex gap-gutter-sm">
-        {([["folders","Dossiers"],["types","Types"]] as const).map(([id,label])=><button type="button" key={id} aria-pressed={mode===id} className={mode===id?primary:secondary} onClick={()=>{setMode(id);setSelection(null);}}>{label}</button>)}
+      <div role="group" aria-label={t("groupMode")} className="flex gap-gutter-sm">
+        {([["folders","folders"],["types","types"]] as const).map(([id,label])=><button type="button" key={id} aria-pressed={mode===id} className={mode===id?primary:secondary} onClick={()=>{setMode(id);setSelection(null);}}>{t(label)}</button>)}
       </div>
     </div>
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg">
       <div className={surface+" lg:col-span-8 p-gutter-md flex flex-col gap-gutter-sm"}>
-        <div className="relative min-h-80 h-96 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low overflow-hidden" aria-label="Treemap des tailles connues">
+        <div className="relative min-h-80 h-96 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low overflow-hidden" aria-label={t("knownSizeMap")}>
           {rectangles.map(({block,index,x,y,w,h})=><button key={index} type="button" data-native-block={index} aria-pressed={selected===index} aria-label={block.label+" : "+bytes(block.logical_bytes)} className={"absolute border rounded-sm overflow-hidden p-gutter-sm text-left flex flex-col justify-between hover:border-accent focus-visible:ring-2 focus-visible:ring-accent "+storageTone(index)+" "+(selected===index?"border-accent ring-2 ring-accent":"border-light-outline-variant dark:border-dark-outline-variant")} style={{left:x+"%",top:y+"%",width:w+"%",height:h+"%"}} onClick={()=>setSelection({report,index})}>
             <span className="font-title text-title-md truncate w-full">{block.label}</span><span className="font-mono text-mono-sm whitespace-nowrap">{bytes(block.logical_bytes)}</span>
           </button>)}
-          {rectangles.length===0&&<p className={muted+" p-gutter-lg"}>Cartographie indisponible : aucune surface positive représentable.</p>}
+          {rectangles.length===0&&<p className={muted+" p-gutter-lg"}>{t("noPositive")}</p>}
         </div>
-        <p className={muted+" text-body-sm"}>Surface proportionnelle aux tailles connues affichées. Les tailles nulles ou indisponibles restent dans le tableau.</p>
+        <p className={muted+" text-body-sm"}>{t("proportional")}</p>
       </div>
       <aside className={surface+" lg:col-span-4 p-gutter-lg flex flex-col gap-gutter-lg"}>
-        <header className="flex items-center justify-between border-b border-light-outline-variant dark:border-dark-outline-variant pb-gutter-md"><span className={"uppercase text-label-sm "+muted}>Inspecteur de bloc</span><Crosshair className="w-4 h-4 text-accent"/></header>
-        {detail?<><h2 className="font-headline text-headline-md break-words">{detail.label}</h2><p className={"font-mono break-all "+muted}>{detail.path??"Groupe de fichiers"}</p><dl className="grid grid-cols-2 gap-gutter-md">
-          <div className={surface+" p-gutter-sm"}><dt className={muted}>Taille logique</dt><dd className="font-mono text-accent">{bytes(detail.logical_bytes)}</dd></div>
-          <div className={surface+" p-gutter-sm"}><dt className={muted}>Part affichée</dt><dd className="font-mono">{detail.logical_bytes!==null&&total>0?(detail.logical_bytes/total*100).toLocaleString("fr-FR",{maximumFractionDigits:1})+" %":"Indisponible"}</dd></div>
-          <div className={surface+" p-gutter-sm col-span-2"}><dt className={muted}>Fichiers observés</dt><dd className="font-mono">{detail.file_count.toLocaleString("fr-FR")}</dd></div>
-        </dl>{fileForge?.api&&mode==="folders"&&detail.path!==null&&selected!==null&&report.complete&&!report.cached&&report.status==="completed"&&<button className={secondary} disabled={fileForge.busy} type="button" onClick={()=>void fileForge.choose({kind:"treemap",scan_id:report.scan_id,block_index:selected})}>Ouvrir dans FileForge (lecture seule)</button>}</>:<p className={muted}>Sélectionnez un bloc pour afficher ses informations.</p>}
+        <header className="flex items-center justify-between border-b border-light-outline-variant dark:border-dark-outline-variant pb-gutter-md"><span className={"uppercase text-label-sm "+muted}>{t("inspector")}</span><Crosshair className="w-4 h-4 text-accent"/></header>
+        {detail?<><h2 className="font-headline text-headline-md break-words">{detail.label}</h2><p className={"font-mono break-all "+muted}>{detail.path??t("fileGroup")}</p><dl className="grid grid-cols-2 gap-gutter-md">
+          <div className={surface+" p-gutter-sm"}><dt className={muted}>{t("logicalSize")}</dt><dd className="font-mono text-accent">{bytes(detail.logical_bytes)}</dd></div>
+          <div className={surface+" p-gutter-sm"}><dt className={muted}>{t("share")}</dt><dd className="font-mono">{detail.logical_bytes!==null&&total>0?formatDisplayNumber(detail.logical_bytes/total*100,locale,{maximumFractionDigits:1})+" %":t("unavailable")}</dd></div>
+          <div className={surface+" p-gutter-sm col-span-2"}><dt className={muted}>{t("observedFiles")}</dt><dd className="font-mono">{formatDisplayNumber(detail.file_count,locale)}</dd></div>
+        </dl>{fileForge?.api&&mode==="folders"&&detail.path!==null&&selected!==null&&report.complete&&!report.cached&&report.status==="completed"&&<button className={secondary} disabled={fileForge.busy} type="button" onClick={()=>void fileForge.choose({kind:"treemap",scan_id:report.scan_id,block_index:selected})}>{t("openFileForge")}</button>}</>:<p className={muted}>{t("selectBlock")}</p>}
       </aside>
     </div>
-    <div className={surface+" overflow-auto"}><table className="w-full text-left text-body-sm"><thead><tr><th className="p-gutter-md">Groupe</th><th className="p-gutter-md">Fichiers</th><th className="p-gutter-md">Taille logique</th></tr></thead><tbody>
+    <div className={surface+" overflow-auto"}><table className="w-full text-left text-body-sm"><thead><tr><th className="p-gutter-md">{t("group")}</th><th className="p-gutter-md">{t("files")}</th><th className="p-gutter-md">{t("logicalSize")}</th></tr></thead><tbody>
       {blocks.map((b,index)=><tr key={index} className="border-t border-light-outline-variant dark:border-dark-outline-variant"><td className="p-gutter-md"><button type="button" className="text-accent hover:underline text-left" onClick={()=>setSelection({report,index})}>{b.label}</button></td><td className="p-gutter-md font-mono">{b.file_count}</td><td className="p-gutter-md font-mono">{bytes(b.logical_bytes)}</td></tr>)}
-    </tbody></table>{blocks.length===0&&<p className={muted+" p-gutter-md"}>Aucun groupe observé.</p>}</div>
+    </tbody></table>{blocks.length===0&&<p className={muted+" p-gutter-md"}>{t("noGroup")}</p>}</div>
   </section>;
 }
 
