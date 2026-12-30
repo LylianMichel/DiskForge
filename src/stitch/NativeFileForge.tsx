@@ -1,3 +1,5 @@
+import {DEFAULT_LOCALE,type DisplayLocale} from "./locale";
+import {nativeFileForgeLabels} from "./nativeFileForgeLocale";
 import { FileForgeLayoutLoad, FileForgeLayoutSave } from "./FileForgeSessionControls";
 import { checkLayout, MAX_LAYOUT_TABS, type FileForgeLayout, type FileForgeLayoutApi } from "./fileForgeSessionApi";
 import { checkResumeInput,checkResumeResult,type FileForgePaneSession,type FileForgeResumeInput,type FileForgeResumeResult } from "./fileForgeResumeApi";
@@ -14,14 +16,15 @@ const surface="rounded-md border border-light-outline-variant dark:border-dark-o
 const button="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-md border border-light-outline-variant dark:border-dark-outline-variant disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 
-type WorkspaceProps={api:FileDetailsCatalog;selection:{root_id:string;initial_parent:EntryRef|null};edits?:EditControls;copyIntentAvailable?:boolean;layoutApi?:FileForgeLayoutApi;initialLayout?:FileForgeLayout;layoutBlocked?:boolean;initialWorkspace?:FileForgeResumeResult;saveWorkspace?:(value:FileForgeResumeInput)=>Promise<boolean>};
+type WorkspaceProps={locale?:DisplayLocale;api:FileDetailsCatalog;selection:{root_id:string;initial_parent:EntryRef|null};edits?:EditControls;copyIntentAvailable?:boolean;layoutApi?:FileForgeLayoutApi;initialLayout?:FileForgeLayout;layoutBlocked?:boolean;initialWorkspace?:FileForgeResumeResult;saveWorkspace?:(value:FileForgeResumeInput)=>Promise<boolean>};
 export function FileForgeWorkspace(props:WorkspaceProps) {
   const {api,selection}=props;
   // A fresh origin (for example a different treemap result) must not retain
   // hidden tabs or intentions of the previous explicit selection.
   return <ScopedWorkspace key={fileForgeScopeKey(api,selection.root_id,"native",selection.initial_parent)} {...props}/>;
 }
-function ScopedWorkspace({api,selection,edits,copyIntentAvailable=false,layoutApi,initialLayout,layoutBlocked=false,initialWorkspace,saveWorkspace}:WorkspaceProps) {
+function ScopedWorkspace({api,selection,edits,copyIntentAvailable=false,layoutApi,initialLayout,layoutBlocked=false,initialWorkspace,saveWorkspace,locale=DEFAULT_LOCALE}:WorkspaceProps) {
+  const t=nativeFileForgeLabels(locale);
   // A layout-only restore starts tabs at the freshly chosen root. A
   // candidate session restore may seed only refs returned by the native
   // owner after its separate chooser and full reconciliation.
@@ -123,7 +126,7 @@ function ScopedWorkspace({api,selection,edits,copyIntentAvailable=false,layoutAp
   };
   return <>
     <div className="flex flex-wrap gap-gutter-xs items-center justify-between">
-      <div ref={tabGroup} role="group" aria-label="Onglets FileForge" className="flex flex-wrap items-center gap-gutter-xs">
+      <div ref={tabGroup} role="group" aria-label={t.tabs} className="flex flex-wrap items-center gap-gutter-xs">
         {tabs.map(tab=><span className="flex gap-gutter-xs" key={tab.id}>
           <button type="button" data-fileforge-tab={tab.id} className={button+(active===tab.id?" bg-light-primary-container dark:bg-dark-primary-container":"")} aria-pressed={active===tab.id} onClick={()=>{clear();setActive(tab.id);}}>Onglet {tab.id}</button>
           {tabs.length>1&&<button type="button" className={button} aria-label={"Fermer l’onglet "+tab.id} onClick={()=>remove(tab.id)}><X className="w-4 h-4"/></button>}
@@ -132,7 +135,7 @@ function ScopedWorkspace({api,selection,edits,copyIntentAvailable=false,layoutAp
       </div>
       <button type="button" className={button} aria-pressed={double} onClick={()=>{clear();if(double)setRightInitial(undefined);setDouble(v=>!v);}}><PanelLeft className="w-4 h-4"/>Double panneau</button>
     </div>
-    {layoutApi&&<FileForgeLayoutSave api={layoutApi} blocked={layoutBlocked} layout={{version:1,tabs:tabs.map(tab=>tab.view),active:tabs.findIndex(tab=>tab.id===active),right_mode:double?rightMode:null}}/>}
+    {layoutApi&&<FileForgeLayoutSave locale={locale} api={layoutApi} blocked={layoutBlocked} layout={{version:1,tabs:tabs.map(tab=>tab.view),active:tabs.findIndex(tab=>tab.id===active),right_mode:double?rightMode:null}}/>}
     {saveWorkspace&&<section aria-label="Enregistrer la session FileForge" className={surface+" p-gutter-md flex flex-col gap-gutter-xs"}>
       <p className={muted+" text-body-sm"}>Enregistrer les onglets, les historiques et les favoris validés. Les emplacements sont enregistrés sous forme d’empreintes locales salées, sans chemin en clair ni droit d’accès. Les libellés de favoris sont actualisés lorsque les dossiers sont observés.</p>
       <button type="button" className={button} disabled={layoutBlocked} onClick={()=>void explicitSave()}>Enregistrer la session</button>
@@ -145,24 +148,25 @@ function ScopedWorkspace({api,selection,edits,copyIntentAvailable=false,layoutAp
       {intention&&<><p role="status">Intention marquée. Ce geste n’a lancé aucune copie. Le fichier et le dossier cible doivent être choisis à nouveau dans les dialogues natifs, puis confirmés.</p><div className="flex flex-wrap gap-gutter-xs"><button className={button} type="button" aria-controls="fileforge-native-copy" ref={intentContinue} onClick={focusCopy}>Aller à la copie native</button><button type="button" className={button} onClick={clear}>Effacer l’intention</button></div></>}
     </section>}
     <div className={"grid gap-gutter-md "+(double?"grid-cols-1 xl:grid-cols-2":"grid-cols-1")}>
-      <section ref={leftPane} aria-label="Panneau gauche FileForge" onKeyDown={cancelKeyboardIntent} data-copy-intent-target={pointer.target==="left"?"true":undefined} className={"min-w-0 "+(pointer.target==="left"?"ring-2 ring-accent rounded-md":"")}>
+      <section ref={leftPane} aria-label={t.left} onKeyDown={cancelKeyboardIntent} data-copy-intent-target={pointer.target==="left"?"true":undefined} className={"min-w-0 "+(pointer.target==="left"?"ring-2 ring-accent rounded-md":"")}>
         {keyboardTarget("left")}
         {tabs.map(tab=><div key={tab.id} hidden={tab.id!==active}>
-          <FileForgePagination catalog={api} detailsCatalog={api} rootId={selection.root_id} mode="native" initialParent={tab.parent} initialSession={tab.initialSession} onSessionChange={saveWorkspace?value=>{sessionPanes.current.set(tab.id,value);}:undefined} edits={edits} copyIntent={sourceControls("left")} viewMode={tab.view} onViewModeChange={view=>setTabs(items=>items.map(item=>item.id===tab.id?{...item,view}:item))}/>
+          <FileForgePagination locale={locale} catalog={api} detailsCatalog={api} rootId={selection.root_id} mode="native" initialParent={tab.parent} initialSession={tab.initialSession} onSessionChange={saveWorkspace?value=>{sessionPanes.current.set(tab.id,value);}:undefined} edits={edits} copyIntent={sourceControls("left")} viewMode={tab.view} onViewModeChange={view=>setTabs(items=>items.map(item=>item.id===tab.id?{...item,view}:item))}/>
         </div>)}
       </section>
-      {double&&<section ref={rightPane} aria-label="Panneau droit FileForge" onKeyDown={cancelKeyboardIntent} data-copy-intent-target={pointer.target==="right"?"true":undefined} className={"min-w-0 "+(pointer.target==="right"?"ring-2 ring-accent rounded-md":"")}>
+      {double&&<section ref={rightPane} aria-label={t.right} onKeyDown={cancelKeyboardIntent} data-copy-intent-target={pointer.target==="right"?"true":undefined} className={"min-w-0 "+(pointer.target==="right"?"ring-2 ring-accent rounded-md":"")}>
         {keyboardTarget("right")}
-        <FileForgePagination catalog={api} detailsCatalog={api} rootId={selection.root_id} mode="native" initialParent={rightInitial?rightInitial.history[rightInitial.cursor]:null} initialSession={rightInitial} onSessionChange={saveWorkspace?value=>{sessionPanes.current.set("right",value);}:undefined} edits={edits} copyIntent={sourceControls("right")} viewMode={rightMode} onViewModeChange={setRightMode}/>
+        <FileForgePagination locale={locale} catalog={api} detailsCatalog={api} rootId={selection.root_id} mode="native" initialParent={rightInitial?rightInitial.history[rightInitial.cursor]:null} initialSession={rightInitial} onSessionChange={saveWorkspace?value=>{sessionPanes.current.set("right",value);}:undefined} edits={edits} copyIntent={sourceControls("right")} viewMode={rightMode} onViewModeChange={setRightMode}/>
       </section>}
     </div>
   </>;
 }
-export function NativeFileForge({session,copyIntentAvailable=false}:{session:NativeFileForgeState;copyIntentAvailable?:boolean}){
+export function NativeFileForge({session,copyIntentAvailable=false,locale=DEFAULT_LOCALE}:{session:NativeFileForgeState;copyIntentAvailable?:boolean;locale?:DisplayLocale}){
+  const t=nativeFileForgeLabels(locale);
   if(!session.api)return null;
-  return <section aria-label="FileForge natif" className={surface+" p-gutter-lg flex flex-col gap-gutter-lg"}>
+  return <section aria-label={t.native} className={surface+" p-gutter-lg flex flex-col gap-gutter-lg"}>
     <header className="flex gap-gutter-md items-start justify-between flex-wrap">
-      <div><h2 className="font-headline text-headline-md">FileForge — navigation locale</h2>
+      <div><h2 className="font-headline text-headline-md">{t.navigation}</h2>
         <p className={muted+" text-body-sm"}>Intégration partielle. Le catalogue ne lit aucun contenu. Choisissez explicitement un dossier. La création et le renommage exigent une confirmation système ; la copie vérifiée possède son propre parcours de sélection et confirmation. Aucune ouverture, suppression ou migration de fichier dans ce navigateur.</p>
         <p className={muted+" text-body-sm"}>Les pages sont des observations de la session ; choisissez de nouveau la racine pour actualiser. Aucun index cache n’accorde d’accès.</p>
       </div>
@@ -175,14 +179,14 @@ export function NativeFileForge({session,copyIntentAvailable=false}:{session:Nat
     {session.error&&<p role="alert" className="text-light-error dark:text-dark-error">{session.error}</p>}
     {session.busy&&<p role="status">Sélection en cours…</p>}
     <div hidden={session.busy}>
-      {session.selection&&<FileForgeWorkspace key={session.selection.root_id} api={session.api} selection={session.selection} copyIntentAvailable={copyIntentAvailable} layoutApi={session.api.layout} saveWorkspace={session.api.resume?session.saveWorkspace:undefined} initialWorkspace={session.restoredWorkspace?.root_id===session.selection.root_id?session.restoredWorkspace:undefined} initialLayout={session.restoredLayout?.root_id===session.selection.root_id?session.restoredLayout.layout:undefined} layoutBlocked={session.busy} edits={session.editApi?{busy:session.busy,execute:session.performEdit}:undefined}/>}
+      {session.selection&&<FileForgeWorkspace locale={locale} key={session.selection.root_id} api={session.api} selection={session.selection} copyIntentAvailable={copyIntentAvailable} layoutApi={session.api.layout} saveWorkspace={session.api.resume?session.saveWorkspace:undefined} initialWorkspace={session.restoredWorkspace?.root_id===session.selection.root_id?session.restoredWorkspace:undefined} initialLayout={session.restoredLayout?.root_id===session.selection.root_id?session.restoredLayout.layout:undefined} layoutBlocked={session.busy} edits={session.editApi?{busy:session.busy,execute:session.performEdit}:undefined}/>}
     </div>
     {!session.selection&&session.api.resume&&<section aria-label="Reprendre la session FileForge" className={surface+" p-gutter-md flex flex-col gap-gutter-xs"}>
-      <h3 className="font-headline text-title-md">Session enregistrée</h3>
+      <h3 className="font-headline text-title-md">{t.savedSession}</h3>
       <p className={muted+" text-body-sm"}>Aucune reprise automatique. Vous devrez confirmer une prévisualisation native puis choisir à nouveau le dossier d’origine. Si le disque est absent ou un emplacement a changé, aucun accès n’est accordé ; la session précédente reste conservée.</p>
       <button type="button" className={button} disabled={session.busy} onClick={()=>void session.resume()}>Reprendre la session</button>
     </section>}
-    {!session.selection&&session.api.layout&&<FileForgeLayoutLoad key={fileForgeScopeKey(session.api,"layout","native",null)} api={session.api.layout} blocked={session.busy} onRestore={session.chooseRestoredLayout}/>}
+    {!session.selection&&session.api.layout&&<FileForgeLayoutLoad locale={locale} key={fileForgeScopeKey(session.api,"layout","native",null)} api={session.api.layout} blocked={session.busy} onRestore={session.chooseRestoredLayout}/>}
     {!session.selection&&!session.busy&&<p className={muted}>Aucun accès FileForge tant qu’un dossier n’a pas été choisi.</p>}
   </section>;
 }
