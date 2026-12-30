@@ -3,6 +3,68 @@
 Les entrées ci-dessous décrivent les jalons de la roadmap, pas des tags Git,
 ni des releases publiées. La version technique du socle reste `0.1.0`.
 
+## Non publié — relevé de développement du 30/12/2026 (0.1.0)
+
+- Périmètre V1 publique locale visé : DiskForge et FileForge, sous réserve
+  de recette ; SyncForge/HomeCloud reportés sans activation (#674, #198).
+  README français et anglais disponibles. Compilation du candidat et
+  publication validée sont des étapes distinctes.
+- Présentation : fonds du thème clair adoucis (#675), palette multicolore et
+  navigation retravaillées (#679), deux visuels de setup NSIS originaux
+  (#680), accès clavier direct au contenu (#682). Les recettes graphiques
+  et d'accessibilité natives restent à effectuer.
+- Localisation #673 : dictionnaires FR/EN, formats d'affichage, navigation,
+  aide, personnalisation, notifications, aperçus fictifs, vues de capacité,
+  de fichiers, de cartographie, de jeux et de rapports en lecture seule
+  (#681, #683–#692). La langue de l'application principale demeure le
+  français : aucun sélecteur global activé, et les parcours natifs non
+  traduits ainsi que leurs preuves d'acceptation restent à traiter.
+- Preuve exacte : [CI générale 52756926930](https://github.com/LylianMichel/DiskForge/actions/runs/52756926930)
+  sur `dev` `a5b537de422f07267ae64c7aeb9948fdfce3258c`, jobs Linux
+  [163287627489](https://github.com/LylianMichel/DiskForge/actions/runs/52756926930/job/163287627489)
+  et ARM64
+  [163287627003](https://github.com/LylianMichel/DiskForge/actions/runs/52756926930/job/163287627003)
+  terminés avec succès. Suite frontend, fixtures synthétiques, domaine,
+  frontières IPC/confidentialité et compilation Tauri sans installateur.
+  Les recettes opt-in NTFS DFU-037, DFU-011, #108 et paquet/installation
+  Linux restent ignorées dans ce run. Aucune nouvelle installation ou
+  signature constatée.
+- La preuve de packaging x64/ARM64 du 29/12 et la recette Windows externe
+  partielle de l'ancien candidat sont documentées séparément (#677,
+  [relevé de préparation](docs/versioning-release-v1.md)) ; elles ne
+  s'appliquent pas à un nouveau binaire. Les portes #39, #41–44, #86,
+  #106, #131–134, #198, #623 et #673 restent distinctes. Pas de modification
+  du canal, de la version, des critères d'acceptation ou de la décision
+  de diffusion.
+
+### Candidats Windows du 30/12/2026 — build uniquement
+
+Le [run manuel 52758002141](https://github.com/LylianMichel/DiskForge/actions/runs/52758002141)
+du même commit exact `a5b537de422f07267ae64c7aeb9948fdfce3258c` a construit
+les installateurs NSIS et candidats portables. Les jobs
+[x64 163291263296](https://github.com/LylianMichel/DiskForge/actions/runs/52758002141/job/163291263296)
+et [ARM64 163291263598](https://github.com/LylianMichel/DiskForge/actions/runs/52758002141/job/163291263598)
+totalisent chacun, sur les 28 lignes de synthèse Rust : **494 réussites, 0 échec, 17 ignorés**.
+Les empreintes des fichiers ci-dessous sont celles calculées au build ;
+elles sont distinctes de celles des archives ZIP des artefacts CI.
+
+| Artefact candidat | Fichier EXE et SHA-256 calculé |
+| --- | --- |
+| `diskforge-windows-x64-installer-candidate` | `DiskForge_0.1.0_x64-setup.exe` — `3FE47F6CCF3778C1A6FD1E6781F42ABDA14C6C333B4E3BD634F81FA5B0282D47` |
+| `diskforge-windows-arm64-installer-candidate` | `DiskForge_0.1.0_arm64-setup.exe` — `EB49E139D41944D23BC4DF9C55DDF8EAACF37ED99C93BCF994799DD68A5910EC` |
+| `diskforge-windows-x64-portable-candidate` | `diskforge.exe` — `3D1F5B8A8C83CDE7D9653A3FF2D9D059E8B03F363D98A2AA5704F88872C421FB` |
+| `diskforge-windows-arm64-portable-candidate` | `diskforge.exe` — `15B7C6A565DF9FD5C9B1DF5F3BA6CB0FD5786B9311BEB53A12C2A99EF7291C68` |
+
+Les portables sont les binaires bruts correspondants, pas des installateurs.
+Les archives CI sont repérées séparément par leurs propres empreintes ZIP.
+Le workflow classe les candidats comme non signés ; le contrôle de contenu
+NSIS indépendant, les mesures scanner et la recette d'installation ont été
+ignorés. Ni extraction réelle, ni installation propre, ni lancement ou
+recette visuelle de l'assistant NSIS n'ont été constatés. Aucune publication de release,
+recommandation d'exécution ou GO de diffusion : #42, #132, #623 et #678
+conservent leurs critères de preuve. Les observations du 29/12 portent sur
+un autre binaire.
+
 ## Non publié — preuves de développement du 29/12/2026 (0.1.0)
 
 - #650 : invalidation du propriétaire FileForge TXT au début d'une navigation

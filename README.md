@@ -10,6 +10,18 @@ DiskForge est une application desktop open source d'analyse du stockage et d'exp
 
 **Version technique actuelle : 0.1.0, candidat non validé pour diffusion.** Aucun installateur n'est recommandé pour le public à ce stade. Cible prévue : Windows 11 x64 et ARM64. Les contributions propres à DiskForge sont publiques sous GPL-3.0-only ; les composants tiers gardent leurs propres licences ([détails](docs/licensing.md)).
 
+**Relevé de développement du 30/12/2026 :** nouvelle identité visuelle
+multicolore, thème clair adouci, visuels de setup NSIS et accès clavier direct
+au contenu. Des composants et parcours fictifs FR/EN sont intégrés, mais
+l'application reste en français par défaut : aucun sélecteur global de
+langue ni traduction complète de la fenêtre native n'est disponible.
+La [CI générale 52756926930](https://github.com/LylianMichel/DiskForge/actions/runs/52756926930)
+sur `dev` `a5b537de422f07267ae64c7aeb9948fdfce3258c` a réussi 2/2 (Linux et
+Windows ARM64, compilation Tauri sans installateur). Ce contrôle ne valide
+ni les nouveaux installateurs x64/ARM64, ni la recette graphique, ni la
+signature. Voir le [changelog](CHANGELOG.md) et les
+[preuves historiques d'installation](docs/versioning-release-v1.md).
+
 ## Installer et mettre à jour (après validation seulement)
 
 Consulter les publications officielles du [dépôt GitHub](https://github.com/LylianMichel/DiskForge). Une fois un installateur approuvé publié, choisir l'architecture correspondante et vérifier son origine, son empreinte SHA-256 et la signature selon les instructions de la publication. Suivre la procédure de mise à jour manuelle de la version validée et sauvegarder les réglages/données nécessaires. Ne jamais désactiver les protections Windows. Aucun téléchargement actuel, installateur final, signature ou mécanisme de mise à jour automatique n'est attesté ici.
