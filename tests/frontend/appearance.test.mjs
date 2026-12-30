@@ -75,6 +75,20 @@ test("Forge V2 : accents allowlistés, contrastes 4,5:1 et apparence seule sans 
     assert.equal(document.documentElement.style.getPropertyValue("--forge-accent"),"203 180 245");
     assert.equal(document.documentElement.classList.contains("dark"),true);
     assert.deepEqual(calls,[]);
+    const skip=document.querySelector(".app-skip-control");
+    assert.ok(skip);
+    assert.equal(skip.textContent,"Aller au contenu principal");
+    assert.equal(document.querySelector("a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[tabindex='0']"),skip);
+    const workspace=document.querySelector(".app-workspace");
+    assert.equal(workspace.getAttribute("tabindex"),"-1");
+    assert.equal(workspace.getAttribute("aria-label"),"Contenu principal");
+    const routeBefore=location.hash;
+    skip.focus();
+    assert.equal(document.activeElement,skip);
+    await act(async()=>skip.click());
+    assert.equal(document.activeElement,workspace);
+    assert.equal(location.hash,routeBefore);
+    assert.deepEqual(calls,[]);
     const nav=document.getElementById("app-navigation");
     assert.ok(nav);
     for(const [section,tone] of [["Aperçu","overview"],["DiskForge","disk"],["FileForge","file"],["SyncForge","sync"]]){
@@ -96,6 +110,11 @@ test("Forge V2 : accents allowlistés, contrastes 4,5:1 et apparence seule sans 
     assert.equal(toggle.getAttribute("aria-controls"),nav.id);
     await act(async()=>toggle.click());
     assert.equal(toggle.getAttribute("aria-expanded"),"false");
+    skip.focus();
+    await act(async()=>skip.click());
+    assert.equal(document.activeElement,workspace);
+    assert.equal(location.hash,routeBefore);
+    assert.deepEqual(calls,[]);
     assert.deepEqual([...nav.querySelectorAll("a")].map(link=>link.getAttribute("aria-label")),routeNames);
     assert.ok([...nav.querySelectorAll("[data-sidebar-label]")].every(label=>label.hidden));
     await act(async()=>toggle.click());

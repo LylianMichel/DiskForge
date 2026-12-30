@@ -91,3 +91,8 @@ section[aria-label="FileForge navigation"] { container: fileforge / inline-size;
 
 /* A quiet divider and readable row rhythm keep modules distinct without cards. */
 #app-sidebar [data-navigation-section] + [data-navigation-section] { border-top: 1px solid; @apply border-light-outline-variant dark:border-dark-outline-variant pt-gutter-sm; }
+
+/* Raccourci clavier vers le contenu : visible au focus, sans changement de route. */
+.app-skip-control { position:fixed; z-index:50; top:0.75rem; left:0.75rem; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; padding:0; border:0; }
+.app-skip-control:focus { width:auto; height:auto; clip-path:none; padding:0.5rem 0.75rem; border:2px solid rgb(var(--forge-accent)); outline:2px solid rgb(var(--forge-accent)); outline-offset:2px; @apply rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface font-semibold; }
+.app-workspace:focus-visible { outline:2px solid rgb(var(--forge-accent)); outline-offset:-2px; }
