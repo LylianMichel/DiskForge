@@ -139,37 +139,37 @@ export function Dashboard({locale=DEFAULT_LOCALE}:{locale?:DisplayLocale}={}) {
 </div>
 </div>
 <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md">
-<div className="flex items-center justify-between p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
-<span className="flex items-center gap-gutter-sm">
-<span className="w-2.5 h-2.5 rounded-sm bg-accent">
+<div className="flex flex-wrap items-center justify-between gap-x-gutter-sm gap-y-gutter-xs p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+<span className="flex min-w-[6.5rem] flex-1 items-center gap-gutter-sm">
+<span className="w-2.5 h-2.5 shrink-0 rounded-sm bg-accent">
 </span>
 <span className="text-body-sm">{t("VM, VHDX & Images ISO")}</span>
 </span>
-<span className="font-mono text-mono-sm tabular-nums">{t("1,75 To (34 %)")}</span>
+<span className="shrink-0 whitespace-nowrap text-right font-mono text-mono-sm tabular-nums">{t("1,75 To (34 %)")}</span>
 </div>
-<div className="flex items-center justify-between p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
-<span className="flex items-center gap-gutter-sm">
-<span className="w-2.5 h-2.5 rounded-sm bg-light-info dark:bg-dark-info">
+<div className="flex flex-wrap items-center justify-between gap-x-gutter-sm gap-y-gutter-xs p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+<span className="flex min-w-[6.5rem] flex-1 items-center gap-gutter-sm">
+<span className="w-2.5 h-2.5 shrink-0 rounded-sm bg-light-info dark:bg-dark-info">
 </span>
 <span className="text-body-sm">{t("Vidéos RAW & Projets")}</span>
 </span>
-<span className="font-mono text-mono-sm tabular-nums">{t("1,23 To (24 %)")}</span>
+<span className="shrink-0 whitespace-nowrap text-right font-mono text-mono-sm tabular-nums">{t("1,23 To (24 %)")}</span>
 </div>
-<div className="flex items-center justify-between p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
-<span className="flex items-center gap-gutter-sm">
-<span className="w-2.5 h-2.5 rounded-sm bg-light-warning dark:bg-dark-warning">
+<div className="flex flex-wrap items-center justify-between gap-x-gutter-sm gap-y-gutter-xs p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+<span className="flex min-w-[6.5rem] flex-1 items-center gap-gutter-sm">
+<span className="w-2.5 h-2.5 shrink-0 rounded-sm bg-light-warning dark:bg-dark-warning">
 </span>
 <span className="text-body-sm">{t("Artefacts Rust / C++ / Node")}</span>
 </span>
-<span className="font-mono text-mono-sm tabular-nums">{t("976 Go (19 %)")}</span>
+<span className="shrink-0 whitespace-nowrap text-right font-mono text-mono-sm tabular-nums">{t("976 Go (19 %)")}</span>
 </div>
-<div className="flex items-center justify-between p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
-<span className="flex items-center gap-gutter-sm">
-<span className="w-2.5 h-2.5 rounded-sm bg-light-success dark:bg-dark-success">
+<div className="flex flex-wrap items-center justify-between gap-x-gutter-sm gap-y-gutter-xs p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+<span className="flex min-w-[6.5rem] flex-1 items-center gap-gutter-sm">
+<span className="w-2.5 h-2.5 shrink-0 rounded-sm bg-light-success dark:bg-dark-success">
 </span>
 <span className="text-body-sm">{t("Windows & Applications")}</span>
 </span>
-<span className="font-mono text-mono-sm tabular-nums">{t("719 Go (14 %)")}</span>
+<span className="shrink-0 whitespace-nowrap text-right font-mono text-mono-sm tabular-nums">{t("719 Go (14 %)")}</span>
 </div>
 </div>
 </article>
