@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Search, ShieldCheck } from "lucide-react";
-import { bytes, type FileFilters, type FileSort, type ScanSnapshot } from "./nativeApi";
+import { type FileFilters, type FileSort, type ScanSnapshot } from "./nativeApi";
 import { checkDirectories, checkSearchPage, sameScope, validScope, type DirectoryChoices, type FileForgeSearchApi, type SearchPage, type SearchScope } from "./fileForgeSearchApi";
+
+import {DEFAULT_LOCALE,type DisplayLocale} from "./locale";
+import {formatDisplayBytes} from "./displayFormatting";
+import {fileForgeWorkflowText,type FileForgeWorkflowMessage} from "./fileForgeWorkflowLocale";
 
 const surface="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container dark:bg-dark-surface-container";
 const button="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-md border border-light-outline-variant dark:border-dark-outline-variant disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent";
@@ -17,7 +21,8 @@ function searchApiKey(api:FileForgeSearchApi){
   return key;
 }
 
-function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:string;scanId:number}){
+function SearchWorkspace({api,rootId,scanId,locale=DEFAULT_LOCALE}:{locale?:DisplayLocale;api:FileForgeSearchApi;rootId:string;scanId:number}){
+  const t=(message:FileForgeWorkflowMessage)=>fileForgeWorkflowText(locale,message);
   const [scope,setScope]=useState<SearchScope|null>(null);
   const scopeRef=useRef<SearchScope|null>(null);
   const alive=useRef(false);
@@ -30,8 +35,8 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
   const activeQuery=useRef<PendingQuery|null>(null);
   const [searching,setSearching]=useState(false);
   const [cancelling,setCancelling]=useState(false);
-  const [searchStatus,setSearchStatus]=useState("");
-  const [message,setMessage]=useState("");
+  const [searchStatus,setSearchStatus]=useState<FileForgeWorkflowMessage|"">("");
+  const [message,setMessage]=useState<FileForgeWorkflowMessage|"">("");
   const [result,setResult]=useState<SearchPage|null>(null);
   const [directories,setDirectories]=useState<DirectoryChoices|null>(null);
   const [applied,setApplied]=useState<Applied|null>(null);
@@ -47,7 +52,7 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
     };
   },[api]);
   const activate=(next:SearchScope)=>{scopeRef.current=next;if(alive.current)setScope(next);else void api.clear(next).catch(()=>{});};
-  const run=async(task:()=>Promise<void>,failure:string)=>{
+  const run=async(task:()=>Promise<void>,failure:FileForgeWorkflowMessage)=>{
     if(lock.current)return;
     lock.current=true;setBusy(true);setMessage("");setSearchStatus("");
     try{await task();}
@@ -151,57 +156,58 @@ function SearchWorkspace({api,rootId,scanId}:{api:FileForgeSearchApi;rootId:stri
   },"Effacement non confirmé. Réessayez ; aucun index persistant n’est créé.");
 
   return <>
-    <div ref={scopeControls} role="group" aria-label="Activation de la recherche FileForge" tabIndex={-1} className="focus-visible:ring-2 focus-visible:ring-accent">
-      {!scope?<button className={button+" self-start"} type="button" disabled={busy} onClick={event=>void enable(event.currentTarget)}><ShieldCheck className="w-4 h-4"/>Activer la recherche FileForge</button>:
+    <div ref={scopeControls} role="group" aria-label={t("Activation de la recherche FileForge")} tabIndex={-1} className="focus-visible:ring-2 focus-visible:ring-accent">
+      {!scope?<button className={button+" self-start"} type="button" disabled={busy} onClick={event=>void enable(event.currentTarget)}><ShieldCheck className="w-4 h-4"/>{t("Activer la recherche FileForge")}</button>:
         <div className="flex flex-wrap gap-gutter-sm justify-between items-center">
-          <p className={muted+" text-body-sm"}>Autorisée uniquement pour le scan n°{scope.scan_id}, révision {scope.revision}.</p>
-          <button className={button} type="button" disabled={busy} onClick={event=>void clear(event.currentTarget)}>Effacer et désactiver la recherche</button>
+          <p className={muted+" text-body-sm"}>{t("Autorisée uniquement pour le scan n°")}{scope.scan_id}{t(", révision ")}{scope.revision}.</p>
+          <button className={button} type="button" disabled={busy} onClick={event=>void clear(event.currentTarget)}>{t("Effacer et désactiver la recherche")}</button>
         </div>}
     </div>
     {scope&&<>
-      <form aria-label="Filtres FileForge" className="flex flex-wrap gap-gutter-sm items-end" onSubmit={submit}>
-        <label className="flex flex-col gap-gutter-xs">Nom ou chemin observé<input className={input} name="term" ref={termInput} type="search" maxLength={256}/></label>
-        <label className="flex flex-col gap-gutter-xs">Extension<input className={input} name="extension" maxLength={128} placeholder="txt"/></label>
-        <label className="flex flex-col gap-gutter-xs">Trier<select className={input} name="sort">
-          <option value="path-asc">Chemin A–Z</option><option value="path-desc">Chemin Z–A</option><option value="size-desc">Taille décroissante</option><option value="size-asc">Taille croissante</option><option value="date-desc">Date décroissante</option><option value="date-asc">Date croissante</option>
+      <form aria-label={t("Filtres FileForge")} className="flex flex-wrap gap-gutter-sm items-end" onSubmit={submit}>
+        <label className="flex flex-col gap-gutter-xs">{t("Nom ou chemin observé")}<input className={input} name="term" ref={termInput} type="search" maxLength={256}/></label>
+        <label className="flex flex-col gap-gutter-xs">{t("Extension")}<input className={input} name="extension" maxLength={128} placeholder="txt"/></label>
+        <label className="flex flex-col gap-gutter-xs">{t("Trier")}<select className={input} name="sort">
+          <option value="path-asc">{t("Chemin A–Z")}</option><option value="path-desc">{t("Chemin Z–A")}</option><option value="size-desc">{t("Taille décroissante")}</option><option value="size-asc">{t("Taille croissante")}</option><option value="date-desc">{t("Date décroissante")}</option><option value="date-asc">{t("Date croissante")}</option>
         </select></label>
-        <button type="submit" className={button} disabled={busy}><Search className="w-4 h-4"/>Rechercher dans le scan</button>
+        <button type="submit" className={button} disabled={busy}><Search className="w-4 h-4"/>{t("Rechercher dans le scan")}</button>
       </form>
-      <div ref={directoryControls} role="group" aria-label="Dossiers à exclure" tabIndex={-1} className="focus-visible:ring-2 focus-visible:ring-accent">
-        <button type="button" className={button} disabled={busy} onClick={event=>void loadDirectories(0,event.currentTarget)}>Afficher les dossiers à exclure</button>
+      <div ref={directoryControls} role="group" aria-label={t("Dossiers à exclure")} tabIndex={-1} className="focus-visible:ring-2 focus-visible:ring-accent">
+        <button type="button" className={button} disabled={busy} onClick={event=>void loadDirectories(0,event.currentTarget)}>{t("Afficher les dossiers à exclure")}</button>
         {directories&&sameScope(directories.scope,scope)&&<div className="border rounded-md mt-gutter-sm p-gutter-md">
-          <p className={muted+" text-body-sm"}>Exclusions temporaires, jusqu’à 64 dossiers. Un dossier exclu retire aussi ses descendants des résultats FileForge.</p>
+          <p className={muted+" text-body-sm"}>{t("Exclusions temporaires, jusqu’à 64 dossiers. Un dossier exclu retire aussi ses descendants des résultats FileForge.")}</p>
           <ul>{directories.items.map(row=>{
-            const action=row.excluded?"Inclure":"Exclure";
+            const action=t(row.excluded?"Inclure":"Exclure");
             return <li key={row.index} className="flex items-center justify-between gap-gutter-sm py-gutter-xs">
               <span className="break-all font-mono text-mono-sm">{row.display_path}</span><button type="button" className={button} aria-label={action+" "+row.display_path} aria-pressed={row.excluded} disabled={busy} onClick={event=>void toggleExclusion(row.index,!row.excluded,event.currentTarget)}>{action}</button>
             </li>;
           })}</ul>
-          {!directories.items.length&&<p>Aucun dossier observé sur cette page.</p>}
-          <div className="flex gap-gutter-xs items-center"><button type="button" className={button} disabled={busy||directories.page===0} onClick={event=>void loadDirectories(directories.page-1,event.currentTarget)}>Dossiers précédents</button><span>Page {directories.page+1}</span><button type="button" className={button} disabled={busy||(directories.page+1)*directories.page_size>=directories.total} onClick={event=>void loadDirectories(directories.page+1,event.currentTarget)}>Dossiers suivants</button></div>
+          {!directories.items.length&&<p>{t("Aucun dossier observé sur cette page.")}</p>}
+          <div className="flex gap-gutter-xs items-center"><button type="button" className={button} disabled={busy||directories.page===0} onClick={event=>void loadDirectories(directories.page-1,event.currentTarget)}>{t("Dossiers précédents")}</button><span>{t("Page ")}{directories.page+1}</span><button type="button" className={button} disabled={busy||(directories.page+1)*directories.page_size>=directories.total} onClick={event=>void loadDirectories(directories.page+1,event.currentTarget)}>{t("Dossiers suivants")}</button></div>
         </div>}
       </div>
       {result&&sameScope(result.scope,scope)&&<div className="overflow-auto border rounded-md p-gutter-md">
-        <p role="status">{result.page.total} fichier(s) observé(s) dans le scan.</p>
-        {!result.page.files.length?<p>Aucun résultat sur cette page.</p>:<table className="w-full text-left text-body-sm"><thead><tr><th>Chemin observé</th><th>Taille logique</th></tr></thead><tbody>{result.page.files.map((file,i)=><tr key={file.path+"-"+i} className="border-t"><td className="p-gutter-xs font-mono break-all">{file.path}</td><td className="p-gutter-xs whitespace-nowrap">{bytes(file.size)}</td></tr>)}</tbody></table>}
-        <div className="flex gap-gutter-xs items-center"><button type="button" className={button} disabled={busy||!applied||result.page.page===0} onClick={()=>applied&&void search(applied,result.page.page-1,true)}>Résultats précédents</button><span>Page {result.page.page+1}</span><button type="button" className={button} disabled={busy||!applied||(result.page.page+1)*result.page.page_size>=result.page.total} onClick={()=>applied&&void search(applied,result.page.page+1,true)}>Résultats suivants</button></div>
+        <p role="status">{result.page.total}{t(" fichier(s) observé(s) dans le scan.")}</p>
+        {!result.page.files.length?<p>{t("Aucun résultat sur cette page.")}</p>:<table className="w-full text-left text-body-sm"><thead><tr><th>{t("Chemin observé")}</th><th>{t("Taille logique")}</th></tr></thead><tbody>{result.page.files.map((file,i)=><tr key={file.path+"-"+i} className="border-t"><td className="p-gutter-xs font-mono break-all">{file.path}</td><td className="p-gutter-xs whitespace-nowrap">{formatDisplayBytes(file.size,locale)}</td></tr>)}</tbody></table>}
+        <div className="flex gap-gutter-xs items-center"><button type="button" className={button} disabled={busy||!applied||result.page.page===0} onClick={()=>applied&&void search(applied,result.page.page-1,true)}>{t("Résultats précédents")}</button><span>{t("Page ")}{result.page.page+1}</span><button type="button" className={button} disabled={busy||!applied||(result.page.page+1)*result.page.page_size>=result.page.total} onClick={()=>applied&&void search(applied,result.page.page+1,true)}>{t("Résultats suivants")}</button></div>
       </div>}
     </>}
     {searching&&<div className="flex items-center flex-wrap gap-gutter-sm" aria-busy="true">
-      <p role="status">{cancelling?"Annulation demandée, attente du moteur natif…":"Recherche des métadonnées récursives en cours…"}</p>
-      <button type="button" className={button} disabled={cancelling} onClick={cancel}>Annuler la recherche</button>
+      <p role="status">{t(cancelling?"Annulation demandée, attente du moteur natif…":"Recherche des métadonnées récursives en cours…")}</p>
+      <button type="button" className={button} disabled={cancelling} onClick={cancel}>{t("Annuler la recherche")}</button>
     </div>}
-    {busy&&!searching&&<p role="status">Traitement de la projection…</p>}
-    {searchStatus&&<p role="status">{searchStatus}</p>}
-    {message&&<p role="alert" className="text-light-error dark:text-dark-error">{message}</p>}
+    {busy&&!searching&&<p role="status">{t("Traitement de la projection…")}</p>}
+    {searchStatus&&<p role="status">{t(searchStatus)}</p>}
+    {message&&<p role="alert" className="text-light-error dark:text-dark-error">{t(message)}</p>}
   </>;
 }
 
-export function NativeFileForgeSearch({api,rootId,report}:{api:FileForgeSearchApi;rootId:string;report:ScanSnapshot|null}){
+export function NativeFileForgeSearch({api,rootId,report,locale=DEFAULT_LOCALE}:{locale?:DisplayLocale;api:FileForgeSearchApi;rootId:string;report:ScanSnapshot|null}){
+  const t=(message:FileForgeWorkflowMessage)=>fileForgeWorkflowText(locale,message);
   const ready=!!report&&report.complete&&report.status==="completed"&&!report.cached;
-  return <section aria-label="Recherche FileForge native" className={surface+" flex flex-col gap-gutter-md p-gutter-lg"}>
-    <h2 className="font-headline text-headline-md">FileForge — recherche dans le scan</h2>
-    <p className={muted+" text-body-sm"}>Lecture seule des métadonnées récursives déjà observées. Pas de nouvelle analyse, de base persistante ni d’accès au contenu des fichiers. Les résultats représentent l’état du scan, pas le disque en temps réel.</p>
-    {!ready?<p>Un scan natif complet de la même racine, non chargé depuis le cache, est nécessaire.</p>:<SearchWorkspace key={JSON.stringify([searchApiKey(api),rootId,report.scan_id])} api={api} rootId={rootId} scanId={report.scan_id}/>}
+  return <section aria-label={t("Recherche FileForge native")} className={surface+" flex flex-col gap-gutter-md p-gutter-lg"}>
+    <h2 className="font-headline text-headline-md">{t("FileForge — recherche dans le scan")}</h2>
+    <p className={muted+" text-body-sm"}>{t("Lecture seule des métadonnées récursives déjà observées. Pas de nouvelle analyse, de base persistante ni d’accès au contenu des fichiers. Les résultats représentent l’état du scan, pas le disque en temps réel.")}</p>
+    {!ready?<p>{t("Un scan natif complet de la même racine, non chargé depuis le cache, est nécessaire.")}</p>:<SearchWorkspace key={JSON.stringify([searchApiKey(api),rootId,report.scan_id])} api={api} rootId={rootId} scanId={report.scan_id} locale={locale}/>}
   </section>;
 }
