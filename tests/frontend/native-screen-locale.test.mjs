@@ -21,6 +21,8 @@ test("NativeScreen #673 passes explicit locale to read-only children without sta
     const {NativeScreen}=await server.ssrLoadModule("/src/stitch/NativeScreens.tsx");
     const {nativeScreenLabels}=await server.ssrLoadModule("/src/stitch/nativeScreenLocale.ts");
     assert.deepEqual(Object.keys(nativeScreenLabels("fr").titles),Object.keys(nativeScreenLabels("en").titles));
+    assert.equal(nativeScreenLabels("fr").titles.disques,"Disques et volumes");
+    assert.equal(nativeScreenLabels("en").titles.disques,"Drives & volumes");
     assert.deepEqual(Object.keys(nativeScreenLabels("fr").text),Object.keys(nativeScreenLabels("en").text));
     assert.deepEqual(nativeScreenLabels("en-US"),nativeScreenLabels("fr"));
     root=createRoot(document.getElementById("root"));
