@@ -1,11 +1,12 @@
 import {storageTone} from "./storageVisuals";
 import {DEFAULT_LOCALE,safeDisplayLocale,type DisplayLocale} from "./locale";
-import {formatDisplayBytes,formatDisplayNumber} from "./displayFormatting";
+import {nativeFileTableLabels} from "./nativeFileTableLocale";
+import {formatDisplayBytes,formatDisplayNumber,formatDisplayDate} from "./displayFormatting";
 import {treemapMessage,type TreemapMessageKey} from "./treemapLocale";
 import type { NativeFileForge } from "./useFileForge";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ArrowDownUp, ChevronLeft, ChevronRight, Crosshair, FolderTree } from "lucide-react";
-import { bytes, errorText, type FilePage, type FileSort, type FileFilters, type ScanSnapshot, type VisualBlock } from "./nativeApi";
+import { errorText, type FilePage, type FileSort, type FileFilters, type ScanSnapshot, type VisualBlock } from "./nativeApi";
 import type { NativeState } from "./useNative";
 
 const surface = "rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant";
@@ -98,12 +99,15 @@ export function NativeTreemap({report,fileForge,locale=DEFAULT_LOCALE}: {report:
   </section>;
 }
 
-function dateLabel(seconds:number|null):string {
-  if(seconds===null) return "Indisponible";
+function dateLabel(seconds:number|null,locale:DisplayLocale):string {
+  const t=nativeFileTableLabels(locale);
+  if(seconds===null) return t.unavailable;
   const date=new Date(seconds*1000);
-  return Number.isNaN(date.getTime())?"Indisponible":date.toLocaleDateString("fr-FR",{timeZone:"UTC"});
+  return formatDisplayDate(date,locale,{timeZone:"UTC"})??t.unavailable;
 }
-export function NativeFileTable({state,largeOnly=false}: {state:NativeState;largeOnly?:boolean}) {
+export function NativeFileTable({state,largeOnly=false,locale=DEFAULT_LOCALE}: {state:NativeState;largeOnly?:boolean;locale?:DisplayLocale}) {
+  const t=nativeFileTableLabels(locale);
+  const bytes=(value:number|null)=>formatDisplayBytes(value,locale);
   const report=state.report;
   const [sort,setSort]=useState<FileSort>("size-desc");
   const [applied,setApplied]=useState<FileFilters>({});
@@ -156,38 +160,38 @@ export function NativeFileTable({state,largeOnly=false}: {state:NativeState;larg
     setFilterError("");setPage(0);
     setApplied({extension:extension||undefined,no_extension:noExtension||undefined,path_contains:path||undefined,modified_from:start,modified_before:before});
   };
-  if(!report||!ready) return <section className={surface+" p-gutter-xl"}>{report?.status==="running"?"Analyse en cours…":"Aucun résultat disponible. Choisissez un dossier à analyser."}</section>;
-  return <section className="flex flex-col gap-gutter-lg">
-    <TerminalNotice report={report}/>
-    <form aria-label="Filtres de recherche native" onSubmit={applyFilters} onReset={()=>{setFilterError("");setPage(0);setApplied({});}} className={surface+" p-gutter-md flex flex-col gap-gutter-md"}>
+  if(!report||!ready) return <section lang={safeDisplayLocale(locale)} className={surface+" p-gutter-xl"}>{report?.status==="running"?t.running:t.noResult}</section>;
+  return <section lang={safeDisplayLocale(locale)} className="flex flex-col gap-gutter-lg">
+    <TerminalNotice report={report} locale={locale}/>
+    <form aria-label={t.filters} onSubmit={applyFilters} onReset={()=>{setFilterError("");setPage(0);setApplied({});}} className={surface+" p-gutter-md flex flex-col gap-gutter-md"}>
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-gutter-md">
-        <label className="flex flex-col gap-gutter-xs text-label-sm">Chemin ou nom<input className={fieldClass} type="search" name="path" maxLength={256} placeholder="Ex. documents"/></label>
-        <label className="flex flex-col gap-gutter-xs text-label-sm">Extension<input className={fieldClass} name="extension" maxLength={128} placeholder="Ex. .pdf"/></label>
-        <label className="flex flex-col gap-gutter-xs text-label-sm">Modifié depuis (UTC)<input className={fieldClass} type="date" name="modified_from" min="1970-01-01" max="9999-12-31"/></label>
-        <label className="flex flex-col gap-gutter-xs text-label-sm">Modifié jusqu’au (UTC)<input className={fieldClass} type="date" name="modified_until" min="1970-01-01" max="9999-12-31"/></label>
+        <label className="flex flex-col gap-gutter-xs text-label-sm">{t.path}<input className={fieldClass} type="search" name="path" maxLength={256} placeholder={t.pathPlaceholder}/></label>
+        <label className="flex flex-col gap-gutter-xs text-label-sm">{t.extension}<input className={fieldClass} name="extension" maxLength={128} placeholder={t.extensionPlaceholder}/></label>
+        <label className="flex flex-col gap-gutter-xs text-label-sm">{t.modifiedFrom}<input className={fieldClass} type="date" name="modified_from" min="1970-01-01" max="9999-12-31"/></label>
+        <label className="flex flex-col gap-gutter-xs text-label-sm">{t.modifiedUntil}<input className={fieldClass} type="date" name="modified_until" min="1970-01-01" max="9999-12-31"/></label>
       </div>
       <div className="flex items-center justify-between flex-wrap gap-gutter-md">
-        <label className="flex items-center gap-gutter-sm text-body-sm"><input type="checkbox" name="no_extension" className="rounded border-light-outline dark:border-dark-outline text-accent"/>Sans extension uniquement</label>
-        <div className="flex gap-gutter-sm"><button type="reset" className={secondary}>Réinitialiser</button><button type="submit" className={primary}>Rechercher</button></div>
+        <label className="flex items-center gap-gutter-sm text-body-sm"><input type="checkbox" name="no_extension" className="rounded border-light-outline dark:border-dark-outline text-accent"/>{t.noExtension}</label>
+        <div className="flex gap-gutter-sm"><button type="reset" className={secondary}>{t.reset}</button><button type="submit" className={primary}>{t.search}</button></div>
       </div>
-      {filterError&&<p role="alert" className="text-light-warning dark:text-dark-warning">{filterError}</p>}
-      <p className={muted+" text-body-sm"}>Filtres combinés sur tout l’inventaire. Les dates inconnues sont exclues uniquement quand une période est renseignée.</p>
+      {filterError&&<p role="alert" className="text-light-warning dark:text-dark-warning">{t.filterError}</p>}
+      <p className={muted+" text-body-sm"}>{t.filterHelp}</p>
     </form>
     <div className={surface+" overflow-auto"}>
-      <div className="p-gutter-md flex flex-wrap items-center justify-between gap-gutter-md"><h2 ref={resultsHeading} tabIndex={-1} className="font-title text-title-md focus-visible:ring-2 focus-visible:ring-accent">{largeOnly?"Fichiers > 1 Go":"Tous les fichiers observés"} {result&&"("+result.total.toLocaleString("fr-FR")+")"}</h2><p className={muted+" text-body-sm"}>{largeOnly?"Seuil strict de 1 000 000 000 octets, tailles inconnues exclues.":"Inventaire paginé du rapport, pas l’échantillon du tableau de bord."}</p></div>
-      {error?<div role="alert" className="p-gutter-md text-light-warning dark:text-dark-warning">{error} <button type="button" className={secondary} onClick={event=>{preserveResultFocus(event.currentTarget);setRetry(r=>r+1);}}>Réessayer</button></div>:!result?<p role="status" className={muted+" p-gutter-md"}>Chargement des fichiers…</p>:<>
+      <div className="p-gutter-md flex flex-wrap items-center justify-between gap-gutter-md"><h2 ref={resultsHeading} tabIndex={-1} className="font-title text-title-md focus-visible:ring-2 focus-visible:ring-accent">{largeOnly?t.large:t.all} {result&&"("+formatDisplayNumber(result.total,locale)+")"}</h2><p className={muted+" text-body-sm"}>{largeOnly?t.largeHelp:t.allHelp}</p></div>
+      {error?<div role="alert" className="p-gutter-md text-light-warning dark:text-dark-warning">{error} <button type="button" className={secondary} onClick={event=>{preserveResultFocus(event.currentTarget);setRetry(r=>r+1);}}>{t.retry}</button></div>:!result?<p role="status" className={muted+" p-gutter-md"}>{t.loading}</p>:<>
       <table className="w-full text-left"><thead className="bg-light-surface-container-low dark:bg-dark-surface-container-low"><tr>
-        <th className="p-gutter-md" aria-sort={sort==="path-asc"?"ascending":sort==="path-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs" onClick={event=>changeSort("path",event.currentTarget)}>Fichier & chemin <ArrowDownUp className="w-4 h-4"/></button></th>
-        <th className="p-gutter-md" aria-sort={sort==="date-asc"?"ascending":sort==="date-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs" onClick={event=>changeSort("date",event.currentTarget)}>Modifié (UTC) <ArrowDownUp className="w-4 h-4"/></button></th>
-        <th className="p-gutter-md text-right" aria-sort={sort==="size-asc"?"ascending":sort==="size-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs text-accent" onClick={event=>changeSort("size",event.currentTarget)}>Taille <ArrowDownUp className="w-4 h-4"/></button></th>
+        <th className="p-gutter-md" aria-sort={sort==="path-asc"?"ascending":sort==="path-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs" onClick={event=>changeSort("path",event.currentTarget)}>{t.filePath} <ArrowDownUp className="w-4 h-4"/></button></th>
+        <th className="p-gutter-md" aria-sort={sort==="date-asc"?"ascending":sort==="date-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs" onClick={event=>changeSort("date",event.currentTarget)}>{t.modified} <ArrowDownUp className="w-4 h-4"/></button></th>
+        <th className="p-gutter-md text-right" aria-sort={sort==="size-asc"?"ascending":sort==="size-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs text-accent" onClick={event=>changeSort("size",event.currentTarget)}>{t.size} <ArrowDownUp className="w-4 h-4"/></button></th>
       </tr></thead><tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-        {result.files.map((file,rowIndex)=><tr key={file.path} className="hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high"><td className="p-gutter-md"><span className="text-body-md font-medium break-all">{file.path.split(/[\\/]/).pop()}</span><p className={"font-mono text-mono-sm break-all "+muted}>{file.path}</p>{state.fileForge.api&&report.complete&&!report.cached&&report.status==="completed"&&<button className={secondary} type="button" disabled={state.fileForge.busy} onClick={()=>void state.fileForge.choose({kind:"file_result",scan_id:report.scan_id,sort,page,large_only:largeOnly,filters:applied,row_index:rowIndex})}>Dossier dans FileForge</button>}</td><td className="p-gutter-md whitespace-nowrap font-mono text-mono-sm">{dateLabel(file.mtime)}</td><td className="p-gutter-md text-right whitespace-nowrap font-mono text-accent">{bytes(file.size)}</td></tr>)}
+        {result.files.map((file,rowIndex)=><tr key={file.path} className="hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high"><td className="p-gutter-md"><span className="text-body-md font-medium break-all">{file.path.split(/[\\/]/).pop()}</span><p className={"font-mono text-mono-sm break-all "+muted}>{file.path}</p>{state.fileForge.api&&report.complete&&!report.cached&&report.status==="completed"&&<button className={secondary} type="button" disabled={state.fileForge.busy} onClick={()=>void state.fileForge.choose({kind:"file_result",scan_id:report.scan_id,sort,page,large_only:largeOnly,filters:applied,row_index:rowIndex})}>Dossier dans FileForge</button>}</td><td className="p-gutter-md whitespace-nowrap font-mono text-mono-sm">{dateLabel(file.mtime,locale)}</td><td className="p-gutter-md text-right whitespace-nowrap font-mono text-accent">{bytes(file.size)}</td></tr>)}
       </tbody></table>
-      {result.files.length===0&&<p className={muted+" p-gutter-lg"}>Aucun fichier correspondant.</p>}
+      {result.files.length===0&&<p className={muted+" p-gutter-lg"}>{t.empty}</p>}
       <footer className="flex items-center justify-between p-gutter-md gap-gutter-md">
-        <button type="button" className={secondary} disabled={page===0} onClick={event=>{preserveResultFocus(event.currentTarget);setPage(p=>p-1);}} aria-label="Page précédente"><ChevronLeft className="w-4 h-4"/></button>
-        <span className={muted+" font-mono"}>Page {page+1} / {Math.max(1,Math.ceil(result.total/result.page_size))}</span>
-        <button type="button" className={secondary} disabled={(page+1)*result.page_size>=result.total} onClick={event=>{preserveResultFocus(event.currentTarget);setPage(p=>p+1);}} aria-label="Page suivante"><ChevronRight className="w-4 h-4"/></button>
+        <button type="button" className={secondary} disabled={page===0} onClick={event=>{preserveResultFocus(event.currentTarget);setPage(p=>p-1);}} aria-label={t.previous}><ChevronLeft className="w-4 h-4"/></button>
+        <span className={muted+" font-mono"}>{t.page} {page+1} / {Math.max(1,Math.ceil(result.total/result.page_size))}</span>
+        <button type="button" className={secondary} disabled={(page+1)*result.page_size>=result.total} onClick={event=>{preserveResultFocus(event.currentTarget);setPage(p=>p+1);}} aria-label={t.next}><ChevronRight className="w-4 h-4"/></button>
       </footer></>}
     </div>
   </section>;

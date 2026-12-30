@@ -1,0 +1,66 @@
+import {safeDisplayLocale} from "./locale";
+
+// Display only. Paths, query parameters, sort IDs and native errors remain verbatim.
+const FR=Object.freeze({
+  "unavailable": "Indisponible",
+  "running": "Analyse en cours…",
+  "noResult": "Aucun résultat disponible. Choisissez un dossier à analyser.",
+  "filters": "Filtres de recherche native",
+  "path": "Chemin ou nom",
+  "pathPlaceholder": "Ex. documents",
+  "extension": "Extension",
+  "extensionPlaceholder": "Ex. .pdf",
+  "modifiedFrom": "Modifié depuis (UTC)",
+  "modifiedUntil": "Modifié jusqu’au (UTC)",
+  "noExtension": "Sans extension uniquement",
+  "reset": "Réinitialiser",
+  "search": "Rechercher",
+  "filterError": "Vérifiez l’extension et la période de modification.",
+  "filterHelp": "Filtres combinés sur tout l’inventaire. Les dates inconnues sont exclues uniquement quand une période est renseignée.",
+  "large": "Fichiers > 1 Go",
+  "all": "Tous les fichiers observés",
+  "largeHelp": "Seuil strict de 1 000 000 000 octets, tailles inconnues exclues.",
+  "allHelp": "Inventaire paginé du rapport, pas l’échantillon du tableau de bord.",
+  "retry": "Réessayer",
+  "loading": "Chargement des fichiers…",
+  "filePath": "Fichier & chemin",
+  "modified": "Modifié (UTC)",
+  "size": "Taille",
+  "empty": "Aucun fichier correspondant.",
+  "previous": "Page précédente",
+  "page": "Page",
+  "next": "Page suivante"
+});
+const EN:Readonly<Record<keyof typeof FR,string>>=Object.freeze({
+  "unavailable": "Unavailable",
+  "running": "Scan in progress…",
+  "noResult": "No results available. Choose a folder to scan.",
+  "filters": "Native search filters",
+  "path": "Path or name",
+  "pathPlaceholder": "E.g. documents",
+  "extension": "Extension",
+  "extensionPlaceholder": "E.g. .pdf",
+  "modifiedFrom": "Modified from (UTC)",
+  "modifiedUntil": "Modified to (UTC)",
+  "noExtension": "No extension only",
+  "reset": "Reset",
+  "search": "Search",
+  "filterError": "Check the extension and modification date range.",
+  "filterHelp": "Filters are combined across the entire inventory. Unknown dates are excluded only when a date range is entered.",
+  "large": "Files > 1 GB",
+  "all": "All observed files",
+  "largeHelp": "Strict threshold of 1,000,000,000 bytes; unknown sizes excluded.",
+  "allHelp": "Paginated report inventory, not the dashboard sample.",
+  "retry": "Retry",
+  "loading": "Loading files…",
+  "filePath": "File & path",
+  "modified": "Modified (UTC)",
+  "size": "Size",
+  "empty": "No matching files.",
+  "previous": "Previous page",
+  "page": "Page",
+  "next": "Next page"
+});
+export function nativeFileTableLabels(locale:unknown):Readonly<Record<keyof typeof FR,string>>{
+  return safeDisplayLocale(locale)==="en"?EN:FR;
+}

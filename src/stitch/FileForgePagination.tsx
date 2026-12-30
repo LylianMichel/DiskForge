@@ -222,7 +222,7 @@ function ScopedPagination({catalog,rootId,mode,detailsCatalog,initialParent=null
     {mode==="native"&&edits&&page&&<FileForgeEditControls controls={edits} rootId={rootId} parent={parent?.root_id===rootId?parent:null} selected={selectedEntry}/>}
   </section>;
 }
-export function FileForgePaginationDemo() {
+export function FileForgePaginationDemo({locale=DEFAULT_LOCALE}:{locale?:DisplayLocale}={}) {
   const catalog=useMemo(()=>fixtureCatalog(),[]);
-  return <FileForgePagination catalog={catalog} rootId={FIXTURE_ROOT} mode="fixture" detailsCatalog={catalog}/>;
+  return <FileForgePagination locale={locale} catalog={catalog} rootId={FIXTURE_ROOT} mode="fixture" detailsCatalog={catalog}/>;
 }
