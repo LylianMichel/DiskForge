@@ -33,7 +33,15 @@ assert.equal(lock.packages["node_modules/tailwindcss"].version, "3.4.17");
 assert.ok(config.includes('require("@tailwindcss/forms")'));
 
 function inputClasses(source, placeholder, name) {
-  const lines = source.split("\n").filter(line => line.includes('placeholder="' + placeholder + '"'));
+  const attribute = placeholder === "Filtrer un type…"
+    ? 'placeholder={t("filterPlaceholder")}'
+    : 'placeholder="' + placeholder + '"';
+  if (placeholder === "Filtrer un type…") {
+    const dictionary = read("src/stitch/dashboardDisplayLocale.ts");
+    assert.ok(dictionary.includes('filterPlaceholder:"Filtrer un type…"'), "French placeholder must remain explicit");
+    assert.ok(dictionary.includes('filterPlaceholder:"Filter a type…"'), "English placeholder must remain explicit");
+  }
+  const lines = source.split("\n").filter(line => line.includes(attribute));
   assert.equal(lines.length, 1, placeholder);
   const input = lines[0].slice(lines[0].lastIndexOf("<input"));
   assert.ok(input.startsWith("<input"));
