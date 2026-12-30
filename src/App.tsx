@@ -60,6 +60,7 @@ export default function App({adapter}: {adapter?: NativeApi | null} = {}) {
   const [theme,setTheme] = useState(()=>readAppearance().theme);
   const [accent,setAccent]=useState<Accent>(()=>readAppearance().accent);
   const [expanded,setExpanded] = useState(true);
+  const workspaceRef=useRef<HTMLDivElement>(null);
   useEffect(()=>{const update=()=>{const next=currentRoute();if(next.kind==="legacy")setNativeStarted(true);setRoute(next);};window.addEventListener("hashchange",update);return ()=>window.removeEventListener("hashchange",update);},[]);
   useEffect(()=>{applyAppearance(theme,accent);saveAppearance(theme,accent);},[theme,accent]);
   const toggleTheme=()=>setTheme(v=>v==="dark"?"light":"dark");
@@ -72,8 +73,9 @@ export default function App({adapter}: {adapter?: NativeApi | null} = {}) {
   const transfer=nativeState.transfer;
   const syncPreview=isSyncPreviewRoute&&syncPreviewApi?<NativeSyncForgePreview api={syncPreviewApi} disabled={transfer.busy||transfer.active||transfer.cancelling||transfer.directoryBusy||transfer.syncBusy} onBusyChange={transfer.previewBusy}/>:null;
   return <TransferResolutionContext.Provider value={nativeState.transfer}><div className="min-h-screen flex w-full">
+    <button type="button" className="app-skip-control" onClick={()=>workspaceRef.current?.focus()}>Aller au contenu principal</button>
     <Sidebar operationNotifications={<OperationNotifications native={api!==null} expanded={expanded} onExpand={()=>setExpanded(true)} observation={projectOperations(nativeState)}/>} native={api!==null} page={page} expanded={expanded} toggleSidebar={()=>setExpanded(v=>!v)} appearance={{theme,accent,setTheme,setAccent}} layout="grouped" syncPreviewAvailable={syncPreviewApi!==null} futureRoute={route.kind==="unavailable"?route.entry.route:null}/>
-    <div className="app-workspace flex-1 min-w-0 flex flex-col">
+    <div ref={workspaceRef} tabIndex={-1} role="region" aria-label="Contenu principal" className="app-workspace flex-1 min-w-0 flex flex-col">
     <OnboardingHelp route={route} cap={{native:api!==null,fileForge:(typeof api?.fileForgeApi?.choose==="function"&&typeof api.fileForgeApi.list==="function")||(typeof api?.volumeBrowseApi?.options==="function"&&typeof api.volumeBrowseApi.select==="function"),syncPreview:syncPreviewApi!==null}}/>
     {route.kind==="unavailable" ? storageModuleRoute(route.entry.route)?<StorageModuleScreen route={route.entry.route} preview={syncPreview}/>:<main className="flex-1 min-w-0 p-gutter-xl">
       <section className="rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-lg">
