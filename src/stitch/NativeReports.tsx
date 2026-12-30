@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { FileJson, FileSpreadsheet, FlaskConical, RefreshCw, RotateCcw, Sun } from "lucide-react";
-import { bytes } from "./nativeApi";
+import {DEFAULT_LOCALE,type DisplayLocale} from "./locale";
+import {formatDisplayBytes,formatDisplayDateTime} from "./displayFormatting";
+import {fileForgeReadOnlyText,type FileForgeReadOnlyMessage} from "./fileForgeReadOnlyLocale";
 import type { ReportRow, ReportStatus, ReportsApi } from "./reportsApi";
 import { useView } from "./viewState";
 
@@ -24,9 +26,9 @@ function statusColor(status: ReportStatus): string {
       "text-light-error dark:text-dark-error" : "text-light-warning dark:text-dark-warning";
 }
 function reportId(id: number): string { return "RPT-" + id.toString().padStart(4, "0"); }
-function date(timestamp: number): string {
+function date(timestamp: number,locale:DisplayLocale): string {
   const d = new Date(timestamp * 1000);
-  return Number.isFinite(d.getTime()) ? d.toLocaleString("fr-FR") : "Date indisponible";
+  return Number.isFinite(d.getTime()) ? formatDisplayDateTime(d,locale)! : fileForgeReadOnlyText(locale,"Date indisponible");
 }
 
 const fixtures: ReportRow[] = [
@@ -36,7 +38,8 @@ const fixtures: ReportRow[] = [
 ];
 
 type Filter = "all" | "published" | "other";
-export function NativeReports({ api, demo = false }: { api: ReportsApi | null; demo?: boolean }) {
+export function NativeReports({ api, demo = false,locale=DEFAULT_LOCALE }: { api: ReportsApi | null; demo?: boolean;locale?:DisplayLocale }) {
+  const t=(message:FileForgeReadOnlyMessage)=>fileForgeReadOnlyText(locale,message);
   const [rows, setRows] = useState<ReportRow[] | null>(demo ? fixtures : null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [filter, setFilter] = useState<Filter>("all"), [query, setQuery] = useState("");
@@ -96,10 +99,10 @@ export function NativeReports({ api, demo = false }: { api: ReportsApi | null; d
     }
   }
 
-  return <section aria-label="Rapports et restauration" className="flex flex-col gap-gutter-lg">
+  return <section aria-label={t("Rapports et restauration")} className="flex flex-col gap-gutter-lg">
     <article className={surface + " p-gutter-md flex flex-wrap items-center justify-between gap-gutter-sm"}>
-      <div role="group" aria-label="Filtrer les rapports" className="flex flex-wrap gap-gutter-xs">
-        {([["all", "Tous (" + (rows?.length ?? "—") + ")"], ["published", "Publiés"], ["other", "Non confirmés"]] as const).map(([key, label]) =>
+      <div role="group" aria-label={t("Filtrer les rapports")} className="flex flex-wrap gap-gutter-xs">
+        {([["all", t("Tous (") + (rows?.length ?? "—") + ")"], ["published", t("Publiés")], ["other", t("Non confirmés")]] as const).map(([key, label]) =>
           <button key={key} type="button" aria-pressed={filter === key} className={filter === key ? primary : secondary} disabled={busy}
             onClick={() => { setFilter(key); setSelectedId(null); setPermission(false); }}>{label}</button>)}
       </div>
@@ -112,10 +115,10 @@ export function NativeReports({ api, demo = false }: { api: ReportsApi | null; d
         <button type="button" className={secondary} disabled={demo || !api || busy} onClick={() => { setResult(""); setError(""); setRetry(v => v + 1); }}><RefreshCw className="w-4 h-4 text-accent"/>Actualiser</button>
       </div>
     </article>
-    <p className={muted + " text-body-sm"}>{demo ? "Aperçu fictif : aucune opération réelle et aucun export." :
-      "100 copies récentes maximum. Les rapports n’incluent ni chemin, nom de fichier, empreinte SHA-256, ni erreur brute. Sélectionnez une ligne pour exporter."}</p>
-    {!api && !demo && <p role="status">Rapports natifs indisponibles.</p>}
-    {api && !demo && rows === null && !listError && <p role="status">Lecture du journal…</p>}
+    <p className={muted + " text-body-sm"}>{t(demo ? "Aperçu fictif : aucune opération réelle et aucun export." :
+      "100 copies récentes maximum. Les rapports n’incluent ni chemin, nom de fichier, empreinte SHA-256, ni erreur brute. Sélectionnez une ligne pour exporter.")}</p>
+    {!api && !demo && <p role="status">{t("Rapports natifs indisponibles.")}</p>}
+    {api && !demo && rows === null && !listError && <p role="status">{t("Lecture du journal…")}</p>}
     {listError && <p role="alert" className="text-light-error dark:text-dark-error break-all">{listError}</p>}
     {error && <p role="alert" className="text-light-error dark:text-dark-error break-all">{error}</p>}
     {result && <p role="status" className={muted}>{result}</p>}
@@ -123,31 +126,31 @@ export function NativeReports({ api, demo = false }: { api: ReportsApi | null; d
       <article className={surface + " xl:col-span-3 overflow-x-auto"}>
         <table className="w-full text-left border-collapse">
           <thead className={"bg-light-surface-container-low dark:bg-dark-surface-container-low text-label-sm uppercase " + muted}>
-            <tr>{["Rapport & date", "Opération", "Volume", "État"].map(title => <th key={title} scope="col" className="px-gutter-lg py-gutter-md">{title}</th>)}</tr>
+            <tr>{(["Rapport & date", "Opération", "Volume", "État"] as const).map(title => <th key={title} scope="col" className="px-gutter-lg py-gutter-md">{t(title)}</th>)}</tr>
           </thead>
           <tbody>{filtered.map(row => <tr key={row.id} className={"border-t border-light-outline-variant dark:border-dark-outline-variant " +
             (row.id === selectedId ? "bg-light-surface-container-high dark:bg-dark-surface-container-high" : "")} data-report-row={row.id}>
             <td className="px-gutter-lg py-gutter-md"><button type="button" className="font-mono text-accent text-body-md hover:underline" disabled={busy}
               aria-pressed={row.id === selectedId} onClick={() => select(row.id)}>{reportId(row.id)}</button>
-              <p className={muted + " text-body-sm"}>{date(row.updated_at)}</p></td>
-            <td className="px-gutter-lg py-gutter-md"><p className="font-title text-title-md">Copie locale</p><p className={muted + " text-body-sm"}>Chemins masqués</p></td>
-            <td className="px-gutter-lg py-gutter-md font-mono">{bytes(row.copied_bytes)} / {bytes(row.total_bytes)}</td>
+              <p className={muted + " text-body-sm"}>{date(row.updated_at,locale)}</p></td>
+            <td className="px-gutter-lg py-gutter-md"><p className="font-title text-title-md">{t("Copie locale")}</p><p className={muted + " text-body-sm"}>{t("Chemins masqués")}</p></td>
+            <td className="px-gutter-lg py-gutter-md font-mono">{formatDisplayBytes(row.copied_bytes,locale)} / {formatDisplayBytes(row.total_bytes,locale)}</td>
             <td className="px-gutter-lg py-gutter-md"><span className={"text-label-sm rounded-sm px-gutter-xs py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high " + statusColor(row.status)}>{labels[row.status]}</span></td>
           </tr>)}</tbody>
         </table>
-        {rows !== null && filtered.length === 0 && <p className={muted + " p-gutter-lg"}>Aucun rapport correspondant.</p>}
+        {rows !== null && filtered.length === 0 && <p className={muted + " p-gutter-lg"}>{t("Aucun rapport correspondant.")}</p>}
       </article>
       <aside className={surface + " xl:col-span-2 p-gutter-md flex flex-col gap-gutter-md"}>
         <div className="flex justify-between gap-gutter-sm items-center border-b border-light-outline-variant dark:border-dark-outline-variant pb-gutter-sm">
-          <h2 className="font-title text-title-md flex items-center gap-gutter-sm"><RotateCcw className="w-4 h-4 text-accent"/>Aperçu & restauration</h2>
+          <h2 className="font-title text-title-md flex items-center gap-gutter-sm"><RotateCcw className="w-4 h-4 text-accent"/>{t("Aperçu & restauration")}</h2>
           {selected && <span className="text-accent font-mono text-mono-sm">{reportId(selected.id)}</span>}
         </div>
-        {!selected ? <p className={muted}>Sélectionnez un rapport dans le tableau.</p> : <>
+        {!selected ? <p className={muted}>{t("Sélectionnez un rapport dans le tableau.")}</p> : <>
           <div className="bg-light-surface-container-low dark:bg-dark-surface-container-low rounded border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm">
-            <h3 className="font-title text-title-md">Copie de fichier local</h3>
+            <h3 className="font-title text-title-md">{t("Copie de fichier local")}</h3>
             <dl className="grid grid-cols-2 gap-gutter-xs text-body-sm">
-              <dt className={muted}>Volume traité</dt><dd className="font-mono text-right">{bytes(selected.copied_bytes)}</dd>
-              <dt className={muted}>État enregistré</dt><dd className={statusColor(selected.status) + " text-right"}>{labels[selected.status]}</dd>
+              <dt className={muted}>{t("Volume traité")}</dt><dd className="font-mono text-right">{formatDisplayBytes(selected.copied_bytes,locale)}</dd>
+              <dt className={muted}>{t("État enregistré")}</dt><dd className={statusColor(selected.status) + " text-right"}>{labels[selected.status]}</dd>
               <dt className={muted}>Restauration assistée</dt><dd className="text-right">{selected.restore_candidate ? "À vérifier" : "Refusée"}</dd>
             </dl>
             <div className="border-t border-light-outline-variant dark:border-dark-outline-variant pt-gutter-sm">
@@ -171,14 +174,15 @@ export function NativeReports({ api, demo = false }: { api: ReportsApi | null; d
 }
 
 /** Web preview: no native action, explicit fictional fixtures. */
-export function ReportsDemo() {
+export function ReportsDemo({locale=DEFAULT_LOCALE}:{locale?:DisplayLocale}={}) {
+  const t=(message:FileForgeReadOnlyMessage)=>fileForgeReadOnlyText(locale,message);
   const { theme, toggleTheme } = useView();
   return <div className="flex-1 flex flex-col min-w-0">
     <header className="h-14 px-gutter-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-gutter-md">
-      <div className="flex items-center gap-gutter-md"><h1 className="font-headline text-headline-md">Rapports et restauration</h1>
-        <span className={secondary + " text-label-sm"}><FlaskConical className="w-4 h-4 text-accent"/>Données fictives</span></div>
-      <button id="theme-toggle" type="button" className={secondary} onClick={toggleTheme}><Sun className="w-4 h-4 text-accent"/>{theme === "dark" ? "Mode clair" : "Mode sombre"}</button>
+      <div className="flex items-center gap-gutter-md"><h1 className="font-headline text-headline-md">{t("Rapports et restauration")}</h1>
+        <span className={secondary + " text-label-sm"}><FlaskConical className="w-4 h-4 text-accent"/>{t("Données fictives")}</span></div>
+      <button id="theme-toggle" type="button" className={secondary} onClick={toggleTheme}><Sun className="w-4 h-4 text-accent"/>{t(theme === "dark" ? "Mode clair" : "Mode sombre")}</button>
     </header>
-    <main className="p-gutter-xl"><NativeReports api={null} demo/></main>
+    <main className="p-gutter-xl"><NativeReports api={null} demo locale={locale}/></main>
   </div>;
 }
