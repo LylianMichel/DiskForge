@@ -59,10 +59,14 @@ test("Demo #673: five local previews preserve fixture identities and simulated c
     assert.equal(document.getElementById("insp-title").textContent,"UnrealEngine");
     assert.equal(document.getElementById("insp-size").textContent,"296.0 GB");
     assert.equal(document.getElementById("insp-files").textContent,"41,820 files");
-    assert.equal(document.getElementById("insp-path").textContent,blockData.path);
+    // JSX literal data-path retains two separators; the selection object contains one.
+    assert.equal(blockData.path,"C:\\\\Builds\\\\UnrealEngine");
+    const expectedPath="C:\\Builds\\UnrealEngine";
+    assert.equal(document.getElementById("insp-path").textContent,expectedPath);
     await render("Treemap","fr");
     assert.equal(block.getAttribute("aria-pressed"),"true");
     assert.deepEqual({...block.dataset},blockData);
+    assert.equal(document.getElementById("insp-path").textContent,expectedPath);
     assert.equal(document.getElementById("insp-size").textContent,"296,0 Go");
     await render("Fichiers","fr");
     const archive=document.querySelector('[data-ext-filter="archive"]');
