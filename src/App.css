@@ -17,7 +17,7 @@
 }
 :root.dark { --forge-accent: 203 180 245; --forge-accent-hover: 220 207 251; }
 @layer base {
-  body { @apply bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased; }
+  body { @apply bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased; font-variant-numeric: tabular-nums; }
   button, a, input, select, summary { @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent; }
 }
 /* The forms plugin supplies a white select by default. Scope the two-theme
