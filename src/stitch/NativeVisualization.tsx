@@ -66,16 +66,16 @@ export function NativeTreemap({report,fileForge,locale=DEFAULT_LOCALE}: {report:
   const detail=selected===null?null:blocks[selected];
   if (!report || report.status==="running") return <section lang={safeDisplayLocale(locale)} className={surface+" p-gutter-xl min-h-64 flex flex-col gap-gutter-md items-center justify-center text-center"}><FolderTree className="w-10 h-10 text-accent"/><h2 className="font-headline text-headline-md">{report?t("running"):t("noFolder")}</h2><p className={muted}>{t("chooseFolder")}</p></section>;
   if (!report.visualization) return <section lang={safeDisplayLocale(locale)} role="status" className={surface+" p-gutter-xl"}>{t("missingTreemap")}</section>;
-  return <section lang={safeDisplayLocale(locale)} className="flex flex-col gap-gutter-lg">
+  return <section lang={safeDisplayLocale(locale)} className="flex min-w-0 flex-col gap-gutter-md">
     <TerminalNotice report={report} locale={locale}/>
     <div className={surface+" flex items-center justify-between flex-wrap gap-gutter-md px-gutter-lg py-gutter-sm"}>
       <span className="font-mono break-all text-accent">{report.root}</span>
-      <div role="group" aria-label={t("groupMode")} className="flex gap-gutter-sm">
+      <div role="group" aria-label={t("groupMode")} className="flex flex-wrap gap-gutter-sm">
         {([["folders","folders"],["types","types"]] as const).map(([id,label])=><button type="button" key={id} aria-pressed={mode===id} className={mode===id?primary:secondary} onClick={()=>{setMode(id);setSelection(null);}}>{t(label)}</button>)}
       </div>
     </div>
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg">
-      <div className={surface+" lg:col-span-8 p-gutter-md flex flex-col gap-gutter-sm"}>
+      <div className={surface+" min-w-0 lg:col-span-8 p-gutter-md flex flex-col gap-gutter-sm"}>
         <div className="relative min-h-80 h-96 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low overflow-hidden" aria-label={t("knownSizeMap")}>
           {rectangles.map(({block,index,x,y,w,h})=><button key={index} type="button" data-native-block={index} aria-pressed={selected===index} aria-label={block.label+" : "+bytes(block.logical_bytes)} className={"absolute border rounded-sm overflow-hidden p-gutter-sm text-left flex flex-col justify-between hover:border-accent focus-visible:ring-2 focus-visible:ring-accent "+storageTone(index)+" "+(selected===index?"border-accent ring-2 ring-accent":"border-light-outline-variant dark:border-dark-outline-variant")} style={{left:x+"%",top:y+"%",width:w+"%",height:h+"%"}} onClick={()=>setSelection({report,index})}>
             <span className="font-title text-title-md truncate w-full">{block.label}</span><span className="font-mono text-mono-sm whitespace-nowrap">{bytes(block.logical_bytes)}</span>
@@ -84,7 +84,7 @@ export function NativeTreemap({report,fileForge,locale=DEFAULT_LOCALE}: {report:
         </div>
         <p className={muted+" text-body-sm"}>{t("proportional")}</p>
       </div>
-      <aside className={surface+" lg:col-span-4 p-gutter-lg flex flex-col gap-gutter-lg"}>
+      <aside className={surface+" min-w-0 lg:col-span-4 p-gutter-md flex flex-col gap-gutter-md"}>
         <header className="flex items-center justify-between border-b border-light-outline-variant dark:border-dark-outline-variant pb-gutter-md"><span className={"uppercase text-label-sm "+muted}>{t("inspector")}</span><Crosshair className="w-4 h-4 text-accent"/></header>
         {detail?<><h2 className="font-headline text-headline-md break-words">{detail.label}</h2><p className={"font-mono break-all "+muted}>{detail.path??t("fileGroup")}</p><dl className="grid grid-cols-2 gap-gutter-md">
           <div className={surface+" p-gutter-sm"}><dt className={muted}>{t("logicalSize")}</dt><dd className="font-mono text-accent">{bytes(detail.logical_bytes)}</dd></div>
@@ -93,8 +93,8 @@ export function NativeTreemap({report,fileForge,locale=DEFAULT_LOCALE}: {report:
         </dl>{fileForge?.api&&mode==="folders"&&detail.path!==null&&selected!==null&&report.complete&&!report.cached&&report.status==="completed"&&<button className={secondary} disabled={fileForge.busy} type="button" onClick={()=>void fileForge.choose({kind:"treemap",scan_id:report.scan_id,block_index:selected})}>{t("openFileForge")}</button>}</>:<p className={muted}>{t("selectBlock")}</p>}
       </aside>
     </div>
-    <div className={surface+" overflow-auto"}><table className="w-full text-left text-body-sm"><thead><tr><th className="p-gutter-md">{t("group")}</th><th className="p-gutter-md">{t("files")}</th><th className="p-gutter-md">{t("logicalSize")}</th></tr></thead><tbody>
-      {blocks.map((b,index)=><tr key={index} className="border-t border-light-outline-variant dark:border-dark-outline-variant"><td className="p-gutter-md"><button type="button" className="text-accent hover:underline text-left" onClick={()=>setSelection({report,index})}>{b.label}</button></td><td className="p-gutter-md font-mono">{b.file_count}</td><td className="p-gutter-md font-mono">{bytes(b.logical_bytes)}</td></tr>)}
+    <div className={surface+" overflow-auto"}><table className="w-full text-left text-body-sm"><thead><tr><th className="p-gutter-md">{t("group")}</th><th className="px-gutter-md py-gutter-sm text-right">{t("files")}</th><th className="px-gutter-md py-gutter-sm text-right">{t("logicalSize")}</th></tr></thead><tbody>
+      {blocks.map((b,index)=><tr key={index} className="border-t border-light-outline-variant dark:border-dark-outline-variant"><td className="p-gutter-md"><button type="button" className="text-accent hover:underline text-left" onClick={()=>setSelection({report,index})}>{b.label}</button></td><td className="px-gutter-md py-gutter-sm text-right font-mono tabular-nums">{b.file_count}</td><td className="px-gutter-md py-gutter-sm text-right font-mono tabular-nums whitespace-nowrap">{bytes(b.logical_bytes)}</td></tr>)}
     </tbody></table>{blocks.length===0&&<p className={muted+" p-gutter-md"}>{t("noGroup")}</p>}</div>
   </section>;
 }
@@ -161,7 +161,7 @@ export function NativeFileTable({state,largeOnly=false,locale=DEFAULT_LOCALE}: {
     setApplied({extension:extension||undefined,no_extension:noExtension||undefined,path_contains:path||undefined,modified_from:start,modified_before:before});
   };
   if(!report||!ready) return <section lang={safeDisplayLocale(locale)} className={surface+" p-gutter-xl"}>{report?.status==="running"?t.running:t.noResult}</section>;
-  return <section lang={safeDisplayLocale(locale)} className="flex flex-col gap-gutter-lg">
+  return <section lang={safeDisplayLocale(locale)} className="flex min-w-0 flex-col gap-gutter-md">
     <TerminalNotice report={report} locale={locale}/>
     <form aria-label={t.filters} onSubmit={applyFilters} onReset={()=>{setFilterError("");setPage(0);setApplied({});}} className={surface+" p-gutter-md flex flex-col gap-gutter-md"}>
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-gutter-md">
@@ -172,7 +172,7 @@ export function NativeFileTable({state,largeOnly=false,locale=DEFAULT_LOCALE}: {
       </div>
       <div className="flex items-center justify-between flex-wrap gap-gutter-md">
         <label className="flex items-center gap-gutter-sm text-body-sm"><input type="checkbox" name="no_extension" className="rounded border-light-outline dark:border-dark-outline text-accent"/>{t.noExtension}</label>
-        <div className="flex gap-gutter-sm"><button type="reset" className={secondary}>{t.reset}</button><button type="submit" className={primary}>{t.search}</button></div>
+        <div className="flex flex-wrap gap-gutter-sm"><button type="reset" className={secondary}>{t.reset}</button><button type="submit" className={primary}>{t.search}</button></div>
       </div>
       {filterError&&<p role="alert" className="text-light-warning dark:text-dark-warning">{t.filterError}</p>}
       <p className={muted+" text-body-sm"}>{t.filterHelp}</p>
@@ -180,15 +180,15 @@ export function NativeFileTable({state,largeOnly=false,locale=DEFAULT_LOCALE}: {
     <div className={surface+" overflow-auto"}>
       <div className="p-gutter-md flex flex-wrap items-center justify-between gap-gutter-md"><h2 ref={resultsHeading} tabIndex={-1} className="font-title text-title-md focus-visible:ring-2 focus-visible:ring-accent">{largeOnly?t.large:t.all} {result&&"("+formatDisplayNumber(result.total,locale)+")"}</h2><p className={muted+" text-body-sm"}>{largeOnly?t.largeHelp:t.allHelp}</p></div>
       {error?<div role="alert" className="p-gutter-md text-light-warning dark:text-dark-warning">{error} <button type="button" className={secondary} onClick={event=>{preserveResultFocus(event.currentTarget);setRetry(r=>r+1);}}>{t.retry}</button></div>:!result?<p role="status" className={muted+" p-gutter-md"}>{t.loading}</p>:<>
-      <table className="w-full text-left"><thead className="bg-light-surface-container-low dark:bg-dark-surface-container-low"><tr>
+      <table className="w-full min-w-[34rem] text-left"><thead className="bg-light-surface-container-low dark:bg-dark-surface-container-low"><tr>
         <th className="p-gutter-md" aria-sort={sort==="path-asc"?"ascending":sort==="path-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs" onClick={event=>changeSort("path",event.currentTarget)}>{t.filePath} <ArrowDownUp className="w-4 h-4"/></button></th>
         <th className="p-gutter-md" aria-sort={sort==="date-asc"?"ascending":sort==="date-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs" onClick={event=>changeSort("date",event.currentTarget)}>{t.modified} <ArrowDownUp className="w-4 h-4"/></button></th>
         <th className="p-gutter-md text-right" aria-sort={sort==="size-asc"?"ascending":sort==="size-desc"?"descending":"none"}><button type="button" className="inline-flex items-center gap-gutter-xs text-accent" onClick={event=>changeSort("size",event.currentTarget)}>{t.size} <ArrowDownUp className="w-4 h-4"/></button></th>
       </tr></thead><tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-        {result.files.map((file,rowIndex)=><tr key={file.path} className="hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high"><td className="p-gutter-md"><span className="text-body-md font-medium break-all">{file.path.split(/[\\/]/).pop()}</span><p className={"font-mono text-mono-sm break-all "+muted}>{file.path}</p>{state.fileForge.api&&report.complete&&!report.cached&&report.status==="completed"&&<button className={secondary} type="button" disabled={state.fileForge.busy} onClick={()=>void state.fileForge.choose({kind:"file_result",scan_id:report.scan_id,sort,page,large_only:largeOnly,filters:applied,row_index:rowIndex})}>Dossier dans FileForge</button>}</td><td className="p-gutter-md whitespace-nowrap font-mono text-mono-sm">{dateLabel(file.mtime,locale)}</td><td className="p-gutter-md text-right whitespace-nowrap font-mono text-accent">{bytes(file.size)}</td></tr>)}
+        {result.files.map((file,rowIndex)=><tr key={file.path} className="hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high"><td className="p-gutter-md"><span className="text-body-md font-medium break-all">{file.path.split(/[\\/]/).pop()}</span><p className={"font-mono text-mono-sm break-all "+muted}>{file.path}</p>{state.fileForge.api&&report.complete&&!report.cached&&report.status==="completed"&&<button className={secondary} type="button" disabled={state.fileForge.busy} onClick={()=>void state.fileForge.choose({kind:"file_result",scan_id:report.scan_id,sort,page,large_only:largeOnly,filters:applied,row_index:rowIndex})}>Dossier dans FileForge</button>}</td><td className="p-gutter-md whitespace-nowrap font-mono text-mono-sm">{dateLabel(file.mtime,locale)}</td><td className="p-gutter-md text-right whitespace-nowrap font-mono tabular-nums font-semibold">{bytes(file.size)}</td></tr>)}
       </tbody></table>
       {result.files.length===0&&<p className={muted+" p-gutter-lg"}>{t.empty}</p>}
-      <footer className="flex items-center justify-between p-gutter-md gap-gutter-md">
+      <footer className="flex flex-wrap items-center justify-between p-gutter-md gap-gutter-sm">
         <button type="button" className={secondary} disabled={page===0} onClick={event=>{preserveResultFocus(event.currentTarget);setPage(p=>p-1);}} aria-label={t.previous}><ChevronLeft className="w-4 h-4"/></button>
         <span className={muted+" font-mono"}>{t.page} {page+1} / {Math.max(1,Math.ceil(result.total/result.page_size))}</span>
         <button type="button" className={secondary} disabled={(page+1)*result.page_size>=result.total} onClick={event=>{preserveResultFocus(event.currentTarget);setPage(p=>p+1);}} aria-label={t.next}><ChevronRight className="w-4 h-4"/></button>
