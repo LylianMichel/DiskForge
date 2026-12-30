@@ -1,3 +1,6 @@
+import {DEFAULT_LOCALE,type DisplayLocale} from "./locale";
+import {formatDisplayBytes,formatDisplayNumber} from "./displayFormatting";
+import {nativeCapacityLabels} from "./nativeCapacityLocale";
 import {StorageTypeLibrary} from "./StorageTypeLibrary";
 import {StorageDashboardPanels} from "./StorageDashboardPanels";
 import {DashboardObservationTime,DashboardReportTime} from "./DashboardObservationTime";
@@ -69,7 +72,9 @@ function ScanPanel({state,explorer}:{state:NativeState;explorer:boolean}) {
     </>}
   </section>;
 }
-function VolumeCard({volume}:{volume:NativeVolume}) {
+export function VolumeCard({volume,locale=DEFAULT_LOCALE}:{volume:NativeVolume;locale?:DisplayLocale}) {
+  const t=nativeCapacityLabels(locale);
+  const bytes=(value:number|null)=>formatDisplayBytes(value,locale);
   const total=volume.total_bytes,free=volume.free_bytes;
   const used=total!==null&&free!==null&&total>=free&&free>=0?total-free:null;
   const percent=total!==null&&total>0&&used!==null?used/total*100:null;
@@ -77,36 +82,39 @@ function VolumeCard({volume}:{volume:NativeVolume}) {
     <header className="flex items-start justify-between gap-gutter-md">
       <div className="flex items-center gap-gutter-md">
         <span className="w-10 h-10 rounded bg-light-primary-container dark:bg-dark-primary-container text-accent flex items-center justify-center font-mono font-bold"><HardDrive className="w-5 h-5" aria-hidden="true"/></span>
-        <div className="min-w-0"><h2 className="font-title text-title-md break-all">{volume.name||volume.root}</h2><p className={mono+" "+muted+" break-all"}>{volume.root} • {volume.filesystem??"Système de fichiers inconnu"} • {volume.kind??"Support SSD/HDD non identifié"}</p></div>
+        <div className="min-w-0"><h2 className="font-title text-title-md break-all">{volume.name||volume.root}</h2><p className={mono+" "+muted+" break-all"}>{volume.root} • {volume.filesystem??t.unknownFilesystem} • {volume.kind??t.unknownMedium}</p></div>
       </div>
-      {percent!==null&&<span className={"px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-label-sm "+(percent>80?"text-light-warning dark:text-dark-warning":"text-light-success dark:text-dark-success")}>{percent.toLocaleString("fr-FR",{maximumFractionDigits:1})} %</span>}
+      {percent!==null&&<span className={"px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-label-sm "+(percent>80?"text-light-warning dark:text-dark-warning":"text-light-success dark:text-dark-success")}>{formatDisplayNumber(percent,locale,{maximumFractionDigits:1})} %</span>}
     </header>
     <div className="flex flex-col gap-gutter-sm">
-      <div className={"flex justify-between gap-gutter-md "+mono}><span>{used===null?"Utilisation indisponible":bytes(used)+" utilisés"}</span><span>{free===null?"Libre : indisponible":bytes(free)+" libres"} / {bytes(total)}</span></div>
-      {percent!==null&&<div className="w-full h-2.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden" role="progressbar" aria-label="Occupation du volume" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}><div className="h-full bg-accent" style={{width:percent+"%"}}/></div>}
-      <p className={mono+" "+muted}>{volume.removable===null?"Type de lecteur inconnu":volume.removable?"Lecteur amovible":"Lecteur fixe (non amovible)"}</p>
+      <div className={"flex justify-between gap-gutter-md "+mono}><span>{used===null?t.usageUnavailable:bytes(used)+t.usedSuffix}</span><span>{free===null?t.freeUnavailable:bytes(free)+t.freeSuffix} / {bytes(total)}</span></div>
+      {percent!==null&&<div className="w-full h-2.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden" role="progressbar" aria-label={t.occupancy} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}><div className="h-full bg-accent" style={{width:percent+"%"}}/></div>}
+      <p className={mono+" "+muted}>{volume.removable===null?t.unknownDrive:volume.removable?t.removable:t.fixed}</p>
     </div>
-    <footer className={"flex items-center justify-between gap-gutter-md pt-gutter-md border-t border-light-outline-variant dark:border-dark-outline-variant text-label-sm "+muted}>SMART non disponible <a href="#/explorateur" className={secondary}>Ouvrir l’explorateur</a></footer>
+    <footer className={"flex items-center justify-between gap-gutter-md pt-gutter-md border-t border-light-outline-variant dark:border-dark-outline-variant text-label-sm "+muted}>{t.smartUnavailable} <a href="#/explorateur" className={secondary}>{t.openExplorer}</a></footer>
   </article>;
 }
-function DrivePanel({state}:{state:NativeState}) {
+export function DrivePanel({state,locale=DEFAULT_LOCALE}:{state:NativeState;locale?:DisplayLocale}) {
+  const t=nativeCapacityLabels(locale);
   const [filter,setFilter]=useState("all");
   const volumes=state.volumes??[];
-  const filters=[["all","Tous"],["fixed","Non amovibles"],["removable","Amovibles"],["unknown","Amovibilité inconnue"]] as const;
+  const filters=[["all",t.all],["fixed",t.nonRemovable],["removable",t.removableFilter],["unknown",t.unknownRemovability]] as const;
   const matches=(volume:NativeVolume,key:string)=>key==="all"||(key==="fixed"&&volume.removable===false)||(key==="removable"&&volume.removable===true)||(key==="unknown"&&volume.removable===null);
   const shown=volumes.filter(volume=>matches(volume,filter));
   return <>
     <div className="flex flex-wrap items-center justify-between gap-gutter-md">
-      <div className="flex flex-wrap gap-gutter-sm" role="group" aria-label="Filtrer les volumes natifs">{filters.map(([id,label])=><button type="button" key={id} aria-pressed={filter===id} className={filter===id?button:secondary} onClick={()=>setFilter(id)}>{label} ({state.volumes===null?"—":volumes.filter(v=>matches(v,id)).length})</button>)}</div>
-      <span className={"text-label-sm "+muted}>Inventaire local • SMART non disponible</span>
+      <div className="flex flex-wrap gap-gutter-sm" role="group" aria-label={t.filters}>{filters.map(([id,label])=><button type="button" key={id} aria-pressed={filter===id} className={filter===id?button:secondary} onClick={()=>setFilter(id)}>{label} ({state.volumes===null?"—":volumes.filter(v=>matches(v,id)).length})</button>)}</div>
+      <span className={"text-label-sm "+muted}>{t.localInventory}</span>
     </div>
-    {state.volumeLoading&&<p role="status" className={mono+" "+muted}>Lecture des volumes…</p>}
+    {state.volumeLoading&&<p role="status" className={mono+" "+muted}>{t.loading}</p>}
     {state.volumeError&&<StatusError message={state.volumeError}/>}
-    {!state.volumeLoading&&!state.volumeError&&state.volumes!==null&&shown.length===0&&<p className={surface+" p-gutter-lg text-body-md "+muted}>{volumes.length===0?"Aucun volume détecté.":"Aucun volume correspondant au filtre."}</p>}
-    {!state.volumeError&&<section className="grid grid-cols-1 lg:grid-cols-2 gap-gutter-lg items-stretch">{shown.map(volume=><VolumeCard key={volume.id} volume={volume}/>)}</section>}
+    {!state.volumeLoading&&!state.volumeError&&state.volumes!==null&&shown.length===0&&<p className={surface+" p-gutter-lg text-body-md "+muted}>{volumes.length===0?t.none:t.noMatch}</p>}
+    {!state.volumeError&&<section className="grid grid-cols-1 lg:grid-cols-2 gap-gutter-lg items-stretch">{shown.map(volume=><VolumeCard key={volume.id} volume={volume} locale={locale}/>)}</section>}
   </>;
 }
-function Capacity({state}:{state:NativeState}) {
+export function Capacity({state,locale=DEFAULT_LOCALE}:{state:NativeState;locale?:DisplayLocale}) {
+  const t=nativeCapacityLabels(locale);
+  const bytes=(value:number|null)=>formatDisplayBytes(value,locale);
   const vols=state.volumes;
   const sum=(field:"total_bytes"|"free_bytes")=>{
     if(!vols?.length||!vols.every(v=>Number.isSafeInteger(v[field])&&v[field]!>=0))return null;
@@ -116,16 +124,16 @@ function Capacity({state}:{state:NativeState}) {
   const total=sum("total_bytes"),free=sum("free_bytes");
   const occupied=total!==null&&free!==null&&total>=free?total-free:null;
   const duplicateMeasured=!!(state.duplicate?.complete&&state.duplicate.scan_id===state.report?.scan_id&&state.duplicate.status==="completed");
-  const volumeDate=<DashboardObservationTime label="Inventaire reçu" value={vols===null?null:state.volumeReceivedAt}/>;
+  const volumeDate=<DashboardObservationTime locale={locale} label={t.received} value={vols===null?null:state.volumeReceivedAt}/>;
   const cards=[
-    {label:"Capacité totale",value:bytes(total),time:volumeDate},
-    {label:"Espace occupé",value:bytes(occupied),time:volumeDate},
-    {label:"Espace libre",value:bytes(free),time:volumeDate},
-    {label:"Volumes détectés",value:vols===null?"Non mesuré":String(vols.length),time:volumeDate},
-    {label:"Fichiers analysés",value:state.report===null?"Non mesuré":state.report.file_count.toLocaleString("fr-FR"),time:<DashboardReportTime report={state.report} receivedAt={state.reportReceivedAt}/>},
-    {label:"Groupes de doublons",value:duplicateMeasured?state.duplicate!.group_count.toLocaleString("fr-FR"):"Non mesuré",time:<DashboardObservationTime label="Vérification reçue" value={duplicateMeasured?state.duplicateReceivedAt:null}/>}
+    {key:nativeCapacityLabels("fr").total,label:t.total,value:bytes(total),time:volumeDate},
+    {key:nativeCapacityLabels("fr").occupied,label:t.occupied,value:bytes(occupied),time:volumeDate},
+    {key:nativeCapacityLabels("fr").free,label:t.free,value:bytes(free),time:volumeDate},
+    {key:nativeCapacityLabels("fr").detected,label:t.detected,value:vols===null?t.unmeasured:String(vols.length),time:volumeDate},
+    {key:nativeCapacityLabels("fr").scanned,label:t.scanned,value:state.report===null?t.unmeasured:formatDisplayNumber(state.report.file_count,locale),time:<DashboardReportTime locale={locale} report={state.report} receivedAt={state.reportReceivedAt}/>},
+    {key:nativeCapacityLabels("fr").duplicateGroups,label:t.duplicateGroups,value:duplicateMeasured?formatDisplayNumber(state.duplicate!.group_count,locale):t.unmeasured,time:<DashboardObservationTime locale={locale} label={t.verification} value={duplicateMeasured?state.duplicateReceivedAt:null}/>}
   ];
-  return <section aria-label="Synthèse des capacités" className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-gutter-md">{cards.map(({label,value,time})=><article key={label} className={surface+" p-gutter-md flex flex-col gap-gutter-sm"}><div className="flex items-center justify-between gap-gutter-xs"><span className={"uppercase text-label-sm "+muted}>{label}</span><Database className="w-4 h-4 text-accent" aria-hidden="true"/></div><p className="font-display text-headline-lg tabular-nums break-words">{value}</p>{time}</article>)}</section>;
+  return <section aria-label={t.summary} className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-gutter-md">{cards.map(({key,label,value,time})=><article key={key} className={surface+" p-gutter-md flex flex-col gap-gutter-sm"}><div className="flex items-center justify-between gap-gutter-xs"><span className={"uppercase text-label-sm "+muted}>{label}</span><Database className="w-4 h-4 text-accent" aria-hidden="true"/></div><p className="font-display text-headline-lg tabular-nums break-words">{value}</p>{time}</article>)}</section>;
 }
 export function scanAge(timestamp:number|null|undefined,now:number):string {
   if(timestamp===null||timestamp===undefined||!Number.isFinite(timestamp))return "Date inconnue";
@@ -162,7 +170,7 @@ function CachePanel({state}:{state:NativeState}) {
     {state.cacheError&&<StatusError message={state.cacheError}/>}
   </section>;
 }
-export function NativeScreen({page,theme,toggleTheme,state}:{page:Page;theme:Theme;toggleTheme:()=>void;state:NativeState}) {
+export function NativeScreen({page,theme,toggleTheme,state,locale=DEFAULT_LOCALE}:{page:Page;theme:Theme;toggleTheme:()=>void;state:NativeState;locale?:DisplayLocale}) {
   const scanSupported=page==="dashboard"||page==="disques"||page==="explorateur"||page==="treemap"||page==="fichiers-volumineux"||page==="doublons";
   const supported=scanSupported||page==="transfert"||page==="historique"||page==="jeux"||page==="rapports";
   return <div className="flex-1 flex flex-col min-w-0">
@@ -180,8 +188,8 @@ export function NativeScreen({page,theme,toggleTheme,state}:{page:Page;theme:The
       {(page==="treemap"||page==="fichiers-volumineux")&&state.pollError&&<button type="button" className={secondary+" self-start"} onClick={state.retryScan}>Actualiser le rapport</button>}
       {(page==="treemap"||page==="fichiers-volumineux")&&state.active&&!state.report&&<p role="status" className={muted}>Analyse démarrée…</p>}
       {page!=="explorateur"&&state.fileForge.error&&<p role="alert" className="text-light-error dark:text-dark-error">{state.fileForge.error}</p>}
-      {page==="dashboard"&&<>{state.volumeError&&<StatusError message={state.volumeError}/>}<StorageDashboardPanels state={state} capacity={<Capacity state={state}/>} volumeCards={(state.volumes??[]).slice(0,6).map(volume=><VolumeCard key={volume.id} volume={volume}/>)}/><ScanPanel state={state} explorer={false}/></>}
-      {page==="disques"&&<><NativeVolumeBrowser session={state.volumeBrowser} choose={state.chooseVolume} blocked={state.active||state.choosing||state.duplicateBusy||state.cacheBusy||state.fileForge.busy} showCatalog={false}/><DrivePanel state={state}/></>}
+      {page==="dashboard"&&<>{state.volumeError&&<StatusError message={state.volumeError}/>}<StorageDashboardPanels locale={locale} state={state} capacity={<Capacity state={state} locale={locale}/>} volumeCards={(state.volumes??[]).slice(0,6).map(volume=><VolumeCard key={volume.id} volume={volume} locale={locale}/>)}/><ScanPanel state={state} explorer={false}/></>}
+      {page==="disques"&&<><NativeVolumeBrowser session={state.volumeBrowser} choose={state.chooseVolume} blocked={state.active||state.choosing||state.duplicateBusy||state.cacheBusy||state.fileForge.busy} showCatalog={false}/><DrivePanel state={state} locale={locale}/></>}
       {page==="explorateur"&&<><NativeVolumeBrowser session={state.volumeBrowser} choose={state.chooseVolume} blocked={state.active||state.choosing||state.duplicateBusy||state.cacheBusy||state.fileForge.busy} showCatalog copyIntentAvailable={Boolean(state.fileForge.api&&state.transfer.available)}/>
       {state.fileForge.selection&&!state.fileForge.busy&&state.transferApi?.fileForgeSearchApi&&typeof state.transferApi.fileForgeSearchApi==="object"&&<NativeFileForgeSearch key={state.fileForge.selection.root_id} api={state.transferApi.fileForgeSearchApi} rootId={state.fileForge.selection.root_id} report={state.report}/>}
       <NativeFileForge session={state.fileForge} copyIntentAvailable={Boolean(state.fileForge.api&&state.transfer.available)}/>{state.fileForge.api&&state.transfer.available&&<NativeTransferCopyPanel transfer={state.transfer} origin="fileforge" blocked={state.fileForge.busy||state.choosing}/>}<StorageTypeLibrary report={state.report}/><ScanPanel state={state} explorer/><NativeFileTable key={state.report?.scan_id??0} state={state}/></>}
