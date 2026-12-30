@@ -14,7 +14,7 @@ import { NativeReports } from "./NativeReports";
 import { NativeFileForgeSearch } from "./NativeFileForgeSearch";
 import { useEffect, useState } from "react";
 import { AlertOctagon, Database, Clock, Save, Trash2, FolderOpen, HardDrive, RefreshCw, ScanLine, Sun } from "lucide-react";
-import { bytes, type NativeVolume } from "./nativeApi";
+import type { NativeVolume } from "./nativeApi";
 import type { NativeState } from "./useNative";
 import { NativeFileTable, NativeTreemap } from "./NativeVisualization";
 import { NativeDuplicates } from "./NativeDuplicates";
