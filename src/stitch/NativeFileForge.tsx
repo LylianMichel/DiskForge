@@ -171,7 +171,7 @@ export function NativeFileForge({session,copyIntentAvailable=false,locale=DEFAUL
         <p className={muted+" text-body-sm"}>Les pages sont des observations de la session ; choisissez de nouveau la racine pour actualiser. Aucun index cache n’accorde d’accès.</p>
       </div>
       <div className="flex gap-gutter-xs flex-wrap">
-        <button type="button" className={button} disabled={session.busy} onClick={()=>void session.choose()}><FolderOpen className="w-4 h-4"/>Choisir la racine FileForge</button>
+        <button type="button" className={button+(!session.selection?" font-semibold bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container":"")} disabled={session.busy} onClick={()=>void session.choose()}><FolderOpen className="w-4 h-4"/>Choisir la racine FileForge</button>
         {session.selection&&<button type="button" className={button} disabled={session.busy} onClick={()=>void session.close()}>Fermer la racine FileForge</button>}
       </div>
     </header>
