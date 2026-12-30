@@ -19,6 +19,18 @@ SyncForge and HomeCloud are deferred to later releases. LAN and remote sharing a
 
 **Technical version: 0.1.0. The current candidate is not approved for distribution.** The planned target is Windows 11, x64 and ARM64. Successful CI runs and synthetic test fixtures are not a clean installation, a complete native user journey or a signed public release. See the [release checklist and historical evidence (French)](docs/versioning-release-v1.md) and [technical details (French)](README.md#état-de-développement-et-preuves-historiques).
 
+**Development checkpoint, 30 December 2026:** a redesigned multicolour
+interface, softer light theme, NSIS setup artwork and keyboard shortcut to
+the main content have been integrated. Individual FR/EN components and
+fictional user journeys are present, but the application remains French by
+default: no global language selector or complete native-window translation
+is available. [General CI run 52756926930](https://github.com/LylianMichel/DiskForge/actions/runs/52756926930)
+passed both Linux and Windows ARM64 jobs for exact development commit
+`a5b537de422f07267ae64c7aeb9948fdfce3258c` (Tauri build without installer).
+This is not validation of new x64/ARM64 installers, visual acceptance or
+code signing. See the [changelog (French)](CHANGELOG.md) and
+[historical installation evidence (French)](docs/versioning-release-v1.md).
+
 ## Installation and manual updates
 
 These instructions apply **only after an approved installer is published**; no current public download or final installer is recommended here.
