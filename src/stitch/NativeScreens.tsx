@@ -1,7 +1,8 @@
-import {DEFAULT_LOCALE,type DisplayLocale} from "./locale";
+import {DEFAULT_LOCALE,safeDisplayLocale,type DisplayLocale} from "./locale";
 import {formatDisplayBytes,formatDisplayNumber} from "./displayFormatting";
 import {nativeScreenLabels} from "./nativeScreenLocale";
 import {nativeCapacityLabels} from "./nativeCapacityLocale";
+import {nativeScanLabels} from "./nativeScanLocale";
 import {StorageTypeLibrary} from "./StorageTypeLibrary";
 import {StorageDashboardPanels} from "./StorageDashboardPanels";
 import {DashboardObservationTime,DashboardReportTime} from "./DashboardObservationTime";
@@ -24,49 +25,49 @@ const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 const mono="font-mono text-mono-sm tabular-nums";
 const button="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-lg disabled:opacity-40";
 const secondary="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-label-lg disabled:opacity-40";
-const states={running:"Analyse en cours",completed:"Analyse terminée",cancelled:"Analyse annulée",failed:"Analyse échouée"};
-function StatusError({message}:{message:string}) {
-  return <div role="alert" className="flex items-start gap-gutter-md rounded-md bg-light-error-container dark:bg-dark-error-container border border-light-error dark:border-dark-error p-gutter-lg text-light-on-error-container dark:text-dark-on-error-container"><AlertOctagon className="w-5 h-5 shrink-0" aria-hidden="true"/><div><h2 className="font-title text-title-md">Erreur native</h2><p className="text-body-sm break-all">{message}</p></div></div>;
+function StatusError({message,locale=DEFAULT_LOCALE}:{message:string;locale?:DisplayLocale}) {
+  return <div role="alert" className="flex items-start gap-gutter-md rounded-md bg-light-error-container dark:bg-dark-error-container border border-light-error dark:border-dark-error p-gutter-lg text-light-on-error-container dark:text-dark-on-error-container"><AlertOctagon className="w-5 h-5 shrink-0" aria-hidden="true"/><div><h2 className="font-title text-title-md">{nativeScanLabels(locale).error}</h2><p className="text-body-sm break-all">{message}</p></div></div>;
 }
-function ScanPanel({state,explorer}:{state:NativeState;explorer:boolean}) {
+export function ScanPanel({state,explorer,locale=DEFAULT_LOCALE}:{state:NativeState;explorer:boolean;locale?:DisplayLocale}) {
+  const t=nativeScanLabels(locale);
   const {scan,report,choosing,cancelling,active,scanError,pollError,choose,cancel,retryScan}=state;
   const filtered=report?.entries??[];
-  return <section aria-label="Analyse native" className={surface+" p-gutter-lg flex flex-col gap-gutter-lg"}>
+  return <section lang={safeDisplayLocale(locale)} aria-label={t.aria} className={surface+" p-gutter-lg flex flex-col gap-gutter-lg"}>
     <header className="flex items-center justify-between gap-gutter-md flex-wrap">
       <div>
-        <h2 className="font-headline text-headline-md">Analyse des fichiers</h2>
-        <p className={"text-body-sm "+muted}>Lecture seule. Sélectionnez le dossier à analyser.</p>
+        <h2 className="font-headline text-headline-md">{t.title}</h2>
+        <p className={"text-body-sm "+muted}>{t.readOnly}</p>
       </div>
       <div className="flex gap-gutter-sm">
-        <button type="button" className={button} disabled={choosing||active||state.cacheBusy||state.duplicateBusy||state.fileForge.busy} onClick={()=>void choose()}><FolderOpen className="w-4 h-4" aria-hidden="true"/>{choosing?"Sélection en cours…":"Choisir un dossier"}</button>
-        {active&&<button type="button" className={secondary} disabled={cancelling} onClick={()=>void cancel()}>{cancelling?"Annulation…":"Annuler l’analyse"}</button>}
+        <button type="button" className={button} disabled={choosing||active||state.cacheBusy||state.duplicateBusy||state.fileForge.busy} onClick={()=>void choose()}><FolderOpen className="w-4 h-4" aria-hidden="true"/>{choosing?t.selecting:t.choose}</button>
+        {active&&<button type="button" className={secondary} disabled={cancelling} onClick={()=>void cancel()}>{cancelling?t.cancelling:t.cancel}</button>}
       </div>
     </header>
-    {scanError&&<StatusError message={scanError}/>}
-    {pollError&&<button type="button" className={secondary+" self-start"} onClick={retryScan}>Actualiser le rapport</button>}
+    {scanError&&<StatusError message={scanError} locale={locale}/>}
+    {pollError&&<button type="button" className={secondary+" self-start"} onClick={retryScan}>{t.refresh}</button>}
     {scan&&<div className={surface+" p-gutter-md"} aria-live="polite">
-      <p className="font-title text-title-md">{report?states[report.status]:"Analyse démarrée"}</p>
+      <p className="font-title text-title-md">{report?t[report.status]:t.started}</p>
       <p className={mono+" break-all"}>{scan.root}</p>
-      {report&&(!report.complete||report.status!=="completed")&&<p className="text-label-lg text-light-warning dark:text-dark-warning">Rapport partiel — résultats non exhaustifs</p>}
+      {report&&(!report.complete||report.status!=="completed")&&<p className="text-label-lg text-light-warning dark:text-dark-warning">{t.partial}</p>}
     </div>}
-    {!scan&&!choosing&&<p className={"text-body-md "+muted}>Aucun dossier analysé dans cette session.</p>}
+    {!scan&&!choosing&&<p className={"text-body-md "+muted}>{t.none}</p>}
     {report&&<>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-gutter-md">
-        {[["Entrées",report.entry_count.toLocaleString("fr-FR")],["Fichiers",report.file_count.toLocaleString("fr-FR")],["Taille logique",bytes(report.logical_bytes)],["Taille sur disque",bytes(report.allocated_bytes)]].map(([label,value])=><article key={label} className={surface+" p-gutter-md"}><p className={"uppercase text-label-sm "+muted}>{label}</p><p className="font-display text-headline-lg tabular-nums">{value}</p></article>)}
+        {[["entries",t.entries,formatDisplayNumber(report.entry_count,locale)],["files",t.files,formatDisplayNumber(report.file_count,locale)],["logical",t.logical,formatDisplayBytes(report.logical_bytes,locale)],["allocated",t.allocated,formatDisplayBytes(report.allocated_bytes,locale)]].map(([key,label,value])=><article key={key} className={surface+" p-gutter-md"}><p className={"uppercase text-label-sm "+muted}>{label}</p><p className="font-display text-headline-lg tabular-nums">{value}</p></article>)}
       </div>
       <div className={surface+" overflow-auto"}>
         <div className="p-gutter-md flex items-center justify-between gap-gutter-sm">
-          <h3 className="font-title text-title-md">Entrées reçues ({report.entries.length})</h3>
+          <h3 className="font-title text-title-md">{t.received} ({report.entries.length})</h3>
         </div>
-        <p className={"px-gutter-md pb-gutter-sm text-body-sm "+muted}>Échantillon du rapport, pas un inventaire exhaustif. {explorer&&"Utilisez la recherche complète dans le tableau ci-dessous."}</p>
-        <table className="w-full text-body-sm text-left"><thead className="bg-light-surface-container-low dark:bg-dark-surface-container-low"><tr><th className="p-gutter-md">Chemin</th><th className="p-gutter-md">Type</th><th className="p-gutter-md">Taille</th></tr></thead>
-          <tbody>{filtered.map((entry,i)=><tr key={entry.path+"-"+i} className="border-t border-light-outline-variant dark:border-dark-outline-variant"><td className={mono+" p-gutter-md break-all"}>{entry.path}</td><td className="p-gutter-md">{entry.kind}</td><td className={mono+" p-gutter-md whitespace-nowrap"}>{bytes(entry.size)}</td></tr>)}</tbody>
+        <p className={"px-gutter-md pb-gutter-sm text-body-sm "+muted}>{t.sample} {explorer&&t.search}</p>
+        <table className="w-full text-body-sm text-left"><thead className="bg-light-surface-container-low dark:bg-dark-surface-container-low"><tr><th className="p-gutter-md">{t.path}</th><th className="p-gutter-md">{t.type}</th><th className="p-gutter-md">{t.size}</th></tr></thead>
+          <tbody>{filtered.map((entry,i)=><tr key={entry.path+"-"+i} className="border-t border-light-outline-variant dark:border-dark-outline-variant"><td className={mono+" p-gutter-md break-all"}>{entry.path}</td><td className="p-gutter-md">{entry.kind}</td><td className={mono+" p-gutter-md whitespace-nowrap"}>{formatDisplayBytes(entry.size,locale)}</td></tr>)}</tbody>
         </table>
-        {filtered.length===0&&<p className={"p-gutter-md text-body-sm "+muted}>Aucune entrée reçue correspondant au filtre.</p>}
+        {filtered.length===0&&<p className={"p-gutter-md text-body-sm "+muted}>{t.empty}</p>}
       </div>
       <div className={surface+" p-gutter-md"}>
-        <h3 className="font-title text-title-md">Incidents signalés ({report.issue_count})</h3>
-        <p className={"text-body-sm "+muted}>Exemples d’incidents remontés : {report.issues.length}</p>
+        <h3 className="font-title text-title-md">{t.issues} ({report.issue_count})</h3>
+        <p className={"text-body-sm "+muted}>{t.examples} {report.issues.length}</p>
         {report.issues.map((issue,i)=><p key={i} className={mono+" break-all mt-gutter-xs text-light-warning dark:text-dark-warning"}>{issue.kind} : {issue.path}</p>)}
       </div>
     </>}
@@ -189,11 +190,11 @@ export function NativeScreen({page,theme,toggleTheme,state,locale=DEFAULT_LOCALE
       {(page==="treemap"||page==="fichiers-volumineux")&&state.pollError&&<button type="button" className={secondary+" self-start"} onClick={state.retryScan}>Actualiser le rapport</button>}
       {(page==="treemap"||page==="fichiers-volumineux")&&state.active&&!state.report&&<p role="status" className={muted}>Analyse démarrée…</p>}
       {page!=="explorateur"&&state.fileForge.error&&<p role="alert" className="text-light-error dark:text-dark-error">{state.fileForge.error}</p>}
-      {page==="dashboard"&&<>{state.volumeError&&<StatusError message={state.volumeError}/>}<StorageDashboardPanels locale={locale} state={state} capacity={<Capacity state={state} locale={locale}/>} volumeCards={(state.volumes??[]).slice(0,6).map(volume=><VolumeCard key={volume.id} volume={volume} locale={locale}/>)}/><ScanPanel state={state} explorer={false}/></>}
+      {page==="dashboard"&&<>{state.volumeError&&<StatusError message={state.volumeError}/>}<StorageDashboardPanels locale={locale} state={state} capacity={<Capacity state={state} locale={locale}/>} volumeCards={(state.volumes??[]).slice(0,6).map(volume=><VolumeCard key={volume.id} volume={volume} locale={locale}/>)}/><ScanPanel state={state} explorer={false} locale={locale}/></>}
       {page==="disques"&&<><NativeVolumeBrowser session={state.volumeBrowser} choose={state.chooseVolume} blocked={state.active||state.choosing||state.duplicateBusy||state.cacheBusy||state.fileForge.busy} showCatalog={false}/><DrivePanel state={state} locale={locale}/></>}
       {page==="explorateur"&&<><NativeVolumeBrowser session={state.volumeBrowser} choose={state.chooseVolume} blocked={state.active||state.choosing||state.duplicateBusy||state.cacheBusy||state.fileForge.busy} showCatalog copyIntentAvailable={Boolean(state.fileForge.api&&state.transfer.available)}/>
       {state.fileForge.selection&&!state.fileForge.busy&&state.transferApi?.fileForgeSearchApi&&typeof state.transferApi.fileForgeSearchApi==="object"&&<NativeFileForgeSearch locale={locale} key={state.fileForge.selection.root_id} api={state.transferApi.fileForgeSearchApi} rootId={state.fileForge.selection.root_id} report={state.report}/>}
-      <NativeFileForge locale={locale} session={state.fileForge} copyIntentAvailable={Boolean(state.fileForge.api&&state.transfer.available)}/>{state.fileForge.api&&state.transfer.available&&<NativeTransferCopyPanel transfer={state.transfer} origin="fileforge" blocked={state.fileForge.busy||state.choosing}/>}<StorageTypeLibrary locale={locale} report={state.report}/><ScanPanel state={state} explorer/><NativeFileTable locale={locale} key={state.report?.scan_id??0} state={state}/></>}
+      <NativeFileForge locale={locale} session={state.fileForge} copyIntentAvailable={Boolean(state.fileForge.api&&state.transfer.available)}/>{state.fileForge.api&&state.transfer.available&&<NativeTransferCopyPanel transfer={state.transfer} origin="fileforge" blocked={state.fileForge.busy||state.choosing}/>}<StorageTypeLibrary locale={locale} report={state.report}/><ScanPanel state={state} explorer locale={locale}/><NativeFileTable locale={locale} key={state.report?.scan_id??0} state={state}/></>}
       {page==="treemap"&&<NativeTreemap locale={locale} key={state.report?.scan_id??0} report={state.report} fileForge={state.fileForge}/>}
       {page==="fichiers-volumineux"&&<NativeFileTable locale={locale} key={state.report?.scan_id??0} state={state} largeOnly/>}
       {page==="doublons"&&<NativeDuplicates locale={locale} key={state.report?.scan_id??0} state={state}/>}
