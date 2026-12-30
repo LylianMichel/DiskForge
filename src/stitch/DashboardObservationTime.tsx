@@ -1,4 +1,7 @@
 import type {ScanSnapshot} from "./nativeApi";
+import {DEFAULT_LOCALE,safeDisplayLocale,type DisplayLocale} from "./locale";
+import {formatDisplayDateTime} from "./displayFormatting";
+import {dashboardDisplayMessage} from "./dashboardDisplayLocale";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant text-mono-sm";
 
 function dateFrom(value:number|null|undefined,unit:"seconds"|"milliseconds"):Date|null {
@@ -6,12 +9,12 @@ function dateFrom(value:number|null|undefined,unit:"seconds"|"milliseconds"):Dat
   const date=new Date(value*(unit==="seconds"?1000:1));
   return Number.isFinite(date.getTime())?date:null;
 }
-export function DashboardObservationTime({label,value,unit="milliseconds"}:{label:string;value:number|null|undefined;unit?:"seconds"|"milliseconds"}){
+export function DashboardObservationTime({label,value,unit="milliseconds",locale=DEFAULT_LOCALE}:{label:string;value:number|null|undefined;unit?:"seconds"|"milliseconds";locale?:DisplayLocale}){
   const date=dateFrom(value,unit);
-  return <p className={muted}>{label} : {date?<time dateTime={date.toISOString()}>{date.toLocaleString("fr-FR")}</time>:"Non mesuré / date indisponible"}</p>;
+  return <p lang={safeDisplayLocale(locale)} className={muted}>{label} : {date?<time dateTime={date.toISOString()}>{formatDisplayDateTime(date,locale)}</time>:dashboardDisplayMessage(locale,"unmeasured")}</p>;
 }
-export function DashboardReportTime({report,receivedAt}:{report:ScanSnapshot|null;receivedAt:number|null}){
-  if(!report)return <DashboardObservationTime label="Rapport" value={null}/>;
-  if(dateFrom(report.scanned_at,"seconds"))return <DashboardObservationTime label={report.cached?"Date du rapport en cache (non actualisé)":"Date du rapport"} value={report.scanned_at} unit="seconds"/>;
-  return <DashboardObservationTime label={report.cached?"Cache non actualisé reçu (date du scan inconnue)":"Rapport reçu (date du scan non fournie)"} value={receivedAt}/>;
+export function DashboardReportTime({report,receivedAt,locale=DEFAULT_LOCALE}:{report:ScanSnapshot|null;receivedAt:number|null;locale?:DisplayLocale}){
+  if(!report)return <DashboardObservationTime locale={locale} label={dashboardDisplayMessage(locale,"report")} value={null}/>;
+  if(dateFrom(report.scanned_at,"seconds"))return <DashboardObservationTime locale={locale} label={report.cached?dashboardDisplayMessage(locale,"cachedReportDate"):dashboardDisplayMessage(locale,"reportDate")} value={report.scanned_at} unit="seconds"/>;
+  return <DashboardObservationTime locale={locale} label={report.cached?dashboardDisplayMessage(locale,"cachedReceipt"):dashboardDisplayMessage(locale,"reportReceipt")} value={receivedAt}/>;
 }
