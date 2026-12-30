@@ -75,14 +75,14 @@ export function FileForgePresentation({state,mode,onModeChange,showModePicker=tr
   const select=(entry:FileForgePresentationEntry)=>{if(!controlled)setPicked(key(entry));onSelect?.(entry.entry_ref);};
   const selectedIndex=selected?items.indexOf(selected):0;
   return <section aria-label={t.presentation} className={"min-w-0 flex flex-col gap-gutter-sm "+(native?"":" "+surface+" p-gutter-md")}>
-    <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
-      <div>
+    <div className="flex flex-wrap items-start justify-between gap-gutter-sm">
+      <div className="min-w-0 flex-1">
         <h2 className="font-title text-title-md">{t.filePresentation}</h2>
-        <p className={muted+" text-body-sm flex items-center gap-gutter-xs"}>{native?t.catalogueObserved:<><FlaskConical className="w-4 h-4 text-accent" aria-hidden="true"/>{t.mock}</>}</p>
+        <p className={muted+" text-body-sm flex flex-wrap items-center gap-gutter-xs"}>{native?t.catalogueObserved:<><FlaskConical className="w-4 h-4 shrink-0 text-accent" aria-hidden="true"/>{t.mock}</>}</p>
       </div>
-      {showModePicker&&<div role="group" aria-label={t.modeShort} className={surface+" p-gutter-xs flex gap-gutter-xs"}>
-        <button type="button" className={button+(mode==="list"?active:" "+muted)} aria-pressed={mode==="list"} onClick={()=>onModeChange("list")}><List className="w-4 h-4" aria-hidden="true"/>{t.list}</button>
-        <button type="button" className={button+(mode==="grid"?active:" "+muted)} aria-pressed={mode==="grid"} onClick={()=>onModeChange("grid")}><LayoutGrid className="w-4 h-4" aria-hidden="true"/>{t.grid}</button>
+      {showModePicker&&<div role="group" aria-label={t.modeShort} className={surface+" p-gutter-xs flex flex-wrap gap-gutter-xs max-w-full"}>
+        <button type="button" className={button+(mode==="list"?active:" "+muted)} aria-pressed={mode==="list"} onClick={()=>onModeChange("list")}><List className="w-4 h-4 shrink-0" aria-hidden="true"/>{t.list}</button>
+        <button type="button" className={button+(mode==="grid"?active:" "+muted)} aria-pressed={mode==="grid"} onClick={()=>onModeChange("grid")}><LayoutGrid className="w-4 h-4 shrink-0" aria-hidden="true"/>{t.grid}</button>
       </div>}
     </div>
     {state.kind==="loading"&&<p role="status" aria-busy="true" className={muted}>{native?t.readCatalogue:t.readFixture}</p>}
@@ -101,10 +101,10 @@ export function FileForgePresentation({state,mode,onModeChange,showModePicker=tr
             <Icon className={(mode==="grid"?"w-6 h-6":"w-5 h-5")+" shrink-0 "+(isSelected?"":"text-accent")} aria-hidden="true"/>
             <span className="min-w-0 flex-1">
               <span data-fileforge-name="" className="font-title text-body-md font-semibold block [overflow-wrap:anywhere]">{entryName(entry)}</span>
-              <span id={descriptionId} className={(isSelected?"":muted)+" text-body-sm block [overflow-wrap:anywhere]"}>{label[entry.kind]} • {size(entry.size_bytes,locale)} • {modified(entry.modified_unix_seconds,locale)}</span>
+              <span id={descriptionId} className={(isSelected?"":muted)+" text-body-sm block leading-snug [overflow-wrap:anywhere]"}>{label[entry.kind]} • {size(entry.size_bytes,locale)} • {modified(entry.modified_unix_seconds,locale)}</span>
             </span>
           </button>
-          {(onEnter||onInspect||renderActions)&&<div className="flex flex-wrap gap-gutter-xs">
+          {(onEnter||onInspect||renderActions)&&<div className="flex flex-wrap items-center gap-gutter-xs min-w-0">
             {entry.kind==="directory"&&onEnter&&<button type="button" className={button+" text-accent"} data-fileforge-enter={entry.entry_ref.id} aria-label={t.openPrefix+entry.display_path} onClick={()=>onEnter(entry.entry_ref)}>{t.openFolder}</button>}
             <button type="button" className={button+" "+muted+" disabled:opacity-40"} data-fileforge-details={entry.entry_ref.id} aria-label={t.detailsPrefix+entry.display_path} disabled={!onInspect} onClick={()=>onInspect?.(entry.entry_ref)}>{t.details}</button>
             {renderActions?.(entry)}
@@ -112,6 +112,6 @@ export function FileForgePresentation({state,mode,onModeChange,showModePicker=tr
         </li>;
       })}
     </ul>}
-    <p className={muted+" text-body-sm [overflow-wrap:anywhere]"} title={selected?.display_path}>{selected?(native?t.observedSelection:t.fixtureSelection)+entryName(selected):t.noSystemAction}</p>
+    <p className={muted+" border-t border-light-outline-variant dark:border-dark-outline-variant pt-gutter-xs text-body-sm [overflow-wrap:anywhere]"} title={selected?.display_path}>{selected?(native?t.observedSelection:t.fixtureSelection)+entryName(selected):t.noSystemAction}</p>
   </section>;
 }
