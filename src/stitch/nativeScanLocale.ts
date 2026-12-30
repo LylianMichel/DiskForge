@@ -1,0 +1,68 @@
+import {safeDisplayLocale} from "./locale.ts";
+
+// Presentation only; paths, native error text and technical values are unchanged.
+const FR=Object.freeze({
+  "aria": "Analyse native",
+  "title": "Analyse des fichiers",
+  "readOnly": "Lecture seule. Sélectionnez le dossier à analyser.",
+  "selecting": "Sélection en cours…",
+  "choose": "Choisir un dossier",
+  "cancelling": "Annulation…",
+  "cancel": "Annuler l’analyse",
+  "refresh": "Actualiser le rapport",
+  "running": "Analyse en cours",
+  "completed": "Analyse terminée",
+  "cancelled": "Analyse annulée",
+  "failed": "Analyse échouée",
+  "started": "Analyse démarrée",
+  "partial": "Rapport partiel — résultats non exhaustifs",
+  "none": "Aucun dossier analysé dans cette session.",
+  "entries": "Entrées",
+  "files": "Fichiers",
+  "logical": "Taille logique",
+  "allocated": "Taille sur disque",
+  "received": "Entrées reçues",
+  "sample": "Échantillon du rapport, pas un inventaire exhaustif.",
+  "search": "Utilisez la recherche complète dans le tableau ci-dessous.",
+  "path": "Chemin",
+  "type": "Type",
+  "size": "Taille",
+  "empty": "Aucune entrée reçue correspondant au filtre.",
+  "issues": "Incidents signalés",
+  "examples": "Exemples d’incidents remontés :",
+  "error": "Erreur native"
+});
+const EN:Readonly<Record<keyof typeof FR,string>>=Object.freeze({
+  "aria": "Native analysis",
+  "title": "File analysis",
+  "readOnly": "Read only. Select the folder to analyse.",
+  "selecting": "Selecting…",
+  "choose": "Choose a folder",
+  "cancelling": "Cancelling…",
+  "cancel": "Cancel analysis",
+  "refresh": "Refresh report",
+  "running": "Analysis in progress",
+  "completed": "Analysis complete",
+  "cancelled": "Analysis cancelled",
+  "failed": "Analysis failed",
+  "started": "Analysis started",
+  "partial": "Partial report — results are not exhaustive",
+  "none": "No folder analysed in this session.",
+  "entries": "Entries",
+  "files": "Files",
+  "logical": "Logical size",
+  "allocated": "Size on disk",
+  "received": "Entries received",
+  "sample": "Report sample, not a complete inventory.",
+  "search": "Use the full search in the table below.",
+  "path": "Path",
+  "type": "Type",
+  "size": "Size",
+  "empty": "No received entries match the filter.",
+  "issues": "Reported issues",
+  "examples": "Examples of reported issues:",
+  "error": "Native error"
+});
+export function nativeScanLabels(locale:unknown){
+  return safeDisplayLocale(locale)==="en"?EN:FR;
+}
