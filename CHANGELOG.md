@@ -37,6 +37,34 @@ ni des releases publiées. La version technique du socle reste `0.1.0`.
   du canal, de la version, des critères d'acceptation ou de la décision
   de diffusion.
 
+### Candidats Windows du 30/12/2026 — build uniquement
+
+Le [run manuel 52758002141](https://github.com/LylianMichel/DiskForge/actions/runs/52758002141)
+du même commit exact `a5b537de422f07267ae64c7aeb9948fdfce3258c` a construit
+les installateurs NSIS et candidats portables. Les jobs
+[x64 163291263296](https://github.com/LylianMichel/DiskForge/actions/runs/52758002141/job/163291263296)
+et [ARM64 163291263598](https://github.com/LylianMichel/DiskForge/actions/runs/52758002141/job/163291263598)
+totalisent chacun, sur les 28 lignes de synthèse Rust : **494 réussites, 0 échec, 17 ignorés**.
+Les empreintes des fichiers ci-dessous sont celles calculées au build ;
+elles sont distinctes de celles des archives ZIP des artefacts CI.
+
+| Artefact candidat | Fichier EXE et SHA-256 calculé |
+| --- | --- |
+| `diskforge-windows-x64-installer-candidate` | `DiskForge_0.1.0_x64-setup.exe` — `3FE47F6CCF3778C1A6FD1E6781F42ABDA14C6C333B4E3BD634F81FA5B0282D47` |
+| `diskforge-windows-arm64-installer-candidate` | `DiskForge_0.1.0_arm64-setup.exe` — `EB49E139D41944D23BC4DF9C55DDF8EAACF37ED99C93BCF994799DD68A5910EC` |
+| `diskforge-windows-x64-portable-candidate` | `diskforge.exe` — `3D1F5B8A8C83CDE7D9653A3FF2D9D059E8B03F363D98A2AA5704F88872C421FB` |
+| `diskforge-windows-arm64-portable-candidate` | `diskforge.exe` — `15B7C6A565DF9FD5C9B1DF5F3BA6CB0FD5786B9311BEB53A12C2A99EF7291C68` |
+
+Les portables sont les binaires bruts correspondants, pas des installateurs.
+Les archives CI sont repérées séparément par leurs propres empreintes ZIP.
+Le workflow classe les candidats comme non signés ; le contrôle de contenu
+NSIS indépendant, les mesures scanner et la recette d'installation ont été
+ignorés. Ni extraction réelle, ni installation propre, ni lancement ou
+recette visuelle de l'assistant NSIS n'ont été constatés. Aucune publication de release,
+recommandation d'exécution ou GO de diffusion : #42, #132, #623 et #678
+conservent leurs critères de preuve. Les observations du 29/12 portent sur
+un autre binaire.
+
 ## Non publié — preuves de développement du 29/12/2026 (0.1.0)
 
 - #650 : invalidation du propriétaire FileForge TXT au début d'une navigation
