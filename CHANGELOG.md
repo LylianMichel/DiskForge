@@ -3,6 +3,40 @@
 Les entrées ci-dessous décrivent les jalons de la roadmap, pas des tags Git,
 ni des releases publiées. La version technique du socle reste `0.1.0`.
 
+## Non publié — relevé de développement du 30/12/2026 (0.1.0)
+
+- Périmètre V1 publique locale visé : DiskForge et FileForge, sous réserve
+  de recette ; SyncForge/HomeCloud reportés sans activation (#674, #198).
+  README français et anglais disponibles. Compilation du candidat et
+  publication validée sont des étapes distinctes.
+- Présentation : fonds du thème clair adoucis (#675), palette multicolore et
+  navigation retravaillées (#679), deux visuels de setup NSIS originaux
+  (#680), accès clavier direct au contenu (#682). Les recettes graphiques
+  et d'accessibilité natives restent à effectuer.
+- Localisation #673 : dictionnaires FR/EN, formats d'affichage, navigation,
+  aide, personnalisation, notifications, aperçus fictifs, vues de capacité,
+  de fichiers, de cartographie, de jeux et de rapports en lecture seule
+  (#681, #683–#692). La langue de l'application principale demeure le
+  français : aucun sélecteur global activé, et les parcours natifs non
+  traduits ainsi que leurs preuves d'acceptation restent à traiter.
+- Preuve exacte : [CI générale 52756926930](https://github.com/LylianMichel/DiskForge/actions/runs/52756926930)
+  sur `dev` `a5b537de422f07267ae64c7aeb9948fdfce3258c`, jobs Linux
+  [163287627489](https://github.com/LylianMichel/DiskForge/actions/runs/52756926930/job/163287627489)
+  et ARM64
+  [163287627003](https://github.com/LylianMichel/DiskForge/actions/runs/52756926930/job/163287627003)
+  terminés avec succès. Suite frontend, fixtures synthétiques, domaine,
+  frontières IPC/confidentialité et compilation Tauri sans installateur.
+  Les recettes opt-in NTFS DFU-037, DFU-011, #108 et paquet/installation
+  Linux restent ignorées dans ce run. Aucune nouvelle installation ou
+  signature constatée.
+- La preuve de packaging x64/ARM64 du 29/12 et la recette Windows externe
+  partielle de l'ancien candidat sont documentées séparément (#677,
+  [relevé de préparation](docs/versioning-release-v1.md)) ; elles ne
+  s'appliquent pas à un nouveau binaire. Les portes #39, #41–44, #86,
+  #106, #131–134, #198, #623 et #673 restent distinctes. Pas de modification
+  du canal, de la version, des critères d'acceptation ou de la décision
+  de diffusion.
+
 ## Non publié — preuves de développement du 29/12/2026 (0.1.0)
 
 - #650 : invalidation du propriétaire FileForge TXT au début d'une navigation
