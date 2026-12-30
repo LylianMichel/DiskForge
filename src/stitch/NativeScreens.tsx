@@ -1,5 +1,6 @@
 import {DEFAULT_LOCALE,type DisplayLocale} from "./locale";
 import {formatDisplayBytes,formatDisplayNumber} from "./displayFormatting";
+import {nativeScreenLabels} from "./nativeScreenLocale";
 import {nativeCapacityLabels} from "./nativeCapacityLocale";
 import {StorageTypeLibrary} from "./StorageTypeLibrary";
 import {StorageDashboardPanels} from "./StorageDashboardPanels";
@@ -23,7 +24,6 @@ const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 const mono="font-mono text-mono-sm tabular-nums";
 const button="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-lg disabled:opacity-40";
 const secondary="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-label-lg disabled:opacity-40";
-const labels: Record<Page,string>={dashboard:"Tableau de bord",disques:"Disques & Volumes SMART",treemap:"Cartographie Treemap",explorateur:"Explorateur de fichiers","fichiers-volumineux":"Fichiers volumineux (> 1 Go)",doublons:"Doublons (SHA-256)",transfert:"Assistant de transfert sécurisé",historique:"Historique des opérations",jeux:"Bibliothèques de jeux",rapports:"Rapports et restauration"};
 const states={running:"Analyse en cours",completed:"Analyse terminée",cancelled:"Analyse annulée",failed:"Analyse échouée"};
 function StatusError({message}:{message:string}) {
   return <div role="alert" className="flex items-start gap-gutter-md rounded-md bg-light-error-container dark:bg-dark-error-container border border-light-error dark:border-dark-error p-gutter-lg text-light-on-error-container dark:text-dark-on-error-container"><AlertOctagon className="w-5 h-5 shrink-0" aria-hidden="true"/><div><h2 className="font-title text-title-md">Erreur native</h2><p className="text-body-sm break-all">{message}</p></div></div>;
@@ -171,13 +171,14 @@ function CachePanel({state}:{state:NativeState}) {
   </section>;
 }
 export function NativeScreen({page,theme,toggleTheme,state,locale=DEFAULT_LOCALE}:{page:Page;theme:Theme;toggleTheme:()=>void;state:NativeState;locale?:DisplayLocale}) {
+  const {titles,text:t}=nativeScreenLabels(locale);
   const scanSupported=page==="dashboard"||page==="disques"||page==="explorateur"||page==="treemap"||page==="fichiers-volumineux"||page==="doublons";
   const supported=scanSupported||page==="transfert"||page==="historique"||page==="jeux"||page==="rapports";
   return <div className="flex-1 flex flex-col min-w-0">
     <header className="h-14 px-gutter-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-gutter-md">
-      <div className="flex items-center gap-gutter-md min-w-0"><h1 className="font-headline text-headline-md">{labels[page]}</h1><span className={"inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-label-sm "+muted}>{supported?"Données natives":"Indisponible"}</span></div>
+      <div className="flex items-center gap-gutter-md min-w-0"><h1 className="font-headline text-headline-md">{titles[page]}</h1><span className={"inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-label-sm "+muted}>{supported?t.nativeData:t.unavailable}</span></div>
       <div className="flex gap-gutter-sm items-center">
-        <button id="theme-toggle" type="button" aria-label="Basculer le thème clair ou sombre" className={secondary+" inline-flex items-center gap-gutter-xs"} onClick={toggleTheme}><Sun className="w-4 h-4 text-accent" aria-hidden="true"/>{theme==="dark"?"Mode clair":"Mode sombre"}</button>
+        <button id="theme-toggle" type="button" aria-label={t.toggleTheme} className={secondary+" inline-flex items-center gap-gutter-xs"} onClick={toggleTheme}><Sun className="w-4 h-4 text-accent" aria-hidden="true"/>{theme==="dark"?t.light:t.dark}</button>
         {(page==="treemap"||page==="fichiers-volumineux")&&state.active&&<button type="button" className={secondary} disabled={state.cancelling} onClick={()=>void state.cancel()}>Annuler l’analyse</button>}
         {page==="disques"?<button type="button" className={button} disabled={state.volumeLoading} onClick={()=>void state.refresh()}><RefreshCw className="w-4 h-4" aria-hidden="true"/>Actualiser</button>:scanSupported?<button type="button" className={button} disabled={state.active||state.choosing||state.cacheBusy||state.duplicateBusy} onClick={()=>void state.choose()}><ScanLine className="w-4 h-4" aria-hidden="true"/>{state.report&&state.report.status!=="running"?"Actualiser le scan":"Analyser un dossier"}</button>:null}
       </div>
@@ -191,19 +192,19 @@ export function NativeScreen({page,theme,toggleTheme,state,locale=DEFAULT_LOCALE
       {page==="dashboard"&&<>{state.volumeError&&<StatusError message={state.volumeError}/>}<StorageDashboardPanels locale={locale} state={state} capacity={<Capacity state={state} locale={locale}/>} volumeCards={(state.volumes??[]).slice(0,6).map(volume=><VolumeCard key={volume.id} volume={volume} locale={locale}/>)}/><ScanPanel state={state} explorer={false}/></>}
       {page==="disques"&&<><NativeVolumeBrowser session={state.volumeBrowser} choose={state.chooseVolume} blocked={state.active||state.choosing||state.duplicateBusy||state.cacheBusy||state.fileForge.busy} showCatalog={false}/><DrivePanel state={state} locale={locale}/></>}
       {page==="explorateur"&&<><NativeVolumeBrowser session={state.volumeBrowser} choose={state.chooseVolume} blocked={state.active||state.choosing||state.duplicateBusy||state.cacheBusy||state.fileForge.busy} showCatalog copyIntentAvailable={Boolean(state.fileForge.api&&state.transfer.available)}/>
-      {state.fileForge.selection&&!state.fileForge.busy&&state.transferApi?.fileForgeSearchApi&&typeof state.transferApi.fileForgeSearchApi==="object"&&<NativeFileForgeSearch key={state.fileForge.selection.root_id} api={state.transferApi.fileForgeSearchApi} rootId={state.fileForge.selection.root_id} report={state.report}/>}
-      <NativeFileForge session={state.fileForge} copyIntentAvailable={Boolean(state.fileForge.api&&state.transfer.available)}/>{state.fileForge.api&&state.transfer.available&&<NativeTransferCopyPanel transfer={state.transfer} origin="fileforge" blocked={state.fileForge.busy||state.choosing}/>}<StorageTypeLibrary report={state.report}/><ScanPanel state={state} explorer/><NativeFileTable key={state.report?.scan_id??0} state={state}/></>}
-      {page==="treemap"&&<NativeTreemap key={state.report?.scan_id??0} report={state.report} fileForge={state.fileForge}/>}
-      {page==="fichiers-volumineux"&&<NativeFileTable key={state.report?.scan_id??0} state={state} largeOnly/>}
+      {state.fileForge.selection&&!state.fileForge.busy&&state.transferApi?.fileForgeSearchApi&&typeof state.transferApi.fileForgeSearchApi==="object"&&<NativeFileForgeSearch locale={locale} key={state.fileForge.selection.root_id} api={state.transferApi.fileForgeSearchApi} rootId={state.fileForge.selection.root_id} report={state.report}/>}
+      <NativeFileForge session={state.fileForge} copyIntentAvailable={Boolean(state.fileForge.api&&state.transfer.available)}/>{state.fileForge.api&&state.transfer.available&&<NativeTransferCopyPanel transfer={state.transfer} origin="fileforge" blocked={state.fileForge.busy||state.choosing}/>}<StorageTypeLibrary locale={locale} report={state.report}/><ScanPanel state={state} explorer/><NativeFileTable locale={locale} key={state.report?.scan_id??0} state={state}/></>}
+      {page==="treemap"&&<NativeTreemap locale={locale} key={state.report?.scan_id??0} report={state.report} fileForge={state.fileForge}/>}
+      {page==="fichiers-volumineux"&&<NativeFileTable locale={locale} key={state.report?.scan_id??0} state={state} largeOnly/>}
       {page==="doublons"&&<NativeDuplicates key={state.report?.scan_id??0} state={state}/>}
       {page==="transfert"&&<NativeTransfer api={state.transferApi} transfer={state.transfer}/>}
       {page==="historique"&&<NativeTransferHistory api={state.transferApi}/>}
-      {page==="jeux"&&<NativeGames api={state.transferApi}/>}
-      {page==="rapports"&&<NativeReports api={state.reportsApi}/>}
-      {!supported&&<section className={surface+" p-gutter-xl flex flex-col gap-gutter-md items-center text-center"}><HardDrive className="w-10 h-10 text-accent" aria-hidden="true"/><h2 className="font-headline text-headline-md">Fonctionnalité native non disponible</h2><p className={"text-body-md "+muted}>Ce module est une maquette dans la version web. Aucun résultat fictif n’est affiché dans l’application native.</p><a className={button} href="#/explorateur">Revenir à l’explorateur</a></section>}
+      {page==="jeux"&&<NativeGames locale={locale} api={state.transferApi}/>}
+      {page==="rapports"&&<NativeReports locale={locale} api={state.reportsApi}/>}
+      {!supported&&<section className={surface+" p-gutter-xl flex flex-col gap-gutter-md items-center text-center"}><HardDrive className="w-10 h-10 text-accent" aria-hidden="true"/><h2 className="font-headline text-headline-md">{t.nativeUnavailable}</h2><p className={"text-body-md "+muted}>{t.previewOnly}</p><a className={button} href="#/explorateur">{t.backExplorer}</a></section>}
     </main>
-    <footer className="sticky bottom-0 flex flex-wrap items-center justify-between gap-gutter-sm px-gutter-lg py-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-label="État local Storage Suite">
-      <span>Mode natif • {state.active?"Analyse en cours":state.report?.cached?"Cache non actualisé":state.report?"Rapport observé":"Aucune analyse sélectionnée"}</span><span>DiskForge Ultimate • actions locales confirmées séparément</span>
+    <footer className="sticky bottom-0 flex flex-wrap items-center justify-between gap-gutter-sm px-gutter-lg py-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-label={t.footer}>
+      <span>{t.nativeMode}{state.active?t.scanning:state.report?.cached?t.cached:state.report?t.observed:t.none}</span><span>{t.localActions}</span>
     </footer>
   </div>;
 }

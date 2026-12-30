@@ -146,7 +146,7 @@ export function Explorateur({locale=DEFAULT_LOCALE}:{locale?:DisplayLocale}={}) 
 </div>
 </div>
 </div>
-{FEATURE_FLAGS.fileforge && MODULES.fileforge.available && state === "normal" && <FileForgePaginationDemo/>}
+{FEATURE_FLAGS.fileforge && MODULES.fileforge.available && state === "normal" && <FileForgePaginationDemo locale={locale}/>}
 </main>
 </div>
   );
