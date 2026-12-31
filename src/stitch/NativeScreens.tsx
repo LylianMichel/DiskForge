@@ -201,7 +201,7 @@ export function NativeScreen({page,theme,toggleTheme,state,locale=DEFAULT_LOCALE
       {page==="treemap"&&<NativeTreemap locale={locale} key={state.report?.scan_id??0} report={state.report} fileForge={state.fileForge}/>}
       {page==="fichiers-volumineux"&&<NativeFileTable locale={locale} key={state.report?.scan_id??0} state={state} largeOnly/>}
       {page==="doublons"&&<NativeDuplicates locale={locale} key={state.report?.scan_id??0} state={state}/>}
-      {page==="transfert"&&<NativeTransfer api={state.transferApi} transfer={state.transfer}/>}
+      {page==="transfert"&&<NativeTransfer locale={locale} api={state.transferApi} transfer={state.transfer}/>}
       {page==="historique"&&<NativeTransferHistory locale={locale} api={state.transferApi}/>}
       {page==="jeux"&&<NativeGames locale={locale} api={state.transferApi}/>}
       {page==="rapports"&&<NativeReports locale={locale} api={state.reportsApi}/>}

@@ -74,5 +74,32 @@ test("comparaison de deux répertoires : sélection native, succès, refus et an
     await act(async()=>root.render(React.createElement(App,{key:"without-comparison-api",adapter:{listVolumes:async()=>[],transferStatus:async()=>null}})));
     assert.equal(button("Choisir deux dossiers").disabled,true);
     assert.ok(content().includes("application native uniquement"));
+    // Presentation-only locale switch; no adapter or native invocation.
+    const {NativeDirectoryComparison}=await server.ssrLoadModule("/src/stitch/NativeDirectoryComparison.tsx");
+    const {nativeDirectoryComparisonLabels}=await server.ssrLoadModule("/src/stitch/nativeDirectoryComparisonLocale.ts");
+    assert.deepEqual(Object.keys(nativeDirectoryComparisonLabels("fr")),Object.keys(nativeDirectoryComparisonLabels("en")));
+    assert.equal(nativeDirectoryComparisonLabels("invalid"),nativeDirectoryComparisonLabels("fr"));
+    const beforeChoices=choices,beforeCancels=cancels;
+    const onBusyChange=()=>assert.fail("Unexpected operation");
+    const renderLocale=locale=>act(async()=>root.render(React.createElement(NativeDirectoryComparison,{api:null,disabled:false,onBusyChange,locale})));
+    await renderLocale("fr");
+    const originalButton=button("Choisir deux dossiers");
+    assert.equal(originalButton.disabled,true);
+    await renderLocale("en");
+    const english=document.querySelector('[aria-label="Directory comparison"][lang="en"]');
+    assert.ok(english);
+    assert.match(english.textContent,/read-only mode/);
+    assert.match(english.textContent,/no copying, migration or deletion/);
+    assert.match(english.textContent,/does not authorise deletion/);
+    assert.match(english.textContent,/256 GiB \/ 10 min/);
+    assert.match(english.textContent,/native application only/);
+    const englishButton=button("Choose two folders");
+    assert.ok(englishButton===originalButton);
+    assert.equal(englishButton.disabled,true);
+    await renderLocale("invalid");
+    assert.ok(document.querySelector('[aria-label="Comparaison de répertoires"][lang="fr"]'));
+    assert.equal(choices,beforeChoices);
+    assert.equal(cancels,beforeCancels);
+
   }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
 });

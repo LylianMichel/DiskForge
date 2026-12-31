@@ -49,10 +49,10 @@ export function NativeTransferCopyPanel({transfer,origin,blocked=false}:{transfe
     {job&&<>{unconfirmedAttempt&&<p className={muted+" text-body-sm"}>Dernière tâche enregistrée ; aucune nouvelle copie confirmée.</p>}<TransferDetails job={job}/></>}
   </section>;
 }
-export function NativeTransfer({api,transfer}:{api:NativeApi|null;transfer:NativeTransferState}) {
+export function NativeTransfer({api,transfer,locale=DEFAULT_LOCALE}:{api:NativeApi|null;transfer:NativeTransferState;locale?:DisplayLocale}) {
   return <section aria-label="Transfert natif" className="flex flex-col gap-gutter-lg">
     <NativeTransferCopyPanel transfer={transfer} origin="transfer"/>
-    <NativeDirectoryComparison api={directoryComparisonApiFor(api)} disabled={transfer.busy||transfer.active||transfer.cancelling||transfer.directoryBusy||transfer.syncBusy||transfer.queue.busy||transfer.queue.active} onBusyChange={transfer.comparisonBusy}/>
+    <NativeDirectoryComparison locale={locale} api={directoryComparisonApiFor(api)} disabled={transfer.busy||transfer.active||transfer.cancelling||transfer.directoryBusy||transfer.syncBusy||transfer.queue.busy||transfer.queue.active} onBusyChange={transfer.comparisonBusy}/>
     <NativeSyncForgePreview api={localSyncPreviewApiFor(api)} disabled={transfer.busy||transfer.active||transfer.cancelling||transfer.directoryBusy||transfer.syncBusy||transfer.queue.busy||transfer.queue.active} onBusyChange={transfer.previewBusy}/>
   </section>;
 }
