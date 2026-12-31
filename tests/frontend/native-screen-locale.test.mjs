@@ -37,6 +37,8 @@ test("NativeScreen #673 passes explicit locale to read-only children without sta
     const analyze=[...header().querySelectorAll("button")].find(b=>b.textContent.includes("Analyser un dossier"));
     assert.ok(analyze);
     const cache=main().querySelector('[aria-label="Cache de scan"]');
+    assert.ok(cache,"French cache section must exist");
+    assert.equal(cache.getAttribute("lang"),"fr");
     await render("treemap","en");
     assert.equal(header().querySelector("h1").textContent,"Treemap");
     assert.match(header().textContent,/Native data/);
@@ -45,12 +47,18 @@ test("NativeScreen #673 passes explicit locale to read-only children without sta
     assert.ok([...header().querySelectorAll("button")].includes(analyze));
     assert.equal(analyze.textContent,"Analyze folder");
     assert.match(main().textContent,/No folder scanned/);
-    assert.equal(main().querySelector('[aria-label="Cache de scan"]'),cache);
+    const cacheEn=main().querySelector('[aria-label="Scan cache"]');
+    assert.ok(cacheEn,"English cache section must exist");
+    assert.ok(cacheEn===cache,"locale change must preserve the cache section");
+    assert.equal(cacheEn.getAttribute("lang"),"en");
+    assert.equal(main().querySelector('[aria-label="Cache de scan"]'),null);
     assert.equal(footer().getAttribute("aria-label"),"Local Storage Suite status");
     assert.match(footer().textContent,/No scan selected/);
     await render("treemap","en-US");
     assert.match(main().textContent,/Aucun dossier analysé/);
     assert.match(footer().textContent,/Aucune analyse sélectionnée/);
+    assert.ok(main().querySelector('[aria-label="Cache de scan"]')===cache);
+    assert.equal(cache.getAttribute("lang"),"fr");
     assert.equal(analyze.textContent,"Analyser un dossier");
     await render("fichiers-volumineux","en");
     assert.equal(header().querySelector("h1").textContent,"Large files (> 1 GB)");
