@@ -4,6 +4,7 @@ import {isEntryRef,validateBreadcrumb,validateMetadata,type EntryRef,type FileDe
 
 import {DEFAULT_LOCALE,type DisplayLocale} from "./locale";
 import {fileForgeDisplay,fileForgeOctets} from "./fileForgeDisplayLocale";
+import {formatDisplayDateTime} from "./displayFormatting";
 
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 const button="text-accent rounded-sm px-gutter-xs min-h-6 min-w-6 max-w-full text-left whitespace-normal [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-accent";
@@ -42,6 +43,12 @@ export function FileForgeMetadata({catalog,rootId,parent,selected,onNavigate,rev
   // validateMetadata already rejects values beyond the ECMAScript Date range;
   // keep this presentation guard as defense in depth.
   const date=candidateDate!==null&&Number.isFinite(candidateDate.getTime())?candidateDate:null;
+  // Keep the exact UTC instant in the DOM and show a readable localised UTC
+  // date. Extended/negative years retain ISO to avoid ambiguous eras.
+  const isoDate=date?.toISOString();
+  const readableDate=date&&date.getUTCFullYear()>=1&&date.getUTCFullYear()<=9999
+    ?formatDisplayDateTime(date,locale,{timeZone:"UTC",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"})??isoDate
+    :isoDate;
   // Keep the live nodes mounted across asynchronous reads. Announcements are
   // derived only from the same validated, current-generation DTO used on screen.
   // Errors already have a separate role=alert; avoid announcing them twice.
@@ -61,7 +68,7 @@ export function FileForgeMetadata({catalog,rootId,parent,selected,onNavigate,rev
         <dt className={muted+" min-w-0 [overflow-wrap:anywhere]"}>{t.name}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{m.label}</dd>
         <dt className={muted+" min-w-0 [overflow-wrap:anywhere]"}>{t.type}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{typeName}</dd>
         <dt className={muted+" min-w-0 [overflow-wrap:anywhere]"}>{t.logicalSize}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{m.size_bytes===null?t.unavailable:fileForgeOctets(locale,m.size_bytes)}</dd>
-        <dt className={muted+" min-w-0 [overflow-wrap:anywhere]"}>{t.modified}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{date?<time dateTime={date.toISOString()}>{date.toISOString()}</time>:t.unavailable}</dd>
+        <dt className={muted+" min-w-0 [overflow-wrap:anywhere]"}>{t.modified}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{date?<time dateTime={isoDate} title={isoDate} className="tabular-nums">{readableDate}</time>:t.unavailable}</dd>
       </dl>}
       {selected!==null&&isEntryRef(selected,rootId)&&observedPath!==undefined&&<div className="mt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant pt-gutter-sm text-body-sm">
         <p className={muted}>{t.observedPath}</p>

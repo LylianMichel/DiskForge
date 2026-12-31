@@ -102,6 +102,7 @@ test("FileForge : statut des métadonnées et fil d’Ariane courant, annonces s
       if(Math.abs(seconds)<=8_640_000_000_000){
         const date=details().querySelector("time");
         assert.ok(date);assert.equal(date.dateTime,new Date(seconds*1000).toISOString());
+        assert.equal(date.textContent,date.dateTime);assert.equal(date.title,date.dateTime);
       }else{
         assert.equal(details().querySelector("time"),null);
         assert.equal(details().querySelector('[role="alert"]').textContent,"Métadonnées indisponibles.");
