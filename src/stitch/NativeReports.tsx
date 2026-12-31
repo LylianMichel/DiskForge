@@ -107,12 +107,12 @@ export function NativeReports({ api, demo = false,locale=DEFAULT_LOCALE }: { api
             onClick={() => { setFilter(key); setSelectedId(null); setPermission(false); }}>{label}</button>)}
       </div>
       <div className="flex flex-wrap gap-gutter-sm">
-        <label className="sr-only" htmlFor="report-search">ID ou statut du rapport</label>
-        <input id="report-search" type="search" value={query} disabled={busy} placeholder="ID ou statut…" className={surface + " px-gutter-sm py-gutter-xs text-body-sm placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant"}
+        <label className="sr-only" htmlFor="report-search">{t("ID ou statut du rapport")}</label>
+        <input id="report-search" type="search" value={query} disabled={busy} placeholder={t("ID ou statut…")} className={surface + " px-gutter-sm py-gutter-xs text-body-sm placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant"}
           onChange={event => { setQuery(event.target.value); setSelectedId(null); setPermission(false); }}/>
         <button type="button" className={secondary} disabled={disabled} onClick={() => void execute("json")}><FileJson className="w-4 h-4 text-accent"/>Exporter JSON</button>
         <button type="button" className={secondary} disabled={disabled} onClick={() => void execute("csv")}><FileSpreadsheet className="w-4 h-4 text-accent"/>Exporter CSV</button>
-        <button type="button" className={secondary} disabled={demo || !api || busy} onClick={() => { setResult(""); setError(""); setRetry(v => v + 1); }}><RefreshCw className="w-4 h-4 text-accent"/>Actualiser</button>
+        <button type="button" className={secondary} disabled={demo || !api || busy} onClick={() => { setResult(""); setError(""); setRetry(v => v + 1); }}><RefreshCw className="w-4 h-4 text-accent"/>{t("Actualiser")}</button>
       </div>
     </article>
     <p className={muted + " text-body-sm"}>{t(demo ? "Aperçu fictif : aucune opération réelle et aucun export." :
