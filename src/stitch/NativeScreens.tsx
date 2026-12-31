@@ -108,7 +108,7 @@ export function DrivePanel({state,locale=DEFAULT_LOCALE}:{state:NativeState;loca
       <span className={"text-label-sm "+muted}>{t.localInventory}</span>
     </div>
     {state.volumeLoading&&<p role="status" className={mono+" "+muted}>{t.loading}</p>}
-    {state.volumeError&&<StatusError message={state.volumeError}/>}
+    {state.volumeError&&<StatusError message={state.volumeError} locale={locale}/>}
     {!state.volumeLoading&&!state.volumeError&&state.volumes!==null&&shown.length===0&&<p className={surface+" p-gutter-lg text-body-md "+muted}>{volumes.length===0?t.none:t.noMatch}</p>}
     {!state.volumeError&&<section className="grid grid-cols-1 lg:grid-cols-2 gap-gutter-lg items-stretch">{shown.map(volume=><VolumeCard key={volume.id} volume={volume} locale={locale}/>)}</section>}
   </>;
@@ -180,17 +180,17 @@ export function NativeScreen({page,theme,toggleTheme,state,locale=DEFAULT_LOCALE
       <div className="flex items-center gap-gutter-md min-w-0"><h1 className="font-headline text-headline-md">{titles[page]}</h1><span className={"inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-label-sm "+muted}>{supported?t.nativeData:t.unavailable}</span></div>
       <div className="flex gap-gutter-sm items-center">
         <button id="theme-toggle" type="button" aria-label={t.toggleTheme} className={secondary+" inline-flex items-center gap-gutter-xs"} onClick={toggleTheme}><Sun className="w-4 h-4 text-accent" aria-hidden="true"/>{theme==="dark"?t.light:t.dark}</button>
-        {(page==="treemap"||page==="fichiers-volumineux")&&state.active&&<button type="button" className={secondary} disabled={state.cancelling} onClick={()=>void state.cancel()}>Annuler l’analyse</button>}
-        {page==="disques"?<button type="button" className={button} disabled={state.volumeLoading} onClick={()=>void state.refresh()}><RefreshCw className="w-4 h-4" aria-hidden="true"/>Actualiser</button>:scanSupported?<button type="button" className={button} disabled={state.active||state.choosing||state.cacheBusy||state.duplicateBusy} onClick={()=>void state.choose()}><ScanLine className="w-4 h-4" aria-hidden="true"/>{state.report&&state.report.status!=="running"?"Actualiser le scan":"Analyser un dossier"}</button>:null}
+        {(page==="treemap"||page==="fichiers-volumineux")&&state.active&&<button type="button" className={secondary} disabled={state.cancelling} onClick={()=>void state.cancel()}>{t.cancelScan}</button>}
+        {page==="disques"?<button type="button" className={button} disabled={state.volumeLoading} onClick={()=>void state.refresh()}><RefreshCw className="w-4 h-4" aria-hidden="true"/>{t.refresh}</button>:scanSupported?<button type="button" className={button} disabled={state.active||state.choosing||state.cacheBusy||state.duplicateBusy} onClick={()=>void state.choose()}><ScanLine className="w-4 h-4" aria-hidden="true"/>{state.report&&state.report.status!=="running"?t.refreshScan:t.analyzeFolder}</button>:null}
       </div>
     </header>
     <main className="flex-1 p-gutter-xl flex flex-col gap-gutter-xl">
       {scanSupported&&page!=="disques"&&<CachePanel state={state}/>}
-      {(page==="treemap"||page==="fichiers-volumineux")&&state.scanError&&<StatusError message={state.scanError}/>}
-      {(page==="treemap"||page==="fichiers-volumineux")&&state.pollError&&<button type="button" className={secondary+" self-start"} onClick={state.retryScan}>Actualiser le rapport</button>}
-      {(page==="treemap"||page==="fichiers-volumineux")&&state.active&&!state.report&&<p role="status" className={muted}>Analyse démarrée…</p>}
+      {(page==="treemap"||page==="fichiers-volumineux")&&state.scanError&&<StatusError message={state.scanError} locale={locale}/>}
+      {(page==="treemap"||page==="fichiers-volumineux")&&state.pollError&&<button type="button" className={secondary+" self-start"} onClick={state.retryScan}>{t.refreshReport}</button>}
+      {(page==="treemap"||page==="fichiers-volumineux")&&state.active&&!state.report&&<p role="status" className={muted}>{t.scanStarted}</p>}
       {page!=="explorateur"&&state.fileForge.error&&<p role="alert" className="text-light-error dark:text-dark-error">{state.fileForge.error}</p>}
-      {page==="dashboard"&&<>{state.volumeError&&<StatusError message={state.volumeError}/>}<StorageDashboardPanels locale={locale} state={state} capacity={<Capacity state={state} locale={locale}/>} volumeCards={(state.volumes??[]).slice(0,6).map(volume=><VolumeCard key={volume.id} volume={volume} locale={locale}/>)}/><ScanPanel state={state} explorer={false} locale={locale}/></>}
+      {page==="dashboard"&&<>{state.volumeError&&<StatusError message={state.volumeError} locale={locale}/>}<StorageDashboardPanels locale={locale} state={state} capacity={<Capacity state={state} locale={locale}/>} volumeCards={(state.volumes??[]).slice(0,6).map(volume=><VolumeCard key={volume.id} volume={volume} locale={locale}/>)}/><ScanPanel state={state} explorer={false} locale={locale}/></>}
       {page==="disques"&&<><NativeVolumeBrowser session={state.volumeBrowser} choose={state.chooseVolume} blocked={state.active||state.choosing||state.duplicateBusy||state.cacheBusy||state.fileForge.busy} showCatalog={false}/><DrivePanel state={state} locale={locale}/></>}
       {page==="explorateur"&&<><NativeVolumeBrowser session={state.volumeBrowser} choose={state.chooseVolume} blocked={state.active||state.choosing||state.duplicateBusy||state.cacheBusy||state.fileForge.busy} showCatalog copyIntentAvailable={Boolean(state.fileForge.api&&state.transfer.available)}/>
       {state.fileForge.selection&&!state.fileForge.busy&&state.transferApi?.fileForgeSearchApi&&typeof state.transferApi.fileForgeSearchApi==="object"&&<NativeFileForgeSearch locale={locale} key={state.fileForge.selection.root_id} api={state.transferApi.fileForgeSearchApi} rootId={state.fileForge.selection.root_id} report={state.report}/>}
