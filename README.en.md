@@ -19,6 +19,20 @@ SyncForge and HomeCloud are deferred to later releases. LAN and remote sharing a
 
 **Technical version: 0.1.0. The current candidate is not approved for distribution.** The planned target is Windows 11, x64 and ARM64. Successful CI runs and synthetic test fixtures are not a clean installation, a complete native user journey or a signed public release. See the [release checklist and historical evidence (French)](docs/versioning-release-v1.md) and [technical details (French)](README.md#état-de-développement-et-preuves-historiques).
 
+**Development checkpoint, 31 December 2026:** all twelve Atlas PRs
+(#699–#710) are merged into `dev` `6b6711e470d3cbfac3ea02d427ab366d4e63ff90`.
+[General CI run 52927002843](https://github.com/LylianMichel/DiskForge/actions/runs/52927002843)
+passed both Linux and Windows ARM64 jobs, without building a new installer.
+The light/dark palette, dashboard, results, FileForge, reports, game
+inventory and history have been refined. Development tickets
+[#106](https://github.com/LylianMichel/DiskForge/issues/106) and
+[#107](https://github.com/LylianMichel/DiskForge/issues/107) are closed:
+tab recovery with a missing volume, volume reconnection and navigation
+from analysis results were confirmed by the developer on an earlier
+candidate. See the issue reports for limitations. Final distribution,
+redistributed-component notices and code signing
+([#623](https://github.com/LylianMichel/DiskForge/issues/623)) remain separate.
+
 **Development checkpoint, 30 December 2026:** a redesigned multicolour
 interface, softer light theme, NSIS setup artwork and keyboard shortcut to
 the main content have been integrated. Individual FR/EN components and
