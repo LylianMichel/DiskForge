@@ -3,6 +3,30 @@
 Les entrées ci-dessous décrivent les jalons de la roadmap, pas des tags Git,
 ni des releases publiées. La version technique du socle reste `0.1.0`.
 
+## Non publié — relevé de développement du 31/12/2026 (0.1.0)
+
+- Atlas (#699–#710) : douze PR fusionnées, palette claire/sombre neutre
+  avec accents de modules, hiérarchie du tableau de bord, densité des
+  résultats, Treemap, rapports, inventaire de jeux et historique, contrôles
+  de présentation FileForge et messages de simulation. Aucun élargissement
+  des fonctionnalités natives ou droits.
+- CI individuelles 24/24 réussies ; [CI intégrée 52927002843](https://github.com/LylianMichel/DiskForge/actions/runs/52927002843)
+  Linux et Windows ARM64 2/2 sur `dev` `6b6711e470d3cbfac3ea02d427ab366d4e63ff90`.
+  La recette interne combinée a également produit 172 tests frontend réussis
+  et une compilation ARM64 optimisée sans installateur ; les 152 tests du
+  domaine Rust concernaient le premier lot, sans changement Rust ensuite.
+  Les aperçus fictifs, la compilation et les tests automatisés ne sont pas
+  une recette graphique native du candidat final.
+- #106 et #107 : clôtures de développement le 31/12 après confirmation
+  déclarative des derniers contrôles du candidat précédent, en complément
+  des recettes et PR historiques. Voir les [preuves #106](https://github.com/LylianMichel/DiskForge/issues/106)
+  et [preuves #107](https://github.com/LylianMichel/DiskForge/issues/107).
+- #39, #41–44 et #623 restent ouverts au relevé ; le développeur a indiqué
+  que #39, #41 et #42 fonctionnent, sans fournir de nouveau résultat détaillé
+  pour l'ensemble de leurs critères. Aucun déplacement natif sûr, audit
+  final, installation vierge du nouvel artefact, signature ou publication
+  supplémentaire n'est déclaré validé par cette mise à jour.
+
 ## Non publié — relevé de développement du 30/12/2026 (0.1.0)
 
 - Périmètre V1 publique locale visé : DiskForge et FileForge, sous réserve
