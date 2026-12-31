@@ -10,6 +10,23 @@ DiskForge est une application desktop open source d'analyse du stockage et d'exp
 
 **Version technique actuelle : 0.1.0, candidat non validé pour diffusion.** Aucun installateur n'est recommandé pour le public à ce stade. Cible prévue : Windows 11 x64 et ARM64. Les contributions propres à DiskForge sont publiques sous GPL-3.0-only ; les composants tiers gardent leurs propres licences ([détails](docs/licensing.md)).
 
+**Relevé de développement du 31/12/2026 :** les 12 PR Atlas (#699–#710)
+sont intégrées dans `dev` `6b6711e470d3cbfac3ea02d427ab366d4e63ff90`.
+La [CI générale 52927002843](https://github.com/LylianMichel/DiskForge/actions/runs/52927002843)
+a réussi ses deux jobs Linux et Windows ARM64, sans nouvel installateur.
+La palette claire/sombre, la lisibilité du tableau de bord, les résultats,
+FileForge, les rapports, l'inventaire de jeux et l'historique ont évolué.
+Les tickets [#106](https://github.com/LylianMichel/DiskForge/issues/106)
+et [#107](https://github.com/LylianMichel/DiskForge/issues/107) sont clos
+pour le développement : reprise des onglets avec volume absent, retour du
+volume et navigation depuis les résultats, avec confirmation du développeur
+sur le candidat précédent. Voir les rapports d'issue pour les limites.
+Le jalon [#39](https://github.com/LylianMichel/DiskForge/issues/39) est clos
+sur le périmètre copie vérifiée conservant la source ; le déplacement natif
+est reporté au [#712](https://github.com/LylianMichel/DiskForge/issues/712),
+sans activation. Le candidat de diffusion final, ses licences redistribuées et la signature
+[#623](https://github.com/LylianMichel/DiskForge/issues/623) restent à valider.
+
 **Relevé de développement du 30/12/2026 :** nouvelle identité visuelle
 multicolore, thème clair adouci, visuels de setup NSIS et accès clavier direct
 au contenu. Des composants et parcours fictifs FR/EN sont intégrés, mais

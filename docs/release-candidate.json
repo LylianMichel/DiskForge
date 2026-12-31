@@ -104,5 +104,60 @@
       "payloadExtracted": false,
       "installerLaunched": false
     }
+  },
+  "latestDevelopmentCheckpoint": {
+    "date": "2026-12-31",
+    "devCommit": "6b6711e470d3cbfac3ea02d427ab366d4e63ff90",
+    "verificationCiRun": "52927002843",
+    "verificationStatus": "success-no-bundle",
+    "atlasMergedPrs": [
+      699,
+      700,
+      701,
+      702,
+      703,
+      704,
+      705,
+      706,
+      707,
+      708,
+      709,
+      710
+    ],
+    "atlasIndividualCiJobsPassed": 24,
+    "integratedCiJobsPassed": 2,
+    "localCombinedFrontendTestsPassed": 172,
+    "localOptimizedArm64Build": "SUCCESS_NO_INSTALLER",
+    "historicalRustDomainTestsPassed": 152,
+    "developmentClosedIssues": [
+      39,
+      106,
+      107
+    ],
+    "openClassicReleaseTickets": [
+      41,
+      42,
+      43,
+      44
+    ],
+    "signatureIssue": 623,
+    "installerAcceptance": "NOT_ATTESTED_FOR_NEW_CANDIDATE",
+    "releaseStatus": "NO_GO_PUBLISH",
+    "scope": "DiskForge and FileForge local only; SyncForge and HomeCloud deferred",
+    "historicalInstallDeveloperAttestation": {
+      "run": "52797136005",
+      "standardCleanProfiles": "DECLARED_PASS",
+      "restorationAfterReinstall": "DECLARED_PASS",
+      "independentPayloadIdentity": "NOT_ATTESTED",
+      "appliesToNewCandidate": false
+    },
+    "moveDeveloperAttestation": {
+      "issue": 39,
+      "declaredResult": "PASS",
+      "exactCandidateAndApplicationAction": "NOT_IDENTIFIED",
+      "nativeProductMoveVerified": false,
+      "scopeDecision": "V1_VERIFIED_COPY_ONLY_NATIVE_MOVE_DEFERRED"
+    },
+    "deferredNativeMoveIssue": 712
   }
 }
