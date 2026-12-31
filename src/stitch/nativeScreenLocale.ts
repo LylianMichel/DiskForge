@@ -28,6 +28,12 @@ const EN_TITLES:Readonly<Record<Page,string>>=Object.freeze({
 });
 const FR=Object.freeze({
   "nativeData": "Données natives",
+  "cancelScan": "Annuler l’analyse",
+  "refresh": "Actualiser",
+  "refreshScan": "Actualiser le scan",
+  "analyzeFolder": "Analyser un dossier",
+  "refreshReport": "Actualiser le rapport",
+  "scanStarted": "Analyse démarrée…",
   "unavailable": "Indisponible",
   "toggleTheme": "Basculer le thème clair ou sombre",
   "light": "Mode clair",
@@ -45,6 +51,12 @@ const FR=Object.freeze({
 });
 const EN:Readonly<Record<keyof typeof FR,string>>=Object.freeze({
   "nativeData": "Native data",
+  "cancelScan": "Cancel scan",
+  "refresh": "Refresh",
+  "refreshScan": "Refresh scan",
+  "analyzeFolder": "Analyze folder",
+  "refreshReport": "Refresh report",
+  "scanStarted": "Scan started…",
   "unavailable": "Unavailable",
   "toggleTheme": "Toggle light or dark theme",
   "light": "Light mode",
