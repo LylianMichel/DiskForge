@@ -1,0 +1,52 @@
+name: P07-042 independent tool info only (diagnostic draft)
+on:
+  pull_request:
+    branches: [dev]
+    types: [opened]
+    paths:
+      - '.github/workflows/p07-042-nsis-tool-info-qa.yml'
+      - 'tests/e2e/p07_042_nsis_tool_info_qa.py'
+permissions:
+  contents: read
+jobs:
+  tool-info:
+    if: github.event.action == 'opened' && github.event.pull_request.draft == true && github.repository == 'LylianMichel/DiskForge' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.head_ref == 'test/p07-042-nsis-tool-info-qa' && github.base_ref == 'dev' && github.event.pull_request.base.sha == 'c88056dacc00b27f3a66b42a4eecf6dbdd560598'
+    runs-on: windows-11-vs2026-arm
+    timeout-minutes: 5
+    steps:
+      - name: Checkout reviewed diagnostic head (not merge ref)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact two-file direct child and helper digest
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'c88056dacc00b27f3a66b42a4eecf6dbdd560598'
+          if ($env:EXPECTED_HEAD -cnotmatch '^[0-9a-f]{40}$') { throw 'HEAD format' }
+          $row = git rev-list --parents -n 1 HEAD
+          if ($LASTEXITCODE -ne 0 -or $row -cne "$($env:EXPECTED_HEAD) $base") { throw 'HEAD mismatch' }
+          $files = @(git diff --name-status $base HEAD)
+          if ($LASTEXITCODE -ne 0 -or $files.Count -ne 2) { throw 'Scope mismatch' }
+          $expected = @("A`t.github/workflows/p07-042-nsis-tool-info-qa.yml","A`ttests/e2e/p07_042_nsis_tool_info_qa.py")
+          if (@(Compare-Object -ReferenceObject $expected -DifferenceObject $files -CaseSensitive).Count -ne 0) { throw 'Scope mismatch' }
+          $script = 'tests/e2e/p07_042_nsis_tool_info_qa.py'
+          $digest = (Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -cne 'b6af71eb12b047edf83f65e21acda4a78a39f05ec4ef4b18b90938a64a7e1643') { throw 'Helper digest mismatch' }
+          Write-Host 'Exact tool-info source and scope matched.'
+      - name: Fixed preinstalled tool info (aggregate diagnostic only)
+        shell: pwsh
+        env:
+          DF_QA_TOOL_INFO: REVIEWED_INFO_ONLY
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -B tests/e2e/p07_042_nsis_tool_info_qa.py --probe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
