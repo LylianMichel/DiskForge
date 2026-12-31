@@ -3,7 +3,14 @@
 Les entrées ci-dessous décrivent les jalons de la roadmap, pas des tags Git,
 ni des releases publiées. La version technique du socle reste `0.1.0`.
 
-## Non publié — relevé de développement du 31/12/2026 (0.1.0)
+## Non publié — V1 locale minimale, 31/12/2026 à 12 h 40 CET (0.1.0)
+
+- Décision de périmètre : analyse, navigation et recherche locales, copies vérifiées conservant la source sans écrasement, rapports, thème clair/sombre et installation. Déplacement réel, écrasement, corbeille, SMB, détection automatique des jeux et modules réseau reportés sans activation.
+- #714 documentation FileForge ; #715 complément de libellés FR/EN (localisation #673 encore partielle) ; #716 inventaire déclaratif et préparation des notices. Aucune modification du moteur ou des autorisations.
+- CI individuelle 6/6 puis [CI intégrée 52954899572](https://github.com/LylianMichel/DiskForge/actions/runs/52954899572) 2/2 sur `dev` `d630de829398becb1825e12186a6d0b5aae15cc1`, sans nouvel installateur.
+- #41–43 clos pour le développement ; contrôles finaux regroupés au #713, signature #623 maintenue et décisions #44/#134 ouvertes. Aucun tag, ni preuve du nouvel artefact final, ni GO de diffusion.
+
+## Non publié — relevé de développement du 31/12/2026 (0.1.0, historique)
 
 - Atlas (#699–#710) : douze PR fusionnées, palette claire/sombre neutre
   avec accents de modules, hiérarchie du tableau de bord, densité des

@@ -13,7 +13,33 @@ Source de vérité : [roadmap §§6–8 et 10](07-diskforge.md), [issues GitHub]
 [README](../README.md), [CHANGELOG](../CHANGELOG.md) et
 [descripteur provisoire](release-candidate.json).
 
-## Mise à jour du 31/12/2026 — intégration Atlas et clôtures de développement
+## Mise à jour du 31/12/2026, 12 h 40 CET — dossier de recette minimale
+
+**NO-GO diffusion en l'état.** Le périmètre décidé est l'analyse, la navigation et la recherche FileForge locales, les copies vérifiées conservant la source sans écrasement, les rapports, l'interface claire/sombre et l'installation. Déplacement réel, écrasement, corbeille, SMB, détection automatique des jeux et modules réseau sont reportés sans activation. Ne pas assimiler ce périmètre à la roadmap complète.
+
+Les PR #714–#716 sont intégrées. [CI 52954899572](https://github.com/LylianMichel/DiskForge/actions/runs/52954899572) 2/2 sur `d630de829398becb1825e12186a6d0b5aae15cc1` : Linux et compilation Windows ARM64, sans nouvel installateur. La clôture de développement de #39, #41–43, #106 et #107 ne valide pas les artefacts destinés à la diffusion. #713 et #623 restent obligatoires ; #44 et #134 restent ouverts.
+
+### Journal de recette à compléter par architecture
+
+Reporter chaque résultat sur un candidat final identifié, sur un environnement Windows de test propre avec des données exclusivement fictives. Les deux colonnes commencent à **non exécuté** pour ce candidat ; ne pas recopier une preuve historique comme résultat actuel. Pour chaque anomalie, indiquer l'étape et la conséquence observable sans collecter de noms, chemins ou contenus personnels.
+
+| Contrôle attendu | x64 | ARM64 |
+| --- | --- | --- |
+| Identité, provenance, SHA-256 et signature du setup et de son contenu | Non exécuté | Non exécuté |
+| Installation standard, WebView2, premier démarrage | Non exécuté | Non exécuté |
+| Analyse locale et navigation/recherche dans un dossier fictif choisi | Non exécuté | Non exécuté |
+| Copie vérifiée : original conservé, destination correcte, aucun écrasement | Non exécuté | Non exécuté |
+| Rapport local, thème clair/sombre et navigation clavier | Non exécuté | Non exécuté |
+| Fonctions reportées et lecteur externe non annoncés ni activés sans leur validation | Non exécuté | Non exécuté |
+| Redémarrage, persistance, désinstallation/réinstallation et restauration des réglages fictifs | Non exécuté | Non exécuté |
+| Mise à jour manuelle officielle sans perte de données/réglages | Non exécuté | Non exécuté |
+| Contrôles de droits et confidentialité, audit actuel et dossier de notices/source | Non exécuté | Non exécuté |
+
+Identifiant du commit final : à renseigner. Run de packaging : à renseigner. Identité/empreintes des artefacts : à renseigner. Date et contexte de chaque recette : à renseigner. Résultat indépendant ou déclaration DEV : distinguer explicitement. Les éléments du [dossier des notices](release-notices-checklist.md) doivent être vérifiés sur les fichiers réellement livrés.
+
+Ne pas publier de tag, de release ou de binaire avant les contrôles obligatoires et le GO distinct. Les relevés précédents restent historiques.
+
+## Mise à jour du 31/12/2026 — intégration Atlas et clôtures de développement (historique)
 
 Le périmètre public prévu demeure **DiskForge + FileForge local** ;
 SyncForge et HomeCloud sont différés. Version technique 0.1.0 inchangée,

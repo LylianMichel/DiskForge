@@ -10,16 +10,19 @@ DiskForge is an open-source desktop application for storage analysis and local f
 
 - Analyze authorized folders and visualize disk usage.
 - Browse and search local files.
-- Identify duplicate candidates.
-- Perform verified copies without overwriting existing files.
+- Identify duplicate candidates for analysis, not deletion.
+- Perform verified copies without overwriting existing files, retaining the original.
+- View local reports, use light/dark appearance and install the validated desktop package.
 
-SyncForge and HomeCloud are deferred to later releases. LAN and remote sharing are not announced for V1. Verified copying is not the same as a fully verified move; automatic deletion, arbitrary game migration and the trusted external reader are not approved features for public use at this stage.
+Real moves, overwrites, trash, SMB, automatic game detection, network SyncForge and HomeCloud are deferred to later releases. These features are not announced as available in V1. The external reader remains disabled pending its separate trust validation.
 
 ## Current status
 
 **Technical version: 0.1.0. The current candidate is not approved for distribution.** The planned target is Windows 11, x64 and ARM64. Successful CI runs and synthetic test fixtures are not a clean installation, a complete native user journey or a signed public release. See the [release checklist and historical evidence (French)](docs/versioning-release-v1.md) and [technical details (French)](README.md#état-de-développement-et-preuves-historiques).
 
-**Development checkpoint, 31 December 2026:** all twelve Atlas PRs
+**Latest development checkpoint, 31 December 2026, 12:40 CET:** #714 (FileForge documentation), #715 (additional FR/EN presentation labels) and #716 (notices preparation) are merged. [Integrated CI run 52954899572](https://github.com/LylianMichel/DiskForge/actions/runs/52954899572) for commit `d630de829398becb1825e12186a6d0b5aae15cc1` passed both Linux and Windows ARM64 jobs, without a new installer. Development tickets #39, #41–43, #106 and #107 are closed; this does not approve the final candidate. [Final acceptance #713](docs/versioning-release-v1.md), [distribution notices](docs/release-notices-checklist.md) and signing #623 remain mandatory before the separate #44/#134 release decision. Localization #673 remains partial.
+
+**Atlas development checkpoint, 31 December 2026 (historical):** all twelve Atlas PRs
 (#699–#710) are merged into `dev` `6b6711e470d3cbfac3ea02d427ab366d4e63ff90`.
 [General CI run 52927002843](https://github.com/LylianMichel/DiskForge/actions/runs/52927002843)
 passed both Linux and Windows ARM64 jobs, without building a new installer.
