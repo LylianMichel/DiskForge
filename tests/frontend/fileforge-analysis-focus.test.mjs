@@ -61,5 +61,13 @@ test("FileForge analysis result pagination, sort and retry preserve keyboard foc
     assert.equal(document.activeElement,outside);
     assert.equal(pending.length,5,"focus changes cannot create extra reads");
     assert.equal(origins.length,1,"no automatic selection");
+    const folderButton=button("Dossier dans FileForge");
+    await act(async()=>reactRoot.render(React.createElement(NativeFileTable,{state,locale:"en"})));
+    assert.equal(button("Folder in FileForge"),folderButton);
+    assert.equal(button("Dossier dans FileForge"),undefined);
+    assert.equal(pending.length,5,"locale does not start a new read");
+    assert.equal(origins.length,1,"locale does not select a folder");
+    await focusClick(folderButton);
+    assert.deepEqual(origins[1],{kind:"file_result",scan_id:7,sort:"path-asc",page:1,large_only:false,filters:{},row_index:0});
   }finally{if(reactRoot)await act(async()=>reactRoot.unmount());await server.close();dom.window.close();}
 });
