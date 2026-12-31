@@ -29,7 +29,11 @@ inventory and history have been refined. Development tickets
 [#107](https://github.com/LylianMichel/DiskForge/issues/107) are closed:
 tab recovery with a missing volume, volume reconnection and navigation
 from analysis results were confirmed by the developer on an earlier
-candidate. See the issue reports for limitations. Final distribution,
+candidate. See the issue reports for limitations. Milestone
+[#39](https://github.com/LylianMichel/DiskForge/issues/39) is closed for the
+verified-copy scope (original retained); native moves are deferred to
+[#712](https://github.com/LylianMichel/DiskForge/issues/712), without activation.
+Final distribution,
 redistributed-component notices and code signing
 ([#623](https://github.com/LylianMichel/DiskForge/issues/623)) remain separate.
 
