@@ -123,19 +123,19 @@ export function NativeReports({ api, demo = false,locale=DEFAULT_LOCALE }: { api
     {error && <p role="alert" className="text-light-error dark:text-dark-error break-all">{error}</p>}
     {result && <p role="status" className={muted}>{result}</p>}
     <div className="grid grid-cols-1 xl:grid-cols-5 gap-gutter-lg items-start">
-      <article className={surface + " xl:col-span-3 overflow-x-auto"}>
-        <table className="w-full text-left border-collapse">
+      <article className={surface + " min-w-0 xl:col-span-3 overflow-x-auto"}>
+        <table className="w-full min-w-[33rem] text-left border-collapse">
           <thead className={"bg-light-surface-container-low dark:bg-dark-surface-container-low text-label-sm uppercase " + muted}>
-            <tr>{(["Rapport & date", "Opération", "Volume", "État"] as const).map(title => <th key={title} scope="col" className="px-gutter-lg py-gutter-md">{t(title)}</th>)}</tr>
+            <tr>{(["Rapport & date", "Opération", "Volume", "État"] as const).map(title => <th key={title} scope="col" className="px-gutter-md py-gutter-sm">{t(title)}</th>)}</tr>
           </thead>
           <tbody>{filtered.map(row => <tr key={row.id} className={"border-t border-light-outline-variant dark:border-dark-outline-variant " +
             (row.id === selectedId ? "bg-light-surface-container-high dark:bg-dark-surface-container-high" : "")} data-report-row={row.id}>
-            <td className="px-gutter-lg py-gutter-md"><button type="button" className="font-mono text-accent text-body-md hover:underline" disabled={busy}
+            <td className="px-gutter-md py-gutter-sm"><button type="button" className="font-mono text-accent text-body-md hover:underline" disabled={busy}
               aria-pressed={row.id === selectedId} onClick={() => select(row.id)}>{reportId(row.id)}</button>
               <p className={muted + " text-body-sm"}>{date(row.updated_at,locale)}</p></td>
-            <td className="px-gutter-lg py-gutter-md"><p className="font-title text-title-md">{t("Copie locale")}</p><p className={muted + " text-body-sm"}>{t("Chemins masqués")}</p></td>
-            <td className="px-gutter-lg py-gutter-md font-mono">{formatDisplayBytes(row.copied_bytes,locale)} / {formatDisplayBytes(row.total_bytes,locale)}</td>
-            <td className="px-gutter-lg py-gutter-md"><span className={"text-label-sm rounded-sm px-gutter-xs py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high " + statusColor(row.status)}>{labels[row.status]}</span></td>
+            <td className="px-gutter-md py-gutter-sm"><p className="font-title text-title-md">{t("Copie locale")}</p><p className={muted + " text-body-sm"}>{t("Chemins masqués")}</p></td>
+            <td className="px-gutter-md py-gutter-sm font-mono text-mono-sm tabular-nums whitespace-nowrap">{formatDisplayBytes(row.copied_bytes,locale)} / {formatDisplayBytes(row.total_bytes,locale)}</td>
+            <td className="px-gutter-md py-gutter-sm"><span className={"inline-flex whitespace-nowrap text-label-sm rounded-sm px-gutter-xs py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high " + statusColor(row.status)}>{labels[row.status]}</span></td>
           </tr>)}</tbody>
         </table>
         {rows !== null && filtered.length === 0 && <p className={muted + " p-gutter-lg"}>{t("Aucun rapport correspondant.")}</p>}
