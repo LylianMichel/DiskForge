@@ -55,11 +55,13 @@ test("Demo workflow locale #673 preserves fixture identity and simulated control
     await render("Explorateur","fr");
     assert.deepEqual([...document.querySelectorAll("tr[data-name]")].map(row=>[row.dataset.name,row.hidden]),rows);
     await render("Transfert","en");
+    assert.match(document.body.textContent,/Simulation only: no files are written, even after confirmation\./);
     const checkbox=document.querySelector("#verify-checksum");
     assert.equal(checkbox.disabled,true);assert.equal(checkbox.checked,true);
     await select(document.querySelector("#open-confirm-btn"));
     assert.deepEqual(calls,["Preview only: no action on your files."]);
     await render("Transfert","fr");
+    assert.match(document.body.textContent,/Simulation uniquement : aucune écriture, même après confirmation\./);
     assert.equal(checkbox,document.querySelector("#verify-checksum"));
     assert.equal(checkbox.disabled,true);assert.equal(checkbox.checked,true);
     assert.deepEqual(calls,["Preview only: no action on your files."]);
