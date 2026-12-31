@@ -6,11 +6,13 @@ DiskForge est une application desktop open source d'analyse du stockage et d'exp
 
 ## V1 publique visée
 
-**DiskForge + FileForge, en local uniquement.** Périmètre prévu, sous réserve de recette : analyse des dossiers autorisés, visualisation de l'espace, recherche et navigation, détection des doublons et copies vérifiées sans écrasement. SyncForge et HomeCloud sont reportés à des versions ultérieures ; aucun partage LAN ou distant n'est annoncé pour cette V1.
+**DiskForge + FileForge, en local uniquement.** Périmètre minimal retenu le 31/12, sous réserve de recette : analyse des dossiers autorisés, visualisation de l'espace, recherche et navigation, copies vérifiées conservant la source sans écrasement, rapports, interface claire/sombre et installation. Les doublons sont des résultats d'analyse, pas une autorisation de suppression. Déplacement réel, écrasement, corbeille, SMB, détection automatique des jeux, SyncForge et HomeCloud réseau sont reportés à des mises à jour ultérieures ; ils ne sont pas annoncés comme disponibles.
 
 **Version technique actuelle : 0.1.0, candidat non validé pour diffusion.** Aucun installateur n'est recommandé pour le public à ce stade. Cible prévue : Windows 11 x64 et ARM64. Les contributions propres à DiskForge sont publiques sous GPL-3.0-only ; les composants tiers gardent leurs propres licences ([détails](docs/licensing.md)).
 
-**Relevé de développement du 31/12/2026 :** les 12 PR Atlas (#699–#710)
+**Dernier relevé de développement du 31/12/2026, 12 h 40 CET :** #714 (documentation FileForge), #715 (libellés FR/EN supplémentaires, présentation seulement) et #716 (préparation des notices) sont fusionnées. La [CI intégrée 52954899572](https://github.com/LylianMichel/DiskForge/actions/runs/52954899572) du commit `d630de829398becb1825e12186a6d0b5aae15cc1` a réussi 2/2 (Linux et Windows ARM64), sans nouveau setup. #39, #41–43, #106 et #107 sont clos en développement, sans validation du candidat final. La [recette #713](docs/versioning-release-v1.md), les [notices](docs/release-notices-checklist.md) et la signature #623 restent obligatoires ; décision de diffusion #44/#134 distincte. La localisation #673 demeure partielle.
+
+**Relevé Atlas du 31/12/2026 (historique) :** les 12 PR Atlas (#699–#710)
 sont intégrées dans `dev` `6b6711e470d3cbfac3ea02d427ab366d4e63ff90`.
 La [CI générale 52927002843](https://github.com/LylianMichel/DiskForge/actions/runs/52927002843)
 a réussi ses deux jobs Linux et Windows ARM64, sans nouvel installateur.
