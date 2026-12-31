@@ -130,11 +130,11 @@
     "localOptimizedArm64Build": "SUCCESS_NO_INSTALLER",
     "historicalRustDomainTestsPassed": 152,
     "developmentClosedIssues": [
+      39,
       106,
       107
     ],
     "openClassicReleaseTickets": [
-      39,
       41,
       42,
       43,
@@ -155,7 +155,9 @@
       "issue": 39,
       "declaredResult": "PASS",
       "exactCandidateAndApplicationAction": "NOT_IDENTIFIED",
-      "nativeProductMoveVerified": false
-    }
+      "nativeProductMoveVerified": false,
+      "scopeDecision": "V1_VERIFIED_COPY_ONLY_NATIVE_MOVE_DEFERRED"
+    },
+    "deferredNativeMoveIssue": 712
   }
 }
