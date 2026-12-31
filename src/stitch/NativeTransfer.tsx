@@ -1,6 +1,7 @@
-import {DEFAULT_LOCALE,type DisplayLocale} from "./locale";
+import {DEFAULT_LOCALE,safeDisplayLocale,type DisplayLocale} from "./locale";
 import {formatDisplayBytes} from "./displayFormatting";
 import {transferHistoryLabels} from "./transferHistoryLocale";
+import {nativeTransferCopyLabels} from "./nativeTransferCopyLocale";
 import {NativeCopyQueue} from "./NativeCopyQueue";
 import {NativeTransferPauseControls} from "./NativeTransferPauseControls";
 import {NativeSyncForgePreview} from "./NativeSyncForgePreview";
@@ -33,25 +34,26 @@ function TransferDetails({job,locale=DEFAULT_LOCALE}:{job:TransferRecord;locale?
   </article>;
 }
 /** One copy panel, same NativeTransferState instance on both routes. */
-export function NativeTransferCopyPanel({transfer,origin,blocked=false}:{transfer:NativeTransferState;origin:"fileforge"|"transfer";blocked?:boolean}) {
+export function NativeTransferCopyPanel({transfer,origin,blocked=false,locale=DEFAULT_LOCALE}:{transfer:NativeTransferState;origin:"fileforge"|"transfer";blocked?:boolean;locale?:DisplayLocale}) {
   const {job,busy,active,cancelling,directoryBusy,syncBusy,error,notice,unconfirmedAttempt,available,distinctAvailable,canCancel,observe,choose,cancel,refresh}=transfer;
   useEffect(()=>{observe();},[observe]);
   const fileforge=origin==="fileforge";
-  return <section id={fileforge?"fileforge-native-copy":undefined} tabIndex={fileforge?-1:undefined} aria-label={fileforge?"Copie vérifiée depuis FileForge":"Copie vérifiée depuis Transferts"} className="flex flex-col gap-gutter-lg">
-    <article className={surface+" p-gutter-lg flex flex-col gap-gutter-md"}><div className="flex items-start gap-gutter-md"><ShieldCheck className="w-8 h-8 text-accent shrink-0"/><div><h2 className="font-headline text-headline-md">{fileforge?"FileForge — copie vérifiée":"Copie sécurisée V0.4"}</h2><p className={muted+" text-body-md"}>Un fichier ordinaire à la fois, entre dossiers NTFS locaux sur Windows. Sélection puis confirmation dans les fenêtres natives. L’original est toujours conservé ; aucune substitution d’un fichier existant. Les ACL, flux secondaires et métadonnées étendues ne sont pas copiés.</p>{fileforge&&<p className={muted+" text-body-sm"}>Choisissez à nouveau le fichier source puis le dossier cible dans les dialogues natifs. La racine, la ligne affichée et les résultats de recherche ne donnent aucun droit de copie. Même tâche, progression et journal que dans Transferts ; aucun déplacement, renommage ou suppression.</p>}</div></div>
-    <div className="flex flex-wrap gap-gutter-sm"><button type="button" className={button} disabled={!available||busy||active||cancelling||directoryBusy||syncBusy||blocked||transfer.queue.busy||transfer.queue.active} onClick={()=>void choose()}><FolderSync className="w-4 h-4"/>{fileforge?"Copier un fichier (sélection native)":"Choisir un fichier et sa destination"}</button>{!fileforge&&distinctAvailable&&<button type="button" className={secondary} disabled={busy||active||cancelling||directoryBusy||syncBusy||blocked||transfer.queue.busy||transfer.queue.active} onClick={()=>void choose(true)}>Conserver une copie distincte</button>}{active&&<button type="button" className={secondary} disabled={cancelling||!canCancel||job?.phase==="publishing"} onClick={()=>void cancel()}>{cancelling?"Annulation…":"Annuler la copie"}</button>}<button type="button" className={secondary} disabled={busy||cancelling} onClick={refresh}>Actualiser le transfert</button>{fileforge&&<a href="#/transfert" className={secondary}>Suivre dans Transferts</a>}<a href="#/historique" className={secondary}>Journal des transferts</a></div>
+  const t=nativeTransferCopyLabels(locale);
+  return <section id={fileforge?"fileforge-native-copy":undefined} tabIndex={fileforge?-1:undefined} aria-label={fileforge?t.fileforgeAria:t.transferAria} lang={safeDisplayLocale(locale)} className="flex flex-col gap-gutter-lg">
+    <article className={surface+" p-gutter-lg flex flex-col gap-gutter-md"}><div className="flex items-start gap-gutter-md"><ShieldCheck className="w-8 h-8 text-accent shrink-0"/><div><h2 className="font-headline text-headline-md">{fileforge?t.fileforgeTitle:t.transferTitle}</h2><p className={muted+" text-body-md"}>{t.description}</p>{fileforge&&<p className={muted+" text-body-sm"}>{t.fileforgeDescription}</p>}</div></div>
+    <div className="flex flex-wrap gap-gutter-sm"><button type="button" className={button} disabled={!available||busy||active||cancelling||directoryBusy||syncBusy||blocked||transfer.queue.busy||transfer.queue.active} onClick={()=>void choose()}><FolderSync className="w-4 h-4"/>{fileforge?t.fileforgeChoose:t.transferChoose}</button>{!fileforge&&distinctAvailable&&<button type="button" className={secondary} disabled={busy||active||cancelling||directoryBusy||syncBusy||blocked||transfer.queue.busy||transfer.queue.active} onClick={()=>void choose(true)}>{t.distinct}</button>}{active&&<button type="button" className={secondary} disabled={cancelling||!canCancel||job?.phase==="publishing"} onClick={()=>void cancel()}>{cancelling?t.cancelling:t.cancel}</button>}<button type="button" className={secondary} disabled={busy||cancelling} onClick={refresh}>{t.refresh}</button>{fileforge&&<a href="#/transfert" className={secondary}>{t.follow}</a>}<a href="#/historique" className={secondary}>{t.history}</a></div>
     <NativeTransferPauseControls transfer={transfer}/>
-    {busy&&<p role="status" className="flex gap-gutter-sm"><Loader2 className="w-4 h-4 animate-spin"/>Sélection ou confirmation native…</p>}
-    {active&&job?.phase!=="paused"&&<p role="status" className={muted}>Lecture, écriture et vérification. La progression à 100 % ne signifie pas encore que la publication est terminée.</p>}
+    {busy&&<p role="status" className="flex gap-gutter-sm"><Loader2 className="w-4 h-4 animate-spin"/>{t.busy}</p>}
+    {active&&job?.phase!=="paused"&&<p role="status" className={muted}>{t.active}</p>}
     {notice&&<p role="status" className={muted}>{notice}</p>}
     {error&&<p role="alert" className="text-light-error dark:text-dark-error">{showLiteral(error)}</p>}</article>
     <NativeCopyQueue queue={transfer.queue} blocked={busy||cancelling||directoryBusy||syncBusy||blocked} sharedActive={active}/>
-    {job&&<>{unconfirmedAttempt&&<p className={muted+" text-body-sm"}>Dernière tâche enregistrée ; aucune nouvelle copie confirmée.</p>}<TransferDetails job={job}/></>}
+    {job&&<>{unconfirmedAttempt&&<p className={muted+" text-body-sm"}>{t.last}</p>}<TransferDetails job={job} locale={locale}/></>}
   </section>;
 }
 export function NativeTransfer({api,transfer,locale=DEFAULT_LOCALE}:{api:NativeApi|null;transfer:NativeTransferState;locale?:DisplayLocale}) {
-  return <section aria-label="Transfert natif" className="flex flex-col gap-gutter-lg">
-    <NativeTransferCopyPanel transfer={transfer} origin="transfer"/>
+  return <section aria-label={nativeTransferCopyLabels(locale).transferSection} className="flex flex-col gap-gutter-lg">
+    <NativeTransferCopyPanel locale={locale} transfer={transfer} origin="transfer"/>
     <NativeDirectoryComparison locale={locale} api={directoryComparisonApiFor(api)} disabled={transfer.busy||transfer.active||transfer.cancelling||transfer.directoryBusy||transfer.syncBusy||transfer.queue.busy||transfer.queue.active} onBusyChange={transfer.comparisonBusy}/>
     <NativeSyncForgePreview api={localSyncPreviewApiFor(api)} disabled={transfer.busy||transfer.active||transfer.cancelling||transfer.directoryBusy||transfer.syncBusy||transfer.queue.busy||transfer.queue.active} onBusyChange={transfer.previewBusy}/>
   </section>;
