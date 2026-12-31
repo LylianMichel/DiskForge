@@ -22,10 +22,12 @@ ni des releases publiées. La version technique du socle reste `0.1.0`.
   des recettes et PR historiques. Voir les [preuves #106](https://github.com/LylianMichel/DiskForge/issues/106)
   et [preuves #107](https://github.com/LylianMichel/DiskForge/issues/107).
 - #39, #41–44 et #623 restent ouverts au relevé ; le développeur a indiqué
-  que #39, #41 et #42 fonctionnent, sans fournir de nouveau résultat détaillé
-  pour l'ensemble de leurs critères. Aucun déplacement natif sûr, audit
-  final, installation vierge du nouvel artefact, signature ou publication
-  supplémentaire n'est déclaré validé par cette mise à jour.
+  que #39, #41 et #42 fonctionnent. Pour #39, le développeur confirme un
+  déplacement réel et un rapport correct ; l'action et le candidat exacts
+  doivent être rapprochés du transfert documenté (copie conservatoire).
+  Pour #42, il confirme le profil propre et la restauration sur le candidat
+  précédent. Ces déclarations ne valident pas indépendamment le nouveau
+  candidat, l'audit final #41, la signature ou la diffusion.
 
 ## Non publié — relevé de développement du 30/12/2026 (0.1.0)
 
