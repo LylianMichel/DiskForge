@@ -13,6 +13,29 @@ Source de vérité : [roadmap §§6–8 et 10](07-diskforge.md), [issues GitHub]
 [README](../README.md), [CHANGELOG](../CHANGELOG.md) et
 [descripteur provisoire](release-candidate.json).
 
+## Mise à jour du 31/12/2026 — intégration Atlas et clôtures de développement
+
+Le périmètre public prévu demeure **DiskForge + FileForge local** ;
+SyncForge et HomeCloud sont différés. Version technique 0.1.0 inchangée,
+aucun tag ni installateur final approuvé.
+
+| Élément | Preuve vérifiée / limite |
+| --- | --- |
+| Atlas #699–#710 | Douze PR fusionnées ; CI individuelles 24/24 réussies. |
+| Candidat intégré | `dev` `6b6711e470d3cbfac3ea02d427ab366d4e63ff90` ; [CI 52927002843](https://github.com/LylianMichel/DiskForge/actions/runs/52927002843), Linux et ARM64 2/2. Pas de nouveau setup. |
+| Recette interne | 172 tests frontend et build ARM64 optimisé sans installateur sur combinaison locale ; 152 tests Rust du premier lot (aucun changement Rust ensuite). Aperçus fictifs, pas une recette native du nouvel artefact. |
+| Installation précédente | [#42](https://github.com/LylianMichel/DiskForge/issues/42) : retour développeur favorable sur x64/ARM64 du [run 52797136005](https://github.com/LylianMichel/DiskForge/actions/runs/52797136005). Profil vierge, restauration détaillée et identité du payload final restent à confirmer. |
+| FileForge #106 | [Clôture développement](https://github.com/LylianMichel/DiskForge/issues/106) après recette de reprise des onglets, éjection/reconnexion du volume de test et confirmation du message d'indisponibilité et de la réouverture du dossier fictif. |
+| Navigation #107 | [Clôture développement](https://github.com/LylianMichel/DiskForge/issues/107) après confirmation des parcours Treemap, doublons, autres résultats, dossier indisponible, clavier et double panneau. |
+| #39, #41–44, #623 | Toujours ouverts au relevé. Le développeur indique que #39, #41 et #42 fonctionnent ; retour déclaré, sans nouvelle preuve discriminante pour chaque critère. Le déplacement natif, les contrôles finaux de sécurité/confidentialité et d'installation, l'inventaire des licences redistribuées et la signature demeurent distincts. |
+
+**Décision :** documentation de développement actualisée, pas de GO de
+diffusion. Pour l'artefact final, vérifier source correspondante,
+architecture, identité, notices, recette propre, signature et décision
+explicite de release. Ne pas reporter un succès de l'ancien candidat
+sur le nouvel exécutable. Les rapports d'issue sont la source de l'état
+courant ; les relevés ci-dessous restent historiques.
+
 ## Mise à jour du 29/12/2026, 23 h 59 CET — candidat Windows et recette externe partielle
 
 Candidat technique **0.1.0 non signé**, issu de `dev`
