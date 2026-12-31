@@ -77,7 +77,7 @@ export function Transfert({locale=DEFAULT_LOCALE}:{locale?:DisplayLocale}={}) {
 <header className="flex flex-wrap items-center justify-between gap-gutter-md border-b border-light-outline-variant dark:border-dark-outline-variant pb-gutter-md">
 <div>
 <h2 className="font-title text-title-md">{t("Aperçu avant déplacement (Simulation à blanc)")}</h2>
-<p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{t("Aucune écriture n'est effectuée tant que vous n'avez pas confirmé.")}</p>
+<p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{t("Simulation uniquement : aucune écriture, même après confirmation.")}</p>
 </div>
 <span className="font-mono text-mono-sm px-gutter-sm py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high">{t("Durée estimée : ~11 min 20 s (210 Mo/s)")}</span>
 </header>
