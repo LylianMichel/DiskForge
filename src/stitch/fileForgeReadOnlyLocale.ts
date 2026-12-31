@@ -9,6 +9,8 @@ const EN=Object.freeze({
   "Publiés": "Published",
   "Non confirmés": "Unconfirmed",
   "ID ou statut du rapport": "Report ID or status",
+  "ID ou statut…": "ID or status…",
+  "Actualiser": "Refresh",
   "Aperçu fictif : aucune opération réelle et aucun export.": "Fixture preview: no real operation and no export.",
   "100 copies récentes maximum. Les rapports n’incluent ni chemin, nom de fichier, empreinte SHA-256, ni erreur brute. Sélectionnez une ligne pour exporter.": "At most 100 recent copies. Reports contain no path, filename, SHA-256 digest or raw error. Select a row to export.",
   "Rapports natifs indisponibles.": "Native reports unavailable.",

@@ -43,6 +43,7 @@ test("NativeScreen #673 passes explicit locale to read-only children without sta
     assert.equal(document.querySelector("#theme-toggle"),theme);
     assert.equal(theme.textContent,"Light mode");
     assert.ok([...header().querySelectorAll("button")].includes(analyze));
+    assert.equal(analyze.textContent,"Analyze folder");
     assert.match(main().textContent,/No folder scanned/);
     assert.equal(main().querySelector('[aria-label="Cache de scan"]'),cache);
     assert.equal(footer().getAttribute("aria-label"),"Local Storage Suite status");
@@ -50,6 +51,7 @@ test("NativeScreen #673 passes explicit locale to read-only children without sta
     await render("treemap","en-US");
     assert.match(main().textContent,/Aucun dossier analysé/);
     assert.match(footer().textContent,/Aucune analyse sélectionnée/);
+    assert.equal(analyze.textContent,"Analyser un dossier");
     await render("fichiers-volumineux","en");
     assert.equal(header().querySelector("h1").textContent,"Large files (> 1 GB)");
     assert.match(main().textContent,/No results available/);
