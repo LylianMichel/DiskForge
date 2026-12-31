@@ -8,6 +8,51 @@ tous deux ouverts. Ce brouillon ne ferme aucun ticket, ne change pas les
 flags de release, les versions, les droits ou les associations Windows.
 Aucun tag, installateur final attesté ou publication n'est autorisé.
 
+## Mise à jour du 31/12/2026 — V1 locale minimale
+
+Décision développeur explicite : la V1 publique visée est un seul desktop
+DiskForge + FileForge local, limité à l'analyse, navigation, recherche,
+copies vérifiées conservant la source sans écrasement, rapports, interface
+claire/sombre et installation. Déplacement réel (#712), écrasement,
+corbeille, SMB, détection automatique des jeux, SyncForge et HomeCloud
+réseau sont reportés et ne doivent pas être activés ni annoncés comme
+disponibles. Les critères complets des tickets d'origine demeurent ouverts.
+
+La [PR #711](https://github.com/LylianMichel/DiskForge/pull/711) a actualisé
+les README FR/EN, changelog, versionnement et descripteur commun. `dev`
+`16af7c37c3d88cdf93f37dc9ec5e83c2195ced44` a passé la
+[CI 52940491330](https://github.com/LylianMichel/DiskForge/actions/runs/52940491330)
+Linux et Windows ARM64 2/2 (sans nouvel installateur). Les douze PR Atlas
+#699–#710 sont intégrées. Les 16 pages ont été examinées en aperçu fictif
+et les tests frontend combinés ont réussi 172/172 ; ces observations ne
+constituent pas une recette native du candidat final.
+
+### Matrice de recette locale ciblée
+
+| Parcours inclus | Preuve disponible | Restant avant GO de diffusion |
+| --- | --- | --- |
+| Catalogue, racines autorisées, navigation | #97–99, #102–105 clos ; #106 et #107 clos sur recette précédente, dont reprise d'onglets après retrait/reconnexion et parcours depuis analyse confirmés par le développeur le 31/12. | Rejouer le parcours sur le candidat final ; dossier indisponible expliqué, pas de réutilisation d'ancienne autorité. |
+| Recherche et filtres | #115–117 clos pour leurs critères propres ; correctif de focus #664. | #114/#118/#119 : recherche réellement annulable, cohérence des résultats et exclusion/suppression d'index effectives sur le périmètre activé. Pas d'accès dérivé du cache. |
+| Copie vérifiée et rapports | #111 et #123 clos ; #39 clos dans périmètre copie conservatoire, transfert effectif reporté au #712. | Confirmer l'intégration réelle des copies, progression, annulation et journal commun du parcours activé (#110/#113), en préservant la source et sans écrasement. |
+| Interface et accessibilité | Atlas intégré, tests automatiques et aperçus fictifs ; #126/#366 restent ouverts. | Navigation clavier, focus, contraste et recette réelle des fonctions incluses. Localisation FR/EN #673 : partielle, aucun sélecteur global complet attesté. |
+| Fonctions reportées | #108/#109 (déplacement/écrasement), #122 (corbeille), #125 (SMB, périmètre reporté) et #365 (détection automatique des jeux) restent ouverts. | Ne pas activer ni présenter ces fonctions comme livrées ; contrôler que tout parcours reporté reste indisponible. |
+| Installation et publication | Candidat #22, run 52797136005 : deux builds NSIS ; recette standard propre x64/ARM64 et restauration déclarées réussies par le développeur. #678 clos. | #713 : candidat final exact, droits/confidentialité, audit actuel, notices, payload, installation propre et mise à jour ; #623 : signature, confiance ; #44/#134 : décision distincte. |
+
+La GPL-3.0-only de la source est adoptée depuis le 28/12 ; les droits et
+notices tiers restent distincts. Voir [licences](../licensing.md).
+L'inventaire déclaratif du 31/12 indique 469 versions de crates externes
+et 174 entrées npm, sept verrous identiques au relevé du 28/12 ; il ne
+prouve ni conformité du paquet redistribué ni audit d'avis actuels.
+
+### État des tickets au 31/12 (instantané GitHub)
+
+22/44 tickets P11 clos, 22 ouverts ; deux portes d'intégration
+(#96 et #107) closes, #113/#119/#135 ouvertes pour leurs propres critères.
+Les anciens relevés ci-dessous restent historiques. #100, #101 et #106
+sont désormais clos en développement, #107 également ; le lecteur externe
+de confiance reste conditionné à #623. #133 documente la préparation,
+pas une clôture anticipée de #132/#119 ni une autorisation de publier.
+
 ## Installation et documentation communes
 
 FileForge est intégré au dépôt DiskForge, sans application, installateur,
