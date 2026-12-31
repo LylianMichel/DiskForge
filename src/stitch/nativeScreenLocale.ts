@@ -4,7 +4,7 @@ import type {Page} from "./viewState";
 // Display labels only. Page keys remain route identifiers.
 const FR_TITLES:Readonly<Record<Page,string>>=Object.freeze({
   "dashboard": "Tableau de bord",
-  "disques": "Disques & Volumes SMART",
+  "disques": "Disques et volumes",
   "treemap": "Cartographie Treemap",
   "explorateur": "Explorateur de fichiers",
   "fichiers-volumineux": "Fichiers volumineux (> 1 Go)",
@@ -16,7 +16,7 @@ const FR_TITLES:Readonly<Record<Page,string>>=Object.freeze({
 });
 const EN_TITLES:Readonly<Record<Page,string>>=Object.freeze({
   "dashboard": "Dashboard",
-  "disques": "Drives & SMART volumes",
+  "disques": "Drives & volumes",
   "treemap": "Treemap",
   "explorateur": "File Explorer",
   "fichiers-volumineux": "Large files (> 1 GB)",
