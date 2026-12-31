@@ -5,6 +5,7 @@ import {STORAGE_MODULE_ENGLISH,storageModuleMessage,type StorageModuleMessageKey
 
 const panel="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container dark:bg-dark-surface-container";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
+const secondaryLink="inline-flex min-h-8 max-w-full items-center rounded px-gutter-md py-gutter-xs border border-light-outline-variant dark:border-dark-outline-variant text-accent text-label-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [overflow-wrap:anywhere] self-start";
 type Layout={module:"SyncForge"|"HomeCloud";title:string;description:string;tableTitle:string;columns:readonly string[];empty:string;inspector:string;inspectorText:string;action:string;cards?:readonly {title:string;note:string}[]};
 
 const layouts:Record<string,Layout>={
@@ -27,7 +28,7 @@ const layouts:Record<string,Layout>={
     action:"Nouvel instantané",cards:[{title:"Sauvegardes locales",note:"Copies mono-fichier et observations locales : voir Synchronisation locale."},{title:"Système & configuration",note:"Sauvegarde non disponible."},{title:"Archive distante",note:"Transport non disponible."}]
   },
   homecloud:{
-    module:"HomeCloud",title:"Explorateur Cloud & NAS",description:"Stockage réseau à intégrer : navigation, hors-ligne, quota et chiffrement attestés.",
+    module:"HomeCloud",title:"Explorateur Cloud & NAS",description:"Prévu : navigation réseau, mode hors-ligne, quota et chiffrement. Ces fonctions ne sont ni actives ni vérifiées dans cette vue.",
     tableTitle:"Explorateur distant",columns:["Nom","Statut hors-ligne","Taille","État"],empty:"Aucun serveur connecté. Exploration distante indisponible.",
     inspector:"Inspecteur Cloud & serveur",inspectorText:"Aucun serveur, chemin réseau, cache local, latence, quota ou état de chiffrement n’est mesuré. Aucune connexion réseau lancée.",
     action:"Téléverser",cards:[{title:"Serveur / NAS",note:"Connexion non disponible."},{title:"Stockage distant",note:"Capacité inconnue."}]
@@ -53,6 +54,8 @@ export function StorageModuleScreen({route,preview,locale=DEFAULT_LOCALE}:{route
   const layout:Layout=safeDisplayLocale(locale)==="en"?{...baseLayout,...STORAGE_MODULE_ENGLISH[key as keyof typeof STORAGE_MODULE_ENGLISH]}:baseLayout;
   const message=(id:StorageModuleMessageKey)=>storageModuleMessage(locale,id);
   const livePreview=!!preview&&(key==="synchronisation"||key==="conflits");
+  // Pure presentation for the four deferred pages; never controls capabilities.
+  const informationOnly=key==="sauvegardes"||layout.module==="HomeCloud";
   const Icon=key==="synchronisation"?FolderSync:key==="conflits"?ShieldAlert:key==="sauvegardes"?Archive:key==="homecloud"?Cloud:key==="partages-cloud"?LockKeyhole:RotateCcw;
   return <div className="flex-1 flex flex-col min-w-0">
     <header className="min-h-14 px-gutter-lg py-gutter-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between flex-wrap gap-gutter-md">
@@ -64,12 +67,12 @@ export function StorageModuleScreen({route,preview,locale=DEFAULT_LOCALE}:{route
       {layout.cards&&<section aria-label={message("serviceStatus")} className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-gutter-md">
         {layout.cards.map((c,index)=><article className={panel+" p-gutter-md flex flex-col gap-gutter-sm"} key={baseLayout.cards?.[index]?.title??index}><header className="flex items-center gap-gutter-sm"><Database className="w-4 h-4 text-accent" aria-hidden="true"/><h2 className="font-title text-title-md">{c.title}</h2></header><p className={muted+" text-body-sm"}>{c.note}</p></article>)}
       </section>}
-      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,3fr)_minmax(0,1fr)] items-start gap-gutter-md">
+      <div className={informationOnly?"flex flex-col gap-gutter-md max-w-5xl":"grid grid-cols-1 xl:grid-cols-[minmax(0,3fr)_minmax(0,1fr)] items-start gap-gutter-md"}>
         <div className="flex flex-col gap-gutter-md min-w-0">
           {livePreview&&preview}
           {(!livePreview||key==="synchronisation")&&<section className={panel+" overflow-hidden"} aria-label={layout.tableTitle}>
             <header className="p-gutter-md border-b border-light-outline-variant dark:border-dark-outline-variant"><h2 className="font-headline text-headline-md">{layout.tableTitle}</h2></header>
-            <div className="overflow-auto"><table className="w-full text-left text-body-sm"><thead className={"bg-light-surface-container-low dark:bg-dark-surface-container-low "+muted}><tr>{layout.columns.map((col,index)=><th key={baseLayout.columns[index]} scope="col" className="p-gutter-sm font-label text-label-sm uppercase">{col}</th>)}</tr></thead><tbody><tr><td colSpan={layout.columns.length} className={muted+" p-gutter-md py-gutter-xl text-center"}>{layout.empty}</td></tr></tbody></table></div>
+            {informationOnly?<p className={muted+" px-gutter-md py-gutter-md text-body-md"}>{layout.empty}</p>:<div className="overflow-auto"><table className="w-full text-left text-body-sm"><thead className={"bg-light-surface-container-low dark:bg-dark-surface-container-low "+muted}><tr>{layout.columns.map((col,index)=><th key={baseLayout.columns[index]} scope="col" className="p-gutter-sm font-label text-label-sm uppercase">{col}</th>)}</tr></thead><tbody><tr><td colSpan={layout.columns.length} className={muted+" p-gutter-md py-gutter-xl text-center"}>{layout.empty}</td></tr></tbody></table></div>}
           </section>}
         </div>
         <aside className={panel+" p-gutter-md flex flex-col gap-gutter-md"} aria-label={layout.inspector}>
@@ -78,8 +81,8 @@ export function StorageModuleScreen({route,preview,locale=DEFAULT_LOCALE}:{route
           <div className="p-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high rounded"><p className="text-label-lg">{message(livePreview?"localActions":"noEffect")}</p><p className={muted+" text-body-sm"}>{message(livePreview?"localConfirmation":"futureDisabled")}</p></div>
         </aside>
       </div>
-      {key==="sauvegardes"&&<a href="#/synchronisation" className="text-accent underline self-start">{message("journalLink")}</a>}
-      <a href="#/dashboard" className="text-accent underline self-start">{message("dashboard")}</a>
+      {key==="sauvegardes"&&<a href="#/synchronisation" className={secondaryLink}>{message("journalLink")}</a>}
+      <a href="#/dashboard" className={secondaryLink}>{message("dashboard")}</a>
     </main>
     <footer className="sticky bottom-0 flex justify-between flex-wrap gap-gutter-sm px-gutter-lg py-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
       <span>{layout.module} • {message(livePreview?"localFooter":key==="sauvegardes"?"fullSnapshots":"engineUnavailable")}</span><span>{message("footer")}</span>

@@ -80,7 +80,7 @@ export const STORAGE_MODULE_ENGLISH={
   },
   "homecloud": {
     "title": "Cloud & NAS explorer",
-    "description": "Network storage to be integrated: verified browsing, offline mode, quota and encryption.",
+    "description": "Planned: network browsing, offline mode, quota and encryption. These features are neither active nor verified in this view.",
     "tableTitle": "Remote explorer",
     "columns": [
       "Name",

@@ -39,7 +39,9 @@ test("storage module locale preserves route aliases, disabled actions and explic
       assert.match(status().textContent,/^Indisponible\./);
       assert.match(status().textContent,/Cette vue ne lance aucune opération\./);
       assert.equal(articles().length,cards);
-      assert.equal(columns().length,4);
+      const informationOnly=route==="sauvegardes"||["homecloud","partages-cloud","restauration-cloud"].includes(route);
+      assert.equal(columns().length,informationOnly?0:4);
+      if(informationOnly)assert.equal(document.querySelector("table"),null);
       const oldColumns=columns(),oldCards=articles(),oldLinks=links();
       await render(route,"en");
       assert.equal(document.querySelector("h1").textContent,titleEN);
@@ -49,14 +51,14 @@ test("storage module locale preserves route aliases, disabled actions and explic
       assert.match(status().textContent,/This view starts no operation\./);
       assert.equal(document.querySelector("aside").textContent.includes("No effect authorised"),true);
       assert.equal(articles().length,cards);
-      assert.deepEqual(columns().map(el=>el.textContent),headersEN);
+      assert.deepEqual(columns().map(el=>el.textContent),informationOnly?[]:headersEN);
       for(let i=0;i<oldColumns.length;i++)assert.equal(columns()[i],oldColumns[i]);
       for(let i=0;i<oldCards.length;i++)assert.equal(articles()[i],oldCards[i]);
       assert.deepEqual(links(),oldLinks);
       await render(route,"en",{preview});
       assert.equal(!!document.querySelector("[data-qa-preview]"),route==="synchronisation"||route==="conflits");
       assert.equal(button().disabled,true);
-      assert.equal(!!document.querySelector("table"),route!=="conflits");
+      assert.equal(!!document.querySelector("table"),route==="synchronisation");
       if(route==="synchronisation"||route==="conflits"){
         assert.match(status().textContent,/native selection and confirmation/);
         assert.match(status().textContent,/no automatic synchronisation or network connection/);
