@@ -2,6 +2,7 @@ import {DEFAULT_LOCALE,safeDisplayLocale,type DisplayLocale} from "./locale";
 import {formatDisplayBytes,formatDisplayNumber} from "./displayFormatting";
 import {nativeScreenLabels} from "./nativeScreenLocale";
 import {nativeCapacityLabels} from "./nativeCapacityLocale";
+import {nativeCacheLabels} from "./nativeCacheLocale";
 import {nativeScanLabels} from "./nativeScanLocale";
 import {StorageTypeLibrary} from "./StorageTypeLibrary";
 import {StorageDashboardPanels} from "./StorageDashboardPanels";
@@ -136,39 +137,41 @@ export function Capacity({state,locale=DEFAULT_LOCALE}:{state:NativeState;locale
   ];
   return <section aria-label={t.summary} className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-gutter-md">{cards.map(({key,label,value,time})=><article key={key} className={surface+" p-gutter-md flex flex-col gap-gutter-sm"}><div className="flex items-center justify-between gap-gutter-xs"><span className={"uppercase text-label-sm "+muted}>{label}</span><Database className="w-4 h-4 text-accent" aria-hidden="true"/></div><p className="font-display text-headline-lg tabular-nums break-words">{value}</p>{time}</article>)}</section>;
 }
-export function scanAge(timestamp:number|null|undefined,now:number):string {
-  if(timestamp===null||timestamp===undefined||!Number.isFinite(timestamp))return "Date inconnue";
+export function scanAge(timestamp:number|null|undefined,now:number,locale:DisplayLocale=DEFAULT_LOCALE):string {
+  const t=nativeCacheLabels(locale);
+  if(timestamp===null||timestamp===undefined||!Number.isFinite(timestamp))return t.unknownDate;
   const elapsed=Math.floor(now/1000)-timestamp;
-  if(elapsed<0)return "Date future (vérifiez l’horloge)";
-  if(elapsed<60)return "À l’instant";
-  if(elapsed<3600)return "Il y a "+Math.floor(elapsed/60)+" min";
-  if(elapsed<86400)return "Il y a "+Math.floor(elapsed/3600)+" h";
-  return "Il y a "+Math.floor(elapsed/86400)+" j";
+  if(elapsed<0)return t.futureDate;
+  if(elapsed<60)return t.justNow;
+  if(elapsed<3600)return t.age(Math.floor(elapsed/60), "min");
+  if(elapsed<86400)return t.age(Math.floor(elapsed/3600), "h");
+  return t.age(Math.floor(elapsed/86400), "d");
 }
-function CachePanel({state}:{state:NativeState}) {
+export function CachePanel({state,locale=DEFAULT_LOCALE}:{state:NativeState;locale?:DisplayLocale}) {
+  const t=nativeCacheLabels(locale);
   const [,setClockTick]=useState(0);
   useEffect(()=>{const timer=window.setInterval(()=>setClockTick(tick=>tick+1),60000);return()=>window.clearInterval(timer);},[]);
   // Re-evaluate the clock when a fresh report renders, not only on the next timer tick.
   const now=Date.now();
   const report=state.report;
   const disabled=state.choosing||state.active||state.cacheBusy||state.duplicateBusy||state.fileForge.busy;
-  return <section aria-label="Cache de scan" className={surface+" p-gutter-md flex flex-col gap-gutter-sm"}>
+  return <section lang={safeDisplayLocale(locale)} aria-label={t.aria} className={surface+" p-gutter-md flex flex-col gap-gutter-sm"}>
     <div className="flex items-center justify-between flex-wrap gap-gutter-md">
       <div className="flex gap-gutter-sm items-start"><Clock className="w-5 h-5 text-accent shrink-0" aria-hidden="true"/><div>
-        <h2 className="font-title text-title-md">Dernière analyse : {scanAge(report?.scanned_at,now)}</h2>
-        <p className={mono+" "+muted}>{report?.scanned_at!=null?new Date(report.scanned_at*1000).toLocaleString("fr-FR"):"Aucun horodatage disponible"}{report?.cached?" • Cache local, non actualisé":""}</p>
+        <h2 className="font-title text-title-md">{t.lastScan}{scanAge(report?.scanned_at,now,locale)}</h2>
+        <p className={mono+" "+muted}>{report?.scanned_at!=null?new Date(report.scanned_at*1000).toLocaleString(safeDisplayLocale(locale)==="en"?"en-GB":"fr-FR"):t.noTimestamp}{report?.cached?t.cachedSuffix:""}</p>
       </div></div>
       <div className="flex flex-wrap gap-gutter-sm">
-        <button type="button" className={secondary+" inline-flex items-center gap-gutter-xs"} disabled={disabled||!report?.complete||report.status!=="completed"} onClick={()=>void state.cacheAction("save")}><Save className="w-4 h-4 text-accent"/>Enregistrer le scan</button>
-        <button type="button" className={secondary} disabled={disabled} onClick={()=>void state.cacheAction("load")}>Charger le cache</button>
-        <button type="button" className={secondary+" inline-flex items-center gap-gutter-xs"} disabled={disabled} onClick={()=>void state.cacheAction("clear")}><Trash2 className="w-4 h-4"/>Effacer le cache</button>
+        <button type="button" className={secondary+" inline-flex items-center gap-gutter-xs"} disabled={disabled||!report?.complete||report.status!=="completed"} onClick={()=>void state.cacheAction("save")}><Save className="w-4 h-4 text-accent"/>{t.save}</button>
+        <button type="button" className={secondary} disabled={disabled} onClick={()=>void state.cacheAction("load")}>{t.load}</button>
+        <button type="button" className={secondary+" inline-flex items-center gap-gutter-xs"} disabled={disabled} onClick={()=>void state.cacheAction("clear")}><Trash2 className="w-4 h-4"/>{t.clear}</button>
       </div>
     </div>
-    <p className={muted+" text-body-sm"}>Le cache contient uniquement les métadonnées et noms des fichiers, enregistrés localement à votre demande. Relancez une analyse pour rafraîchir le dossier.</p>
-    {report?.cached&&<p className="text-light-warning dark:text-dark-warning font-medium text-body-sm">Rapport issu du cache : le disque n’a pas été relu.</p>}
-    {state.cacheBusy&&<p role="status" className={muted}>Traitement du cache…</p>}
+    <p className={muted+" text-body-sm"}>{t.description}</p>
+    {report?.cached&&<p className="text-light-warning dark:text-dark-warning font-medium text-body-sm">{t.stale}</p>}
+    {state.cacheBusy&&<p role="status" className={muted}>{t.busy}</p>}
     {state.cacheMessage&&<p role="status" className="text-light-success dark:text-dark-success">{state.cacheMessage}</p>}
-    {state.cacheError&&<StatusError message={state.cacheError}/>}
+    {state.cacheError&&<StatusError message={state.cacheError} locale={locale}/>}
   </section>;
 }
 export function NativeScreen({page,theme,toggleTheme,state,locale=DEFAULT_LOCALE}:{page:Page;theme:Theme;toggleTheme:()=>void;state:NativeState;locale?:DisplayLocale}) {
@@ -185,7 +188,7 @@ export function NativeScreen({page,theme,toggleTheme,state,locale=DEFAULT_LOCALE
       </div>
     </header>
     <main className="flex-1 p-gutter-xl flex flex-col gap-gutter-xl">
-      {scanSupported&&page!=="disques"&&<CachePanel state={state}/>}
+      {scanSupported&&page!=="disques"&&<CachePanel state={state} locale={locale}/>}
       {(page==="treemap"||page==="fichiers-volumineux")&&state.scanError&&<StatusError message={state.scanError} locale={locale}/>}
       {(page==="treemap"||page==="fichiers-volumineux")&&state.pollError&&<button type="button" className={secondary+" self-start"} onClick={state.retryScan}>{t.refreshReport}</button>}
       {(page==="treemap"||page==="fichiers-volumineux")&&state.active&&!state.report&&<p role="status" className={muted}>{t.scanStarted}</p>}
