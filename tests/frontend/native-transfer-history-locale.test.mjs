@@ -82,5 +82,50 @@ test("NativeTransferHistory #673 localizes display without rereading records or 
     assert.equal(document.documentElement.lang,"fr");
     assert.equal(location.hash,"#/historique");
     assert.equal(localStorage.length,0);
+    // Copy-panel presentation, inert fixtures only; neither native selection nor
+    // confirmation is invoked by the change of locale or route label.
+    const {NativeTransferCopyPanel}=await server.ssrLoadModule("/src/stitch/NativeTransfer.tsx");
+    const {nativeTransferCopyLabels}=await server.ssrLoadModule("/src/stitch/nativeTransferCopyLocale.ts");
+    assert.deepEqual(Object.keys(nativeTransferCopyLabels("fr")),Object.keys(nativeTransferCopyLabels("en")));
+    assert.equal(nativeTransferCopyLabels("invalid"),nativeTransferCopyLabels("fr"));
+    let observed=0;
+    const forbidden=()=>assert.fail("Unexpected copy action");
+    const inert={available:false,distinctAvailable:false,active:false,busy:false,cancelling:false,canCancel:false,
+      directoryBusy:false,syncBusy:false,pauseAvailable:false,job:rows[3],unconfirmedAttempt:true,
+      error:"RAW-copy-fixture",notice:"RAW-notice-fixture",observe:()=>{observed++;},
+      choose:forbidden,cancel:forbidden,refresh:forbidden,queue:{available:false,busy:false,active:false}};
+    const renderCopy=async(locale,origin="fileforge")=>await act(async()=>root.render(React.createElement(NativeTransferCopyPanel,{transfer:inert,origin,locale})));
+    await renderCopy("fr");
+    const copy=()=>document.querySelector("section");
+    const copyButton=()=>copy().querySelector("button");
+    const beforeButton=copyButton(),beforeObserved=observed;
+    assert.equal(beforeButton.disabled,true);
+    assert.equal(copy().getAttribute("aria-label"),"Copie vérifiée depuis FileForge");
+    await renderCopy("en");
+    assert.equal(copy().getAttribute("aria-label"),"Verified copy from FileForge");
+    assert.equal(copy().getAttribute("lang"),"en");
+    assert.equal(copy().id,"fileforge-native-copy");
+    assert.ok(copyButton()===beforeButton);
+    assert.equal(copyButton().disabled,true);
+    assert.match(copy().textContent,/original is always retained; no existing file is replaced/);
+    assert.match(copy().textContent,/grant no copy permission/);
+    assert.match(copy().textContent,/no moving, renaming or deletion/);
+    assert.match(copy().textContent,/no new copy confirmed/);
+    assert.match(copy().textContent,/source file has not been deleted/);
+    assert.match(copy().textContent,/RAW-copy-fixture/);
+    assert.match(copy().textContent,/RAW-notice-fixture/);
+    assert.ok(copy().querySelector('a[href="#/transfert"]'));
+    assert.ok(copy().querySelector('a[href="#/historique"]'));
+    assert.equal(observed,beforeObserved);
+    await renderCopy("en","transfer");
+    assert.equal(copy().getAttribute("aria-label"),"Verified copy from Transfers");
+    assert.equal(copyButton().disabled,true);
+    assert.equal(copy().querySelector('a[href="#/transfert"]'),null);
+    await renderCopy("invalid","transfer");
+    assert.equal(copy().getAttribute("aria-label"),"Copie vérifiée depuis Transferts");
+    assert.equal(copy().getAttribute("lang"),"fr");
+    assert.equal(observed,beforeObserved);
+    assert.equal(JSON.stringify(rows),before);
+
   }finally{if(root)await act(async()=>root.unmount());await server.close();dom.window.close();}
 });
