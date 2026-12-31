@@ -21,7 +21,10 @@ et [#107](https://github.com/LylianMichel/DiskForge/issues/107) sont clos
 pour le développement : reprise des onglets avec volume absent, retour du
 volume et navigation depuis les résultats, avec confirmation du développeur
 sur le candidat précédent. Voir les rapports d'issue pour les limites.
-Le candidat de diffusion final, ses licences redistribuées et la signature
+Le jalon [#39](https://github.com/LylianMichel/DiskForge/issues/39) est clos
+sur le périmètre copie vérifiée conservant la source ; le déplacement natif
+est reporté au [#712](https://github.com/LylianMichel/DiskForge/issues/712),
+sans activation. Le candidat de diffusion final, ses licences redistribuées et la signature
 [#623](https://github.com/LylianMichel/DiskForge/issues/623) restent à valider.
 
 **Relevé de développement du 30/12/2026 :** nouvelle identité visuelle
