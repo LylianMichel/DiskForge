@@ -143,6 +143,19 @@
     "signatureIssue": 623,
     "installerAcceptance": "NOT_ATTESTED_FOR_NEW_CANDIDATE",
     "releaseStatus": "NO_GO_PUBLISH",
-    "scope": "DiskForge and FileForge local only; SyncForge and HomeCloud deferred"
+    "scope": "DiskForge and FileForge local only; SyncForge and HomeCloud deferred",
+    "historicalInstallDeveloperAttestation": {
+      "run": "52797136005",
+      "standardCleanProfiles": "DECLARED_PASS",
+      "restorationAfterReinstall": "DECLARED_PASS",
+      "independentPayloadIdentity": "NOT_ATTESTED",
+      "appliesToNewCandidate": false
+    },
+    "moveDeveloperAttestation": {
+      "issue": 39,
+      "declaredResult": "PASS",
+      "exactCandidateAndApplicationAction": "NOT_IDENTIFIED",
+      "nativeProductMoveVerified": false
+    }
   }
 }
