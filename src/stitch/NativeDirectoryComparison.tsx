@@ -1,6 +1,9 @@
+import {DEFAULT_LOCALE,safeDisplayLocale,type DisplayLocale} from "./locale";
+import {formatDisplayBytes} from "./displayFormatting";
+import {nativeDirectoryComparisonLabels} from "./nativeDirectoryComparisonLocale";
 import {useEffect,useRef,useState} from "react";
 import {FolderCheck,Loader2} from "lucide-react";
-import {bytes,errorText} from "./nativeApi";
+import {errorText} from "./nativeApi";
 import {checkedDirectoryComparisonReport,type DirectoryComparisonApi,type DirectoryComparisonReport} from "./directoryComparisonApi";
 
 const surface="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant";
@@ -8,7 +11,8 @@ const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
 const button="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-lg disabled:opacity-40";
 const secondary="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-label-lg disabled:opacity-40";
 
-export function NativeDirectoryComparison({api,disabled,onBusyChange}:{api:DirectoryComparisonApi|null;disabled:boolean;onBusyChange:(value:boolean)=>void}) {
+export function NativeDirectoryComparison({api,disabled,onBusyChange,locale=DEFAULT_LOCALE}:{api:DirectoryComparisonApi|null;disabled:boolean;onBusyChange:(value:boolean)=>void;locale?:DisplayLocale}) {
+  const t=nativeDirectoryComparisonLabels(locale);
   const [busy,setBusy]=useState(false),[cancelling,setCancelling]=useState(false);
   const [report,setReport]=useState<DirectoryComparisonReport|null>(null),[error,setError]=useState(""),[message,setMessage]=useState("");
   const alive=useRef(false),lock=useRef(false),cancelRequested=useRef(false),currentApi=useRef(api);
@@ -31,24 +35,24 @@ export function NativeDirectoryComparison({api,disabled,onBusyChange}:{api:Direc
     try{await api.cancelDirectoryComparison();}
     catch(e){if(alive.current){setError(errorText(e));setCancelling(false);}}
   };
-  return <article aria-label="Comparaison de répertoires" className={surface+" p-gutter-lg flex flex-col gap-gutter-md"}>
+  return <article aria-label={t.aria} lang={safeDisplayLocale(locale)} className={surface+" p-gutter-lg flex flex-col gap-gutter-md"}>
     <div className="flex items-start gap-gutter-md"><FolderCheck className="w-8 h-8 text-accent shrink-0"/><div>
-      <h2 className="font-headline text-headline-md">Vérification de deux répertoires V0.5</h2>
-      <p className={muted+" text-body-md"}>Sélectionnez deux dossiers existants, une référence puis un dossier à vérifier, dans les fenêtres natives. Les chemins relatifs, dossiers vides, tailles et SHA-256 des fichiers ordinaires sont comparés en lecture seule. Fermez les applications qui utilisent ces dossiers ; aucune copie, migration ou suppression n'est effectuée.</p>
-      <p className={muted+" text-body-sm"}>256 Gio / 10 min par dossier au maximum par défaut. Les ACL, flux secondaires et le fonctionnement d'un jeu ne sont pas vérifiés. Une égalité observée ne permet pas de supprimer les données.</p>
+      <h2 className="font-headline text-headline-md">{t.heading}</h2>
+      <p className={muted+" text-body-md"}>{t.description}</p>
+      <p className={muted+" text-body-sm"}>{t.limits}</p>
     </div></div>
     <div className="flex flex-wrap gap-gutter-sm">
-      <button type="button" className={button} disabled={!api||disabled||busy} onClick={()=>void compare()}>Choisir deux dossiers à comparer</button>
-      {busy&&<button type="button" className={secondary} disabled={cancelling} onClick={()=>void cancel()}>Annuler la vérification</button>}
+      <button type="button" className={button} disabled={!api||disabled||busy} onClick={()=>void compare()}>{t.choose}</button>
+      {busy&&<button type="button" className={secondary} disabled={cancelling} onClick={()=>void cancel()}>{t.cancel}</button>}
     </div>
-    {!api&&<p className={muted}>Fonction disponible dans l’application native uniquement.</p>}
-    {busy&&<p role="status" className="flex gap-gutter-sm"><Loader2 className="w-4 h-4 animate-spin"/>{cancelling?"Annulation demandée ; attente de la fin de la lecture…":"Sélections et confirmation natives, puis lecture des deux dossiers…"}</p>}
-    {message&&<p role="status" className={muted}>{message}</p>}
-    {error&&<p role="alert" className="text-light-error dark:text-dark-error break-all">Comparaison non validée : {error}</p>}
+    {!api&&<p className={muted}>{t.nativeOnly}</p>}
+    {busy&&<p role="status" className="flex gap-gutter-sm"><Loader2 className="w-4 h-4 animate-spin"/>{cancelling?t.cancelling:t.busy}</p>}
+    {message&&<p role="status" className={muted}>{message==="Annulation demandée. Aucun résultat positif affiché."?t.cancelled:message==="Sélection ou confirmation annulée. Aucun résultat de vérification."?t.selectionCancelled:message}</p>}
+    {error&&<p role="alert" className="text-light-error dark:text-dark-error break-all">{t.error}{error}</p>}
     {report&&<div role="status" className="rounded border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md">
-      <p className="font-title text-light-success dark:text-dark-success">Contenu principal identique, observé par SHA-256.</p>
-      <p>{report.entry_count} {report.entry_count===1?"entrée":"entrées"} • {report.file_count} {report.file_count===1?"fichier":"fichiers"} • {bytes(report.total_bytes)} vérifiés</p>
-      <p className={muted+" text-body-sm"}>DiskForge n’a effectué aucune écriture de contenu. Ce résultat n’est pas un contrôle d’installation ni une autorisation de suppression.</p>
+      <p className="font-title text-light-success dark:text-dark-success">{t.success}</p>
+      <p>{report.entry_count} {report.entry_count===1?t.entry:t.entries} • {report.file_count} {report.file_count===1?t.file:t.files} • {formatDisplayBytes(report.total_bytes,locale)} {t.verified}</p>
+      <p className={muted+" text-body-sm"}>{t.resultLimit}</p>
     </div>}
   </article>;
 }
