@@ -13,10 +13,10 @@ import type {DashboardWidget} from "./dashboardPreferences";
 
 const surface="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container dark:bg-dark-surface-container";
 const muted="text-light-on-surface-variant dark:text-dark-on-surface-variant";
-const link="flex items-center gap-gutter-xs text-accent text-label-lg underline-offset-2 hover:underline";
+const link="flex shrink-0 items-center gap-gutter-xs text-accent text-label-lg underline-offset-2 hover:underline";
 const mono="font-mono text-mono-sm tabular-nums";
 function PanelTitle({title,description,route,linkLabel,locale=DEFAULT_LOCALE}:{title:string;description:string;route?:string;linkLabel?:string;locale?:DisplayLocale}){
-  return <header className="flex items-start justify-between gap-gutter-sm flex-wrap"><div><h2 className="font-headline text-headline-md">{title}</h2><p className={muted+" text-body-sm"}>{description}</p></div>{route&&<a href={route} className={link}>{linkLabel??dashboardDisplayMessage(locale,"view")}<ArrowRight className="w-4 h-4" aria-hidden="true"/></a>}</header>;
+  return <header className="flex items-start justify-between gap-x-gutter-sm gap-y-gutter-xs flex-wrap"><div className="min-w-0 flex-1"><h2 className="font-headline text-headline-md">{title}</h2><p className={muted+" text-body-sm"}>{description}</p></div>{route&&<a href={route} className={link}>{linkLabel??dashboardDisplayMessage(locale,"view")}<ArrowRight className="w-4 h-4" aria-hidden="true"/></a>}</header>;
 }
 function knownPositive(rows:VisualBlock[]){return rows.filter(r=>Number.isSafeInteger(r.logical_bytes)&&r.logical_bytes!>0);}
 function totalKnown(rows:VisualBlock[]){const total=rows.reduce((n,r)=>n+(r.logical_bytes??0),0);return Number.isSafeInteger(total)&&total>0?total:null;}
@@ -36,11 +36,11 @@ function Distribution({types,locale=DEFAULT_LOCALE}:{types:VisualBlock[];locale?
   });
   const remainder=Math.max(0,total-shown);
   if(remainder>0)segments.push(`#59616C ${Math.min(100,start)}% 100%`);
-  return <div className="grid gap-gutter-md sm:grid-cols-[112px_minmax(0,1fr)] items-center">
-    <div aria-hidden="true" className="relative w-28 h-28 rounded-full justify-self-center" style={{background:`conic-gradient(${segments.join(",")})`}}><span className="absolute inset-3 rounded-full bg-light-surface-container dark:bg-dark-surface-container flex flex-col items-center justify-center"><span className="font-headline text-title-md">{bytes(total)}</span><span className={muted+" text-label-sm"}>{t("known")}</span></span></div>
-    <ul className="flex flex-col gap-gutter-xs text-body-sm">
-      {rows.map((r,i)=><li className="flex justify-between gap-gutter-sm" key={i}><span className="min-w-0 flex gap-gutter-xs items-center"><span aria-hidden="true" className="shrink-0 w-2 h-2 rounded-sm" style={{backgroundColor:STORAGE_SERIES[i]}}/><span className="truncate" title={r.label}>{r.label}</span></span><span className={mono+" whitespace-nowrap"}>{bytes(r.logical_bytes)}</span></li>)}
-      {remainder>0&&<li className="flex justify-between gap-gutter-sm"><span>{t("otherGroups")}</span><span className={mono}>{bytes(remainder)}</span></li>}
+  return <div className="grid gap-gutter-md sm:grid-cols-[112px_minmax(0,1fr)] items-center min-w-0">
+    <div aria-hidden="true" className="relative w-28 h-28 rounded-full justify-self-center" style={{background:`conic-gradient(${segments.join(",")})`}}><span className="absolute inset-3 rounded-full bg-light-surface-container dark:bg-dark-surface-container flex flex-col items-center justify-center px-1 text-center"><span className="font-mono text-mono-sm tabular-nums break-words max-w-full">{bytes(total)}</span><span className={muted+" text-label-sm leading-tight"}>{t("known")}</span></span></div>
+    <ul className="min-w-0 flex flex-col gap-gutter-xs text-body-sm">
+      {rows.map((r,i)=><li className="flex justify-between gap-gutter-sm" key={i}><span className="min-w-0 flex gap-gutter-xs items-center"><span aria-hidden="true" className="shrink-0 w-2 h-2 rounded-sm" style={{backgroundColor:STORAGE_SERIES[i]}}/><span className="truncate" title={r.label}>{r.label}</span></span><span className={mono+" shrink-0 text-right whitespace-nowrap"}>{bytes(r.logical_bytes)}</span></li>)}
+      {remainder>0&&<li className="flex justify-between gap-gutter-sm"><span className="min-w-0">{t("otherGroups")}</span><span className={mono+" shrink-0 text-right whitespace-nowrap"}>{bytes(remainder)}</span></li>}
       {types.some(t=>t.logical_bytes===null)&&<li className={muted}>{t("unknownSizes")}</li>}
     </ul>
   </div>;
@@ -78,13 +78,13 @@ export function StorageDashboardPanels({state,volumeCards,capacity,locale=DEFAUL
     largest: <section className={surface+" p-gutter-md flex flex-col gap-gutter-sm"} lang={safeDisplayLocale(locale)} aria-label={t("largestAria")}>
         <PanelTitle locale={locale} title={t("largestTitle")} description={t("largestDescription")} route="#/treemap" linkLabel={t("view")}/>
         <DashboardReportTime locale={locale} report={terminal?report:null} receivedAt={terminal?state.reportReceivedAt:null}/>
-        {largest.length>0?<div className="overflow-auto"><table className="w-full text-left text-body-sm"><thead className={muted+" bg-light-surface-container-low dark:bg-dark-surface-container-low"}><tr><th scope="col" className="p-gutter-sm">{t("group")}</th><th scope="col" className="p-gutter-sm">{t("logicalSize")}</th></tr></thead><tbody>{largest.map((r,i)=><tr key={i} className="border-t border-light-outline-variant dark:border-dark-outline-variant"><td className="p-gutter-sm break-all">{r.label}</td><td className={"p-gutter-sm "+mono}>{bytes(r.logical_bytes)}</td></tr>)}</tbody></table></div>:<p className={muted+" text-body-sm py-gutter-md"}>{t("noFolderSizes")}</p>}
+        {largest.length>0?<div className="overflow-auto"><table className="w-full text-left text-body-sm"><thead className={muted+" bg-light-surface-container-low dark:bg-dark-surface-container-low"}><tr><th scope="col" className="p-gutter-sm">{t("group")}</th><th scope="col" className="p-gutter-sm text-right">{t("logicalSize")}</th></tr></thead><tbody>{largest.map((r,i)=><tr key={i} className="border-t border-light-outline-variant dark:border-dark-outline-variant"><td className="p-gutter-sm break-all">{r.label}</td><td className={"p-gutter-sm text-right whitespace-nowrap "+mono}>{bytes(r.logical_bytes)}</td></tr>)}</tbody></table></div>:<p className={muted+" text-body-sm py-gutter-md"}>{t("noFolderSizes")}</p>}
       </section>,
     operations: <section className={surface+" p-gutter-md flex flex-col gap-gutter-sm"} lang={safeDisplayLocale(locale)} aria-label={t("operationsAria")}>
         <PanelTitle locale={locale} title={t("operationsTitle")} description={t("operationsDescription")} route="#/historique" linkLabel={t("journal")}/>
         <DashboardObservationTime locale={locale} label={t("transferUpdate")} value={observed?.updated_at} unit="seconds"/>
         <div className="flex items-center gap-gutter-sm"><ShieldCheck className="w-5 h-5 text-accent shrink-0" aria-hidden="true"/><p className="text-body-sm">{t("separateConfirmation")}</p></div>
-        {observed?<div className="p-gutter-sm bg-light-surface-container-low dark:bg-dark-surface-container-low rounded"><p className="text-label-lg">{t("transferPrefix")}{observed.id} • {observed.status==="published"?t("published"):observed.status==="copying"?t("copying"):t("statePrefix")+observed.status}</p><p className={mono+" "+muted}>{bytes(observed.copied_bytes)} / {bytes(observed.total_bytes)}</p></div>:<p className={muted+" text-body-sm"}>{t("noTransfer")}</p>}
+        {observed?<div className="p-gutter-sm bg-light-surface-container-low dark:bg-dark-surface-container-low rounded"><p className="text-label-lg break-words">{t("transferPrefix")}{observed.id} • {observed.status==="published"?t("published"):observed.status==="copying"?t("copying"):t("statePrefix")+observed.status}</p><p className={mono+" "+muted+" break-words"}>{bytes(observed.copied_bytes)} / {bytes(observed.total_bytes)}</p></div>:<p className={muted+" text-body-sm"}>{t("noTransfer")}</p>}
         <p className={muted+" text-body-sm"}>{t("syncUnavailable")}</p>
       </section>
   };
@@ -94,11 +94,13 @@ export function StorageDashboardPanels({state,volumeCards,capacity,locale=DEFAUL
   };
   const visible=preferences.order.filter(id=>!preferences.hidden.includes(id));
   return <div className="flex flex-col gap-gutter-md">
-    <DashboardPersonalization {...configuration}/>
-    <DashboardFavorites favorites={preferences.favorites}/>
     <div className="grid grid-cols-1 xl:grid-cols-5 gap-gutter-md items-start" aria-label={t("widgetsAria")}>
       {visible.map(id=><div key={id} data-dashboard-widget={id} className={"min-w-0 "+spans[id]}>{widgets[id]}</div>)}
       {!visible.length&&<p className={muted+" xl:col-span-5"}>{t("allHidden")}</p>}
+    </div>
+    <div className="grid grid-cols-1 gap-gutter-sm min-w-0">
+      <DashboardFavorites favorites={preferences.favorites}/>
+      <DashboardPersonalization {...configuration}/>
     </div>
   </div>;
 }

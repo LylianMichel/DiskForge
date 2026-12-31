@@ -12,10 +12,10 @@ export const ACCENTS = Object.freeze({
 export type Accent = keyof typeof ACCENTS;
 export const DEFAULT_ACCENT:Accent="forge";
 export const LIGHT_SURFACES=Object.freeze({
-  background:"#EAE6EE",lowest:"#F3F0F5",sidebar:"#E4DFEA",card:"#EEEBF1",elevated:"#DED8E7",highest:"#D8D1E2",text:"#282538",muted:"#514A63",
+  background:"#F7F6F2",lowest:"#FCFBF8",sidebar:"#EEEEE9",card:"#FAF9F6",elevated:"#E8E7E2",highest:"#E2E1DC",text:"#25282D",muted:"#50555B",
 });
 export const DARK_SURFACES=Object.freeze({
-  background:"#1A1927",lowest:"#151420",sidebar:"#1E1C2C",card:"#252335",elevated:"#2C2A3D",highest:"#353249",text:"#F3F0F7",muted:"#BFB6CD",
+  background:"#15171C",lowest:"#101216",sidebar:"#1B1E24",card:"#202329",elevated:"#282B32",highest:"#30343C",text:"#F1F1F0",muted:"#B8BCC4",
 });
 export function safeAccent(value:unknown):Accent {
   return typeof value==="string"&&Object.prototype.hasOwnProperty.call(ACCENTS,value)?value as Accent:DEFAULT_ACCENT;
