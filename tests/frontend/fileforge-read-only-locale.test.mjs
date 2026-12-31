@@ -30,6 +30,9 @@ test("reports and games read-only copy changes language without altering fixture
     const gameIds=()=>[...document.querySelectorAll("[data-game-id]")].map(e=>e.dataset.gameId);
     await render(undefined);
     assert.ok(document.querySelector('[aria-label="Rapports et restauration"]'));
+    assert.equal(document.querySelector('label[for="report-search"]').textContent,"ID ou statut du rapport");
+    assert.equal(document.querySelector("#report-search").placeholder,"ID ou statut…");
+    assert.equal(find("Actualiser").disabled,true);
     assert.match(text(),/Copie locale/);assert.match(text(),/Chemins masqués/);
     const reports=reportIds(),games=gameIds();
     assert.deepEqual(reports,["8","7","6"]);assert.equal(games.length,6);
@@ -51,7 +54,9 @@ test("reports and games read-only copy changes language without altering fixture
     assert.equal(document.querySelector('[data-game-id="demo-steam:1"]'),oldGame);
     assert.equal(find("RPT-0008").getAttribute("aria-pressed"),"true");
     for(const label of ["Exporter JSON","Exporter CSV","Vérifier et restaurer","Détecter mes bibliothèques","Migration assistée indisponible"])assert.equal(find(label).disabled,true);
-    assert.equal(document.querySelector("#report-search").placeholder,"ID ou statut…");
+    assert.equal(document.querySelector('label[for="report-search"]').textContent,"Report ID or status");
+    assert.equal(document.querySelector("#report-search").placeholder,"ID or status…");
+    assert.equal(find("Refresh").disabled,true);
     assert.equal(document.querySelector('input[placeholder="Filtrer un titre…"]').placeholder,"Filtrer un titre…");
     await render("__proto__");
     assert.match(text(),/Copie locale/);assert.match(text(),/Entrées manifestes/);
