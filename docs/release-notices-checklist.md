@@ -8,6 +8,35 @@ des binaires. Voir [licences et provenance](licensing.md), [#713](https://github
 [#623](https://github.com/LylianMichel/DiskForge/issues/623) et
 [#44](https://github.com/LylianMichel/DiskForge/issues/44).
 
+## Avancement vérifié — 31/12/2026 à 18 h CET
+
+L'inventaire de départ ci-dessous reste historique. Les contrôles suivants
+complètent la préparation, sans modifier les critères d'acceptation.
+
+| Preuve | Résultat et limite |
+| --- | --- |
+| [Archives #23](https://github.com/LylianMichel/DiskForge/issues/713#issuecomment-8255008879) | Quatre ZIP et quatre EXE contrôlés en lecture seule ; empreintes, CRC et manifests cohérents. Chaque archive contient trois fichiers seulement ; aucune notice séparée. Extraction indépendante du payload et installation non prouvées. |
+| [Audit #23](https://github.com/LylianMichel/DiskForge/issues/713#issuecomment-8255103177) | Source exacte : 889/889 blobs identiques ; npm audit 174 entrées, aucun avis signalé ; 469/469 versions Rust vérifiées, aucun avis OSV signalé, une version retirée. Limité aux bases et date du relevé. |
+| [Correction et inventaire Windows #718](https://github.com/LylianMichel/DiskForge/issues/713#issuecomment-8255742175) | `field-offset` 0.3.8 sélectionné par Cargo, non retiré lors du contrôle ; absent des deux graphes filtrés Windows. 248 archives Rust externes par architecture vérifiées, 466 textes candidats collectés (dont 7 compléments). Rôles du graphe, pas contenu binaire attesté. |
+| [Inventaire frontend #718](https://github.com/LylianMichel/DiskForge/issues/713#issuecomment-8255782598) | Sept packages observés dans la sortie Vite Linux, huit textes usuels, onze polices WOFF2 comparées aux sources. Pas de preuve du setup Windows ni d'arbitrage des licences alternatives. |
+| [Build de test #24](https://github.com/LylianMichel/DiskForge/actions/runs/52981698689) | Commit `6720eefba1aadf13798ea1f15425f36f1f9536b0`, 494 tests réussis et 17 ignorés par architecture. Les quatre ZIP sont référencés par GitHub ; téléchargement/recalcul indépendant non effectué pour ce build. Sans signature ni recette finale. |
+
+Les verrous de l'arbre de développement vérifié
+`57e43ae5d847756f048a3d6ddfc4e5493a45582c` correspondent aux deux blobs
+utilisés pour la collecte #718 : Cargo desktop
+`441b364e1a0efc41c358130608f9a5537d4b86f0` et npm
+`672055c3138c3e3fe9ab04b13371e068c0b8217c`. Ce rapprochement ne remplace
+pas un audit actualisé de tous les verrous et de l'artefact final.
+La [CI 52989260885](https://github.com/LylianMichel/DiskForge/actions/runs/52989260885)
+a réussi après #719, mais aucun build d'installation de cet arbre n'est attesté.
+
+**À rapprocher à la livraison :** inventaire réel des composants, textes et
+attributions applicables y compris WebView2, source du candidat exact,
+signature, preuve indépendante du payload et recette standard x64/ARM64.
+Les textes conservatoires collectés ne sont pas déclarés intégrés aux binaires,
+ni autorisés pour une redistribution non examinée. Les portes #713/#623/#44/#134
+restent ouvertes.
+
 ## Inventaire de départ — déclarations, pas redistribution attestée
 
 Les six Cargo.lock de la CI et package-lock.json sont identiques aux blobs
