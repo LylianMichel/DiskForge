@@ -42,7 +42,7 @@ const EN = Object.freeze({
   "128 fichiers • 142,4 Go sélectionnés": "128 files • 142.4 GB selected",
   "1,22 To libres disponibles sur Archive HDD": "1.22 TB free on Archive HDD",
   "Aperçu avant déplacement (Simulation à blanc)": "Preview before move (Dry run)",
-  "Aucune écriture n'est effectuée tant que vous n'avez pas confirmé.": "No writes are performed until you confirm.",
+  "Simulation uniquement : aucune écriture, même après confirmation.": "Simulation only: no files are written, even after confirmation.",
   "Durée estimée : ~11 min 20 s (210 Mo/s)": "Estimated duration: ~11 min 20 s (210 MB/s)",
   "Occupation C:\\ après transfert": "C:\\ usage after transfer",
   "82,8 % → 75,1 %": "82.8% → 75.1%",
