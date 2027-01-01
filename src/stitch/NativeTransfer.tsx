@@ -42,12 +42,12 @@ export function NativeTransferCopyPanel({transfer,origin,blocked=false,locale=DE
   return <section id={fileforge?"fileforge-native-copy":undefined} tabIndex={fileforge?-1:undefined} aria-label={fileforge?t.fileforgeAria:t.transferAria} lang={safeDisplayLocale(locale)} className="flex flex-col gap-gutter-lg">
     <article className={surface+" p-gutter-lg flex flex-col gap-gutter-md"}><div className="flex items-start gap-gutter-md"><ShieldCheck className="w-8 h-8 text-accent shrink-0"/><div><h2 className="font-headline text-headline-md">{fileforge?t.fileforgeTitle:t.transferTitle}</h2><p className={muted+" text-body-md"}>{t.description}</p>{fileforge&&<p className={muted+" text-body-sm"}>{t.fileforgeDescription}</p>}</div></div>
     <div className="flex flex-wrap gap-gutter-sm"><button type="button" className={button} disabled={!available||busy||active||cancelling||directoryBusy||syncBusy||blocked||transfer.queue.busy||transfer.queue.active} onClick={()=>void choose()}><FolderSync className="w-4 h-4"/>{fileforge?t.fileforgeChoose:t.transferChoose}</button>{!fileforge&&distinctAvailable&&<button type="button" className={secondary} disabled={busy||active||cancelling||directoryBusy||syncBusy||blocked||transfer.queue.busy||transfer.queue.active} onClick={()=>void choose(true)}>{t.distinct}</button>}{active&&<button type="button" className={secondary} disabled={cancelling||!canCancel||job?.phase==="publishing"} onClick={()=>void cancel()}>{cancelling?t.cancelling:t.cancel}</button>}<button type="button" className={secondary} disabled={busy||cancelling} onClick={refresh}>{t.refresh}</button>{fileforge&&<a href="#/transfert" className={secondary}>{t.follow}</a>}<a href="#/historique" className={secondary}>{t.history}</a></div>
-    <NativeTransferPauseControls transfer={transfer}/>
+    <NativeTransferPauseControls transfer={transfer} locale={locale}/>
     {busy&&<p role="status" className="flex gap-gutter-sm"><Loader2 className="w-4 h-4 animate-spin"/>{t.busy}</p>}
     {active&&job?.phase!=="paused"&&<p role="status" className={muted}>{t.active}</p>}
     {notice&&<p role="status" className={muted}>{notice}</p>}
     {error&&<p role="alert" className="text-light-error dark:text-dark-error">{showLiteral(error)}</p>}</article>
-    <NativeCopyQueue queue={transfer.queue} blocked={busy||cancelling||directoryBusy||syncBusy||blocked} sharedActive={active}/>
+    <NativeCopyQueue locale={locale} queue={transfer.queue} blocked={busy||cancelling||directoryBusy||syncBusy||blocked} sharedActive={active}/>
     {job&&<>{unconfirmedAttempt&&<p className={muted+" text-body-sm"}>{t.last}</p>}<TransferDetails job={job} locale={locale}/></>}
   </section>;
 }
